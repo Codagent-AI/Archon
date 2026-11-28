@@ -1,5 +1,6 @@
 import type { WorkflowHost } from '@archon/core/workflows/host-store';
 import { resolveRunWorkflow } from '@archon/core/workflows/resolve-run-workflow';
+import { ResumeRefusedError } from '@archon/core/operations/workflow-operations';
 import { assertRerunNodeIds } from '@archon/workflows/rerun-nodes';
 import type { WorkflowRun } from '@archon/workflows/schemas/workflow-run';
 import { CLI_WORKFLOW_SURFACE } from '../utils/workflow-surface';
@@ -34,7 +35,15 @@ export async function resumeChecked(
   runId: string,
   rerun: readonly string[]
 ): Promise<WorkflowRun> {
-  const run = await host.operations.resumeWorkflow(runId, { kind: 'operator' });
+  // A run whose owner still answers is the one refusal with a CLI next step to name.
+  // Cancel is not that step: it records the run `cancelled`, which resume refuses.
+  const run = await host.operations
+    .resumeWorkflow(runId, { kind: 'operator' })
+    .catch((error: unknown) => {
+      if (!(error instanceof ResumeRefusedError) || error.reason !== 'live_owner') throw error;
+      const hint = 'Resume it once that process is gone; cancel would end the run for good.';
+      throw new Error(`${error.message}\n${hint}`, { cause: error });
+    });
   await assertRerunTargets(host, run, rerun);
   return run;
 }

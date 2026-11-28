@@ -54,6 +54,7 @@ For reusable alternate setups, prefer a config layer instead of long flag lists
 | List a run's artifact files | `archon workflow artifacts <run-id> --json` |
 | Read one artifact | `archon workflow artifacts <run-id> <path>` |
 | List registered projects (and their `--project` keys) | `archon project list --json` |
+| Register this checkout before its first run (`--folder` for a non-git directory) | `archon project add --json` |
 | Active runs (this project) | `archon workflow status --json` |
 | Active runs (all projects) | `archon workflow status --all --json` |
 | Block until the run ends or needs attention | `archon workflow wait <run-id> --json` |
@@ -70,7 +71,7 @@ For reusable alternate setups, prefer a config layer instead of long flag lists
 | End a stalled turn on a running run, keep the run | `archon workflow end-turn <run-id>` |
 | Stop a running run (its live owner first) | `archon workflow cancel <run-id>` |
 | Mark paused/failed/orphaned run cancelled | `archon workflow abandon <run-id>` |
-| Resume failed/paused from completed nodes | `archon workflow resume <run-id>` |
+| Resume a failed, paused or killed `running` run from completed nodes | `archon workflow resume <run-id>` |
 
 ## Answering a decision well
 
@@ -137,9 +138,10 @@ undeclared option is refused. A `legacy:` occurrence is a wait paused before ans
 existed: it takes no answer, so `workflow resume` it once its action is done.
 
 To work the whole queue instead of one run, `archon workflow attention --json` lists
-every item that needs someone, each with its `kind`, `occurrence`, `form`, `options`,
-`labels`, typed `project` and pointers to its transcript and artifacts. Answer an item
-by its `runId` and `occurrence` exactly as above. Labels are the user's routing data:
+every item that needs someone, each with its `kind`, `ref`, `form`, `options`,
+`labels`, typed `project` and its `run`: the paused run's `id`, `occurrence` and
+pointers to its transcript and artifacts. Answer an item by its `run.id` and
+`run.occurrence` exactly as above. Labels are the user's routing data:
 `--label ci=other` selects one class, and `attention label` writes a classification
 without answering. Archon never routes by them.
 
@@ -151,10 +153,10 @@ the CLI process that started the run) runs the failed nodes again. Cancel or aba
 run to stop it.
 
 A workflow can ask several independent questions at once by fanning out one child run
-per question. Each child is its own item, with its own `runId` and `occurrence`, and
-its `fanOut.parentRunId` names the parent. `attention <parent-run-id>` returns only the
+per question. Each child is its own item, with its own `run.id` and `run.occurrence`,
+and its `run.fanOut.parentRunId` names the parent. `attention <parent-run-id>` returns only the
 first open child, so list the queue to find them all, and answer each child by its own
-`runId`. Answers can arrive in any order; the parent stays paused until every child
+`run.id`. Answers can arrive in any order; the parent stays paused until every child
 finishes.
 
 `workflow wait` follows one run whose id you hold. If the shell that called it times
@@ -167,7 +169,7 @@ including runs started later by triggers, schedules or other sessions, run
 JSON line only when someone has to act. That is the default: without `--protocol`
 there are no heartbeat or sync lines, so every line is worth a turn. Each `attention` line is an item that needs
 attention, carrying the same item the list returns, so treat it as a wake and answer by
-its `runId` and `occurrence`. `resolved` means an item you were sent no longer needs
+its `run.id` and `run.occurrence`. `resolved` means an item you were sent no longer needs
 you, and `terminal` means a run failed or completed with `outcome: "failed"`; a failed outcome carries `reason`, the run's own short account of why, and `archon workflow get <run-id>` prints a `Reason:` line for either. The items already open come first, so a
 restarted watch needs no cursor. Exit `4` means the store cannot read the stream's
 position: start it again.
@@ -257,6 +259,16 @@ item and the `--watch` stream does not report it. `workflow wait <run-id>`
 returns it as `attention.kind: "stalled_tool_calls"`, and `workflow status` prints it
 under the run.
 
+The engine first asks the agent: it writes a short factual message into the same
+session, up to `workflows.stallMessageLimit` times (2 by default, one threshold apart),
+and never ends the call. `workflow status` shows `Engine: [node] engine sent the stalled
+session a message (1 of 2)`, or the provider's refusal when it refused one, and
+`workflow logs` prints each message with its text. The agent reads it at its next step,
+so it cannot reach a tool call that never returns. Any provider whose capabilities
+declare `turnMessages` takes it (Claude and Codex today, and a plugin that declares it);
+one that does not records that it cannot. `stallMessageLimit: 0` sends and records
+nothing. Set the limit in global or repository config; a run config file refuses it.
+
 - **`archon workflow end-turn <run-id>`** when the stalled work is done or useless and
   the rest of the run is worth keeping. It records a request; the live owner checks
   about every ten seconds and ends that turn if the same stall is still there. The
@@ -265,8 +277,9 @@ under the run.
   request was recorded, not acted on: follow with `workflow wait <run-id>`. It refuses
   a run that is not `running` or has nothing stalled.
 - **`cancel`** when the whole run should stop.
-- **`resume`** refuses a running run. Use it once the run has failed or paused, for
-  example after an ended turn exhausts its retries.
+- **`resume`** refuses a running run whose owner still answers, which a stalled run's
+  does. Use it once the run has failed or paused, for example after an ended turn
+  exhausts its retries.
 
 A silent turn with no open tool or background work is a different case: its node's
 `idle_timeout` fails it as before, with no request needed.
@@ -283,12 +296,12 @@ Terminal ≠ good. The three JSON modes expose different data:
 
 | Command | Read |
 |---|---|
-| `get <id> --json` | top-level normalized `outcome` (`succeeded`/`failed`) and `leave_behind.artifactFiles` |
+| `get <id> --json` | top-level `completed_outcome` (set only once the run completed), the boolean form's `outcome` (`succeeded`/`failed`), and `leave_behind.artifactFiles` |
 | `get <id> --verbose --json` | ordered `nodes` summaries and parse warnings |
 | `get <id> --verbose --events --json` | raw `events` rows |
 
-`outcome_field` selects a boolean from the return node, but the run stores only
-the normalized top-level outcome. It does not expose the authored field name
+`returns.outcome` selects a boolean or a string enum from the return node, but the
+run stores only the resulting top-level outcome. It does not expose the authored field name
 (`green`, `ready`, or `rooted`) as another top-level property. Locate the report
 through `leave_behind.artifactFiles`, then read the artifact before reporting to
 the user.

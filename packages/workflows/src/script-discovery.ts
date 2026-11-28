@@ -16,7 +16,12 @@ import { join, basename, dirname, extname } from 'path';
 import { createLogger, getArchonHome } from '@archon/paths';
 import { BUNDLED_SCRIPT_PACKS, isBinaryBuild } from './defaults/bundled-defaults';
 import { collectInstalledBundleSources } from './defaults/bundle-inventory';
-import { listInstalledPacks, liveSourceRoots, type WorkflowSourceRoots } from './workflow-source';
+import {
+  listInstalledPacks,
+  liveSourceRoots,
+  loadablePackFolder,
+  type WorkflowSourceRoots,
+} from './workflow-source';
 import {
   formatPackagedResourceReference,
   isValidWorkflowFolderSegment,
@@ -24,6 +29,7 @@ import {
   parsePackagedResourceReference,
 } from './packaged-workflow';
 import { FIXTURES_DIR } from './fixture-layout';
+import { isReservedScopeDirName } from './workflow-discovery/pack-layout';
 import type { WorkflowSource } from './schemas';
 import { getRuntimeForExtension, type ScriptRuntime } from './script-runtime';
 
@@ -228,7 +234,7 @@ async function discoverPackagedScripts(
   }
 
   for (const pack of packs) {
-    if (pack === FIXTURES_DIR) continue;
+    if (isReservedScopeDirName(pack)) continue;
     if (!isValidWorkflowFolderSegment(pack)) continue;
     if (
       requestedNames &&
@@ -486,6 +492,18 @@ export async function discoverScriptsForCwd(
         onMissing
       )
     : new Map<string, ScriptDefinition>();
+  // A source that is a pack folder, live or captured, holds a project pack at its root.
+  const sourcePack = roots.project ? await loadablePackFolder(roots.project) : null;
+  if (sourcePack) {
+    await discoverPackScripts(
+      sourcePack.dir,
+      sourcePack.name,
+      'project',
+      repoPackagedScripts,
+      requestedNames,
+      onMissing
+    );
+  }
 
   // Internal packaged keys include their scope, so included workflows retain
   // exact ownership. Legacy shared scripts keep repo-over-home precedence.

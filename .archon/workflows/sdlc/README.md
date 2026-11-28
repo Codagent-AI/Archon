@@ -43,12 +43,17 @@ If you are an agent doing this for a user:
 
 ```bash
 archon doctor
-archon workflow list archon-forge-check
+archon validate workflows
 ```
 
-`doctor` exits 0 when no check fails. The second command lists the workflow when the
-pack is available in this checkout. If `doctor` reports no provider, add one with
-`archon provider add <claude|codex|pi>`.
+`doctor` exits 0 when no check fails. `validate workflows` reports every bundled
+workflow as `ok`; it also checks the pack settings from step 6 once they exist. The
+third command lists the workflow when the pack is available in this checkout.
+
+If `doctor` reports no provider, add one with `archon provider add <claude|codex|pi>`.
+If it reports no default provider, set one: `archon ai default <claude|codex|pi>`.
+Adding a provider does not make it the default, and the pack's workflows do not load
+without one.
 
 ### 2. Install the forge plugin and give it a credential
 
@@ -73,14 +78,25 @@ the other cases.
 
 ### 3. Check the forge
 
+The pack lists the forge operations it calls in `.pack/pack.yaml`, under `forge:`. Archon
+checks them each time a run of a pack workflow starts, before a worktree or any agent: the
+plugin must advertise every one and have a credential the forge accepts in one read of the
+repository. That is the repository a run names in `repo_host` and `repo_path`, and
+otherwise one of the checkout's remotes. A refusal says what to fix: a missing plugin, an
+operation the plugin lacks, no credential, or one the forge rejects.
+
+To check without starting a run, name the operations to check. This example names three;
+pass the whole list from `.pack/pack.yaml` to check what a pack run checks:
+
 ```bash
-archon workflow run archon-forge-check
+archon forge check --json --data '{"host":"github.com","operations":["pr.view","pr.create","pr.merge"]}'
 ```
 
-It reads only. A pass names the credential source it used. A refusal says what to fix:
-a missing plugin, a plugin that lacks an operation the pack needs, or a credential that
-cannot read the repository. It proves read access; the first write proves write access.
-A run in a container has no path to the forge and refuses here.
+A `host` check contacts no forge; add `"repo":{"host":"github.com","path":"owner/repository"}`
+in place of `host` to also make the read a run's check makes. A pass names the credential
+source it used. Neither check proves what the token may write: each forge call of a run
+proves only the access it uses. A run in a container
+has no path to the forge and refuses when it starts.
 
 ### 4. Name the maintainers
 
@@ -94,6 +110,9 @@ git show origin/<default-branch>:.archon/sdlc/policy/maintainers.json
 
 The file is a JSON array of forge logins, such as `["alice", "bob"]`. With no file,
 every author is outside and nothing is triaged or merged.
+
+The login the pack acts as is the one its credential resolves to. On GitHub with the
+`gh` login, `gh api user --jq .login` prints it. That login must be on the list.
 
 **Ask the user** who is a maintainer. The list decides two things:
 
@@ -144,8 +163,9 @@ besides a Ready review verdict.
   with no checks never merges.
 - `none`: for a project with no CI. Delivery's CI agent runs the project's full
   validation itself and records the commit it ran on and whether it passed. The gate
-  requires a passing validation at exactly the head it merges. This trusts the agent's
-  report of the run, which is weaker than CI.
+  requires a passing validation at exactly the head it merges, and a delivery round
+  does not end ready without one. This trusts the agent's report of the run, which is
+  weaker than CI.
 
 **Ask the user** how much the factory does by itself. Two settings turn it down, and
 they are the off switch:
@@ -170,8 +190,13 @@ The settings are checked by scripts, not by an agent's reading of them: the buil
 queue's checkout refuses a launch, and the merge gate refuses a merge, that the setting
 does not allow.
 
-Check: `.pack/pack.yaml` lists every setting under `inputs:` with its values. A value
-it does not declare is refused when a run starts.
+Check: `archon validate workflows` reports a setting the pack does not declare, or a
+value it does not allow, naming the file and the key. [`.pack/pack.yaml`](.pack/pack.yaml)
+lists every setting under `inputs:` with its values.
+
+A run reads the settings file from its own checkout. A run in a worktree is cut from the
+remote's default branch, so the file has to be on that branch on the remote, not only
+committed locally.
 
 ### 7. Adjust policy (optional)
 
@@ -180,6 +205,49 @@ are the documents in [`.shared/policy/`](.shared/policy). To change one, put onl
 lines to add or override in `.archon/sdlc/policy/<same file name>` in the project. The
 project's lines win where the two conflict. **Ask the user** before changing what the
 pack may merge or close on its own.
+
+### Choose the models (optional)
+
+Nothing to set up for a first run. Every agent step in the pack names a tier, `small`,
+`medium` or `large`, and the install decides which model each tier is:
+
+```bash
+archon ai tier list                               # what each tier runs on now
+archon ai tier set large claude opus --effort high
+```
+
+Each step also has its own alias, which falls back to its tier when nothing is set. Set
+one to run that step on a different model without touching the others:
+
+```bash
+archon ai alias set @planner claude opus --effort high
+archon ai alias set @review-code codex <model>
+archon ai alias list
+archon ai alias unset @planner
+```
+
+| Alias | The step | Falls back to |
+|---|---|---|
+| `@triage` | Triage of one item, in intake | `medium` |
+| `@build-route`, `@build-interpret`, `@build-answer` | The build queue's decisions: what a round does, reading an answer, what to ask | `large` |
+| `@build-revisit` | The build queue's second look at a blocked item | `medium` |
+| `@investigator` | Investigating a problem before a plan | `medium` |
+| `@planner` | Planning a change | `large` |
+| `@implementer` | Writing the change | `large` |
+| `@ci` | Running the project's validation and reading CI | `medium` |
+| `@pr-prepare`, `@update-pr-body`, `@settle-threads` | Opening the pull request, keeping its description current, answering review threads | `medium` |
+| `@reviewer` | Every review lens that has no alias of its own, and the review's summary | `medium` |
+| `@review-code`, `@review-ux` | The code and UX review lenses | `@reviewer`, then `large` |
+| `@review-seams`, `@review-tests`, `@review-errors`, `@review-docs`, `@review-simplify` | The other review lenses | `@reviewer`, then `medium` |
+| `@review-route` | Choosing which lenses a change needs | `small` |
+| `@merge` | The merge stage's judgment of a ready pull request | `large` |
+| `@discoveries` | Filing, tracking or dropping what runs noticed | `large` |
+| `@split` | Splitting a large item into issues | `large` |
+
+**Ask the user** before setting any: the defaults work, and an alias is an install-wide
+setting unless `--scope user` is passed. A run keeps the models it started with. Set
+them before starting an item, not between its rounds: a later round started by the
+queue reads the install's settings again.
 
 ### 8. Run each queue once by hand
 
@@ -198,7 +266,7 @@ archon workflow wait <run-id> --json
 `workflow wait` blocks until the run ends or needs an answer (step 9). If the shell
 that called it times out, run it again; never stop a run because a wait was cut short.
 Roughly, intake takes about 2 minutes, a build round 15 to 40 minutes, and a merge
-sweep about 2 minutes. These are typical times, not limits.
+run about 2 minutes. These are typical times, not limits.
 
 ```bash
 archon state get work/42
@@ -213,21 +281,26 @@ or `parked`), and `value.facts.merge.status` is the merge queue's (`waiting`, `a
 its status and its artifacts, not the stage's decision.
 
 ```bash
-archon workflow run archon-build-queue --input number=42 --detach
+archon workflow run archon-build-queue --input number=42 --item issue-42 --detach
 archon workflow wait <run-id> --json
 archon state get work/42
 ```
 
-The build queue works the issue toward a reviewed pull request, one round per run. A
-round that continues a pull request starts its review from the review the earlier round
-published, not from the start.
+The build queue works the issue toward a reviewed pull request, one round per run. The
+run is on the issue's item (`--item issue-42`), where the engine admits one build run at
+a time, so two runs never build one issue. A round that continues a pull request starts
+its review from the review the earlier round published, not from the start.
+`archon-build-pick` starts a build for every waiting issue, or for the work you describe
+in words: `archon workflow run archon-build-pick "build the retry fix"`.
 
 ```bash
-archon workflow run archon-merge-queue --detach
+archon workflow run archon-merge-queue --item issue-42 --detach
 archon workflow run archon-discoveries --detach
 ```
 
-The merge queue merges what the build queue finished and the gate allows. The
+The merge stage decides the issue's pull request, the one the build queue finished: it
+merges it when the gate allows, sends it back to the build queue, asks, or ends waiting
+for its checks. The run is on the issue's item, like the build run. The
 discoveries drain files, tracks or drops what runs noticed outside their task. After a
 merge, the clone's default branch is behind the remote: `git pull` brings the merged
 work.
@@ -249,8 +322,23 @@ archon workflow run archon-deliver --adopt <run-id> "#42: the flaky test is out 
 
 ```bash
 archon workflow attention
-archon workflow respond <run-id> <choice> "why"
+archon workflow respond <run-id> <choice> "why"                       # a paused run's question
+archon workflow answer --ref ask:<id> --choose <option> --text "why"   # an ask a finished run left on its item
 ```
+
+The build queue and the merge stage end their run and leave the question on the issue's
+item, so no run waits for you. A build answer starts the issue's next build run through
+the `build-after-answer` binding (step 10). Its options are the agent's, each one either
+continuing the work with a ruling, handing the pull request to the merge stage as it
+stands, or parking the item; an answer with text and no option continues with the text
+as the ruling. A merge answer starts the stage again through the `merge-after-answer`
+binding. Its ask always has three options: `merge`
+approves the pull request at the head that was asked about, `return` sends it back to
+the build queue with the answer's text as what to change, and `park` stops work on it.
+A merge answer with text and no option starts nothing. A withdrawn ask starts nothing
+either, and leaves the item asking. A parked pull request comes back when
+you start the merge stage on its item by hand: `archon trigger fire --config <the
+merge-queue binding file> --item issue-42`.
 
 Each item says what is being decided, the agent's recommendation and its evidence, the
 choices and what each does. The reason matters: a build or merge answer is written into
@@ -264,12 +352,38 @@ The pack installs no binding and starts nothing by itself. It declares the bindi
 recommends under `bindings:` in `.pack/pack.yaml`:
 
 - `intake-issues` and `intake-labels` start intake on GitHub issue and label events.
-- `build-queue`, `split-queue`, `merge-queue` and `discoveries` start the queues on a
-  schedule. Intake also starts the build queue for an item it routed, by firing the
-  `build-queue` file. The merge queue's schedule is short, and a sweep where nothing
-  changed runs no agent.
+- `split-queue` and `discoveries` start those queues on a schedule.
+- The merge stage runs once per issue, on the issue's item, and holds nothing while it
+  waits. `merge-after-build` starts it when a build round ends ready.
+  `merge-after-checks` starts it again when a check completes at the pull request's
+  head while its checks run. `merge-after-answer` starts it when its question is
+  answered. `merge-queue` starts it for one issue and has no schedule: `merge-pick`
+  fires it every 30 minutes for each waiting item no event will start, which is how a
+  resolved review thread, a draft marked ready, a fixed base branch or a lost event
+  gets read.
+- What follows a merge run is a binding on how it ended. `build-after-merge-return`
+  starts the issue's next build round when the stage returns its pull request.
+  `discoveries-after-merge` starts a discoveries drain after a merge.
+  `intake-after-merge` starts intake's re-triage of an issue its merged pull request
+  left open, for an install that sets `retriage_merged` to `true` in the `launch.inputs`
+  of the merge stage's binding files.
+- `build-queue` starts one build run for one issue. Nothing schedules it: the next three
+  bindings fire it or start the same workflow.
+- `build-after-intake` starts an issue's first build round when its intake run ends.
+- `build-after-answer` starts the issue's next build run when the build queue's
+  question is answered. That run writes the ruling into the issue body and records the
+  answer before any agent reads the issue, then runs the round on a continue.
+- `build-pick` starts a build for every waiting issue on a schedule, and
+  `build-pick-after-build` does when a build run ends, so a freed slot and a next round
+  do not wait for the schedule.
+- `intake` starts intake for one issue and has no schedule: a pick fires it for new
+  work its message files, a work order's untriaged members and a blocked item it sends
+  back to re-triage.
 - `metrics-prs` and `metrics-test-value` refresh the pack's metrics.
-- `worktree-cleanup` removes merged worktrees, for an install that runs no server.
+
+An install that runs no server also needs the merged-worktree sweep a server runs by
+itself: `archon isolation cleanup schedule install` schedules it. It is an engine command,
+not a pack binding.
 
 **Ask the user** which to enable. Then write them as files:
 
@@ -281,13 +395,15 @@ archon pack bindings sdlc \
   --run-as <the id whoami printed> \
   --cwd /path/to/the/clone \
   --out /path/for/binding/files \
-  --only build-queue,merge-queue,discoveries
+  --only intake,build-queue,build-after-intake,build-after-answer,build-pick,build-pick-after-build,merge-queue,merge-after-build,merge-after-checks,merge-after-answer,build-after-merge-return,merge-pick,discoveries
 ```
 
 `--host` is the id of the execution host that starts the runs: a name you choose for
 this install, which `archon trigger fire` then serves. Use the one this install already
 uses, the `hostId` in a binding file written earlier or the server's
-`ARCHON_TRIGGER_HOST`; no command reports it. `--out` has no default: give it a
+`ARCHON_TRIGGER_HOST`; no command reports it. On a first install, the machine's short
+name works: `hostname -s`. `--repo` is `<host>/<owner>/<name>` from `git remote get-url
+origin`. `--out` has no default: give it a
 directory outside the checkout, such as `~/.archon/bindings`, so the binding files do
 not show up as changes in it. `--cwd` is the checkout the runs launch in; point
 it at one that tracks the default branch. The command writes one file per binding and
@@ -311,7 +427,56 @@ Registering a file starts runs, so ask first:
 - **An event binding** is one entry for the GitHub source plugin's `bindings` array on
   a running server with a webhook. See
   [Configure GitHub event starts](https://archon.diy/guides/workflow-triggers/#configure-github-event-starts).
-  Until then, run intake by hand for each new issue.
+  Until then, run intake by hand for each new issue. The merge stage's check
+  binding needs the webhook subscribed to check runs and commit statuses; without them a
+  pull request whose checks were running is read again only once its wait is an hour old
+  and the next `merge-pick` pass starts it. An install with no webhook can
+  [observe the waits instead](https://archon.diy/guides/workflow-triggers/#without-a-webhook)
+  from `archon workflow wake --watch`.
+- **A run-ended or asks-settled binding** is a whole file: `archon trigger add <file>`
+  registers it, and `archon trigger check` lists the registered ones with any problem.
+
+**Something has to continue a run after it is answered.** A run that paused for an
+answer continues only when a continuation host picks it up. A running `archon serve`
+is one. Without a server, install the wake timer, once per machine:
+
+```bash
+archon workflow wake schedule install
+```
+
+Without a server or the wake timer, an answered run waits forever, and it keeps its
+place in the queue, so the runs behind it wait too.
+
+**Ask the user** how many issues the factory works at once. The pack recommends 10 for
+intake and 10 for the build queue; the merge stage merges one pull request at a time,
+and the split queue and the discoveries drain run one pass at a time. Ten build runs at once is a lot for one machine, so set the
+number to what this one has, in `~/.archon/config.yaml`:
+
+```yaml
+concurrency:
+  resources:
+    "sdlc:github.com/acme/widgets:build": 3
+    "sdlc:github.com/acme/widgets:intake": 5
+```
+
+The resource name is `sdlc:<host>/<owner>/<name>:<resource>`, with the repository the
+bindings were written for. What to look at when choosing the build number:
+
+- **Provider rate limits.** Every build run holds several agent sessions. A run that hits
+  a usage limit waits and continues by itself, so too high a number shows as runs that
+  sit waiting, not as failures.
+- **Memory and CPU.** Each run installs the project's dependencies and runs its checks,
+  and reviewers do the same in scratch worktrees. Ten runs can mean ten test suites at
+  once.
+- **Disk.** Each run has its own worktree with installed dependencies, and each review
+  round adds scratch worktrees; Archon removes each when the reviewer that made it ends. Measured on Archon
+  itself: about 0.7 GB per worktree with dependencies, one or two scratch worktrees in a
+  typical review round and up to six in a large one. Ten runs is roughly 15 to 20 GB in
+  the usual case and up to about 50 GB when every run is in a large round. A full disk
+  ends runs without a clean failure, so leave room.
+
+Intake runs read the checkout and write only to the tracker and the state store, so
+their number is bounded by the provider's rate limit alone.
 
 Later changes:
 
@@ -330,14 +495,15 @@ Later changes:
 The setup is complete when all of these hold:
 
 ```bash
-archon workflow run archon-forge-check                                    # passes
+archon validate workflows                                                 # every workflow ok
 git show origin/<default-branch>:.archon/sdlc/policy/maintainers.json    # lists the pack's account
 archon state get work/42                                                  # the item from step 8
 archon workflow attention                                                 # lists what waits for the user
 archon trigger list                                                       # a receipt per binding fired
 ```
 
-The last line applies only when step 10 enabled a binding.
+The last line applies only when step 10 enabled a binding. With a binding enabled and no
+server running, also confirm the wake timer from step 10 is installed.
 
 ## Author conventions
 
@@ -417,13 +583,14 @@ remote's name ([`.shared/remote.ts`](.shared/remote.ts)).
 ### Deterministic scripts
 
 Every `script:` node here is TypeScript on Bun, under its own component's
-`scripts/` directory. Logic more than one of them needs lives once in
+`scripts/` directory, or under `.shared/scripts/` when several workflows run the same
+script. Logic more than one of them needs lives once in
 [`.shared/`](.shared), imported by relative path with the extension written
 (`../../.shared/report.ts`). That directory is reserved for modules, for the
-pack's default policy documents under `.shared/policy/`, and for `metric-views.json`, the
-overview cards the console metrics page shows (see the
+pack's default policy documents under `.shared/policy/`, for those shared scripts, and
+for `metric-views.json`, the overview cards the console metrics page shows (see the
 [metrics guide](https://archon.diy/guides/metrics/#overview-cards-a-pack-declares)): nothing
-in it is a workflow or a named script target, and a node that names one fails at load.
+in it is a workflow.
 
 The repository validates them where they live. `.archon/workflows/tsconfig.json`
 is the owning configuration: `bun run type-check` compiles that project. Lint
@@ -508,12 +675,12 @@ falling back to the pack's defaults"; triage names `triage.md`, and plan and rev
 synthesis name `rulings.md`, the answers a project's maintainers have already given,
 read before either stops to ask. The build queue's agents name `build.md`, what
 the queue may decide on its own, and its route and answer agents `rulings.md` too. The
-merge queue's sweep names `merge.md`, which pull requests merge on their own. Every
+merge stage's judge names `merge.md`, which pull requests merge on their own. Every
 agent that can raise an attention item names `attention.md`, what a person needs to
 decide without opening the run. Review's lenses and the simplify pass name
 `review-lens.md`, how a lens stays read-only and records findings and discoveries.
 Review's code and ux lenses name `ui-check.md`, how they start the project's app to use a
-user-facing change in a browser through the playwright-cli skill, which their prompts
+user-facing change in a browser through `playwright-cli` or `agent-browser`, which the policy
 names rather than a `skills:` entry for the reason the build queue's route does.
 Agents interpret
 them; anything that must be exact, such as label names, stays in code or typed configuration.
@@ -529,10 +696,29 @@ whose decision names no policy carries none of it.
 Each stage a person runs is one workflow, and a workflow that composes a stage includes
 that same file. A stage ends with its typed outcome as the run's result: whether it got
 there, and the report says why not. A stage that fails fails the run at the failed
-node. The composer owns what follows a stage's ending and asks through its own
-attention item when it needs a person, as the build queue does. A workflow that
+node. The composer owns what follows a stage's ending and, when it needs a person,
+ends with an ask on its item, as the build queue does. A workflow that
 includes `archon-deliver` keeps running after a failed delivery, because the report
 node completes either way, so it gates what follows on `$deliver.output.ready`.
+
+### A workflow says what its ending means for the item
+
+The engine lists an item as stopped when a run on it completes, leaves no ask and no
+wait, and no step follows. So each workflow declares its endings:
+
+- An outcome after which the item is done goes in `returns.ends`: a merged change, a
+  parked item, a refuted investigation. Only when the outcome is about the item the run
+  is on: intake's `close` is not one, since a run can claim another issue than its own.
+- A workflow that is no step of the item it runs on declares `observes: true`: a pass
+  over many items, a drain, a metrics run. A failed observing run is not listed on the
+  item, so a workflow whose failure the item's operator must see stays a step. An
+  `include:` drops the declaration with a warning on every load, so a workflow another
+  one includes does not declare it.
+- Every other outcome stops the item on purpose. `returns.summary` names the property
+  that says why, which the attention queue shows on the stop.
+
+`archon validate workflows` warns `[stops]` for each outcome left stopping. A warning
+that remains is an outcome a person or a later pass has to take.
 
 ### A node's streams are the operator's channel
 

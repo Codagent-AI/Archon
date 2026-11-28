@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { checkChangedEventSchema, type CheckResult } from './events';
 import { gitObjectIdSchema, prRefSchema, repoRefSchema } from './identity';
 import {
+  actorSelfRequestSchema,
+  actorSelfSchema,
   mergeConditionSchema,
   prReviewsSchema,
   prThreadsSchema,
@@ -18,8 +20,12 @@ import {
   repoLabelsListSchema,
   prViewRequestSchema,
   prViewSchema,
+  workItemLabelAddedRequestSchema,
+  workItemLabelAddedSchema,
   workItemListRequestSchema,
   workItemListSchema,
+  workItemOpenedRequestSchema,
+  workItemOpenedSchema,
   workItemSearchItemSchema,
   workItemSearchRequestSchema,
   workItemSearchSchema,
@@ -123,6 +129,29 @@ export const commitChecksObservationSchema = checkSetSchema.safeExtend({
   revision: gitObjectIdSchema,
   approvalPending: z.boolean().nullable().optional(),
 });
+export type CommitChecksObservation = z.infer<typeof commitChecksObservationSchema>;
+export type PrReviewsObservation = z.infer<typeof prReviewsSchema>;
+export type WorkItemList = z.infer<typeof workItemListSchema>;
+export type WorkItemLabelAdded = z.infer<typeof workItemLabelAddedSchema>;
+export type WorkItemOpened = z.infer<typeof workItemOpenedSchema>;
+/** The `forge check` refusals a plugin can state its own remedy for. */
+const pluginRemedyKinds = ['unsupported_op', 'no_credential'] as const;
+type PluginRemedyKind = (typeof pluginRemedyKinds)[number];
+/**
+ * The `forge check` refusals the operator fixes, each answered with a remedy. A run
+ * refused at start reports these kinds as they are; any other failure is the check's own.
+ * `authorization` and `not_found` come from the check's read of the repository.
+ */
+export const forgeAccessRefusalKinds = [
+  'no_plugin_for_host',
+  ...pluginRemedyKinds,
+  'authorization',
+  'not_found',
+] as const;
+export type ForgeAccessRefusalKind = (typeof forgeAccessRefusalKinds)[number];
+export function isForgeAccessRefusalKind(kind: string): kind is ForgeAccessRefusalKind {
+  return (forgeAccessRefusalKinds as readonly string[]).includes(kind);
+}
 export const pluginIdentitySchema = z.object({
   name: z.string().regex(/^[a-z0-9-]+$/),
   version: z.string().min(1),
@@ -134,6 +163,15 @@ export const pluginMetadataSchema = pluginIdentitySchema.extend({
   hosts: z.array(z.string().min(1)),
   capabilities: z.array(z.string().min(1)),
   token_env: z.array(z.string().min(1)).default([]),
+  // The operator's next step when `forge check` refuses for this plugin; forge supplies
+  // generic text for a plugin that states none.
+  remedies: z
+    .object({
+      unsupported_op: z.string().min(1),
+      no_credential: z.string().min(1),
+    } satisfies Record<PluginRemedyKind, z.ZodString>)
+    .partial()
+    .optional(),
 });
 export type PluginMetadata = z.infer<typeof pluginMetadataSchema>;
 /**
@@ -187,14 +225,18 @@ export const forgeRequestSchema = z.discriminatedUnion('op', [
   ...mutationRequestSchemas,
 ]);
 export type ForgeRequest = z.infer<typeof forgeRequestSchema>;
+/**
+ * The failures that say nothing about the request itself: the forge did not answer or
+ * answered that it is failing (`unavailable`), or it is limiting the caller
+ * (`rate_limited`). The host repeats a read that fails with one of them. A plugin sets
+ * them from a status, a documented header or an error code, never from message text.
+ */
+export const temporaryErrorKinds = ['unavailable', 'rate_limited'] as const;
 export const forgeErrorSchema = z.object({
   kind: z.enum([
-    'unsupported_op',
+    ...temporaryErrorKinds,
+    ...forgeAccessRefusalKinds,
     'conflict',
-    'authorization',
-    'no_plugin_for_host',
-    'no_credential',
-    'not_found',
     'forge_error',
     'invalid_request',
     'invalid_response',
@@ -279,6 +321,12 @@ const auditResponseSchema = z.discriminatedUnion('ok', [
       }),
       z.object({ op: repoLabelsListRequestSchema.shape.op, value: repoLabelsListSchema }),
       z.object({ op: workItemListRequestSchema.shape.op, value: workItemListSchema }),
+      z.object({
+        op: workItemLabelAddedRequestSchema.shape.op,
+        value: workItemLabelAddedSchema,
+      }),
+      z.object({ op: workItemOpenedRequestSchema.shape.op, value: workItemOpenedSchema }),
+      z.object({ op: actorSelfRequestSchema.shape.op, value: actorSelfSchema }),
       z.object({
         op: workItemSearchRequestSchema.shape.op,
         value: workItemSearchSchema.omit({ text: true }).extend({
@@ -461,6 +509,8 @@ export const forgeOperationAuditSchema = z.object({
   target: z.union([prRefSchema, repoRefSchema]).nullable(),
   plugin: pluginIdentitySchema.nullable(),
   result: auditResponseSchema,
+  // How many times the host repeated a read that failed temporarily before `result`.
+  retries: z.number().int().nonnegative(),
   durationMs: z.number().nonnegative(),
 });
 

@@ -151,7 +151,7 @@ const UNSUPPORTED_PATH_CONTINUATION_SOURCE = String.raw`(?:\.(?=[\w.*\[])|\[|\?\
 
 /**
  * The canonical text of an output reference, for messages about a reference that was
- * parsed into parts (a `when:` atom, `outcome_field`). Template scanners already hold
+ * parsed into parts (a `when:` atom, `returns.outcome`). Template scanners already hold
  * the matched text and use that instead.
  */
 export function outputRefText(
@@ -188,6 +188,12 @@ export function assertSupportedOutputRefs(text: string): void {
  */
 export const INPUT_NAME_SOURCE = String.raw`[a-zA-Z_][a-zA-Z0-9_-]*`;
 
+/**
+ * Every `$INPUTS.<name>` reference in a text, the name in group 1. Global, so use it with
+ * `matchAll` or `replace`; `exec` and `test` would carry `lastIndex` between calls.
+ */
+export const INPUTS_REF = new RegExp(String.raw`\$${INPUTS_SCOPE}\.(${INPUT_NAME_SOURCE})`, 'g');
+
 /** Anchored whole-value form: the ENTIRE (trimmed) string is one `$INPUTS.<name>` ref. */
 const WHOLE_INPUTS_REF_PATTERN = new RegExp(
   String.raw`^\$${INPUTS_SCOPE}\.(${INPUT_NAME_SOURCE})$`
@@ -201,6 +207,26 @@ const WHOLE_INPUTS_REF_PATTERN = new RegExp(
  */
 export function parseWholeInputsRef(text: string): string | undefined {
   return WHOLE_INPUTS_REF_PATTERN.exec(text.trim())?.[1];
+}
+
+/**
+ * Whether one implicitly forwarded pack setting (see ComposedNodeMeta.forwarded) is
+ * absent from the run, so its receiver leaves it unset instead of failing as an unknown
+ * input. `forwarded` lists only those implicit forwards: an explicit binding of an
+ * absent input is not one of them and still fails.
+ */
+export function isAbsentInputForward(
+  name: string,
+  value: JsonValue,
+  runInputs: Record<string, JsonValue> | undefined,
+  forwarded: readonly string[]
+): boolean {
+  return (
+    forwarded.includes(name) &&
+    typeof value === 'string' &&
+    parseWholeInputsRef(value) === name &&
+    !Object.hasOwn(runInputs ?? {}, name)
+  );
 }
 
 /**

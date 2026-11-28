@@ -17,9 +17,12 @@ import {
   nodeExecutionMetadataPayloadSchema,
   nodeFailureKindSchema,
   mcpUnavailableSchema,
+  skillUnavailableSchema,
   type ExecutionDiagnostics,
   type NodeCacheRecord,
   type NodeCostScope,
+  composedOrigin,
+  type ComposedNodeOrigin,
   type NodeDescriptor,
   type NodeExecutionRecord,
   type NodeStateRecord,
@@ -90,6 +93,7 @@ export const serializedNodeDataSchema = z.object({
   ordinal: z.number().optional(),
   approval_decision: z.string().optional(),
   mcp_unavailable: mcpUnavailableSchema.optional(),
+  skills_unavailable: z.array(skillUnavailableSchema).optional(),
   /** The full provider session id; only this durable row carries it. */
   session_id: z.string().optional(),
 });
@@ -368,6 +372,7 @@ function diagnosticFields(d: ExecutionDiagnostics): SerializedNodeData {
     ...(d.approvalDecision !== undefined ? { approval_decision: d.approvalDecision } : {}),
     ...(d.expr !== undefined ? { expr: d.expr } : {}),
     ...(d.mcpUnavailable !== undefined ? { mcp_unavailable: d.mcpUnavailable } : {}),
+    ...(d.skillsUnavailable !== undefined ? { skills_unavailable: d.skillsUnavailable } : {}),
   };
 }
 
@@ -479,6 +484,13 @@ export function nodeDisplayName(node: NodeDescriptor | DagNode): string {
   return unqualifiedResourceName(node.source.name);
 }
 
+/** The `composed` key an included node's event carries next to its name; nothing for the
+ * run's own nodes, so their events keep their shape. */
+export function withComposedOrigin(node: NodeDescriptor): { composed?: ComposedNodeOrigin } {
+  const composed = composedOrigin(node);
+  return composed !== undefined ? { composed } : {};
+}
+
 export function serializeNodeTranscript(
   record: NodeStateRecord
 ): Omit<import('./logger').WorkflowEvent, 'ts' | 'workflow_id'> | undefined {
@@ -491,6 +503,8 @@ export function serializeNodeTranscript(
   const base = { step: record.node.id, execution };
   const usage = transcriptUsage(record);
   const content = transcriptNodeContent(record.node);
+  const fanOutOutcome = record.diagnostics?.fanOutOutcome;
+  const fanOut = fanOutOutcome !== undefined ? { fan_out_outcome: fanOutOutcome } : {};
   switch (lifecycle.status) {
     case 'started':
       return { ...base, type: 'node_start', content };
@@ -498,6 +512,7 @@ export function serializeNodeTranscript(
       return {
         ...base,
         ...usage,
+        ...fanOut,
         type: 'node_complete',
         content,
         ...(record.timing.durationMs !== undefined
@@ -505,7 +520,7 @@ export function serializeNodeTranscript(
           : {}),
       };
     case 'failed':
-      return { ...base, ...usage, type: 'node_error', error: lifecycle.error };
+      return { ...base, ...usage, ...fanOut, type: 'node_error', error: lifecycle.error };
     case 'skipped':
       return { ...base, type: 'node_skipped', content: lifecycle.reason, cause: lifecycle.cause };
     case 'suspended':
@@ -539,6 +554,7 @@ export function serializeNodeEmitter(
     runId: record.runId,
     nodeId: record.node.id,
     nodeName: nodeDisplayName(record.node),
+    ...withComposedOrigin(record.node),
   };
   if ('cache' in record)
     return record.cache.action === 'replayed'

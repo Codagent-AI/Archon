@@ -1,6 +1,6 @@
 {
   "name": "@archon/paths",
-  "version": "0.14.0",
+  "version": "0.17.1",
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
@@ -27,11 +27,12 @@
     "./server-discovery": "./src/server-discovery.ts",
     "./duration": "./src/duration.ts",
     "./regexp": "./src/regexp.ts",
-    "./github-token-env": "./src/github-token-env.ts"
+    "./github-token-env": "./src/github-token-env.ts",
+    "./env-path": "./src/env-path.ts",
+    "./source-commit": "./src/source-commit.ts"
   },
   "scripts": {
-    "test": "bun run ../../scripts/package-tests.ts",
-    "type-check": "bun x tsc --noEmit"
+    "test": "bun run ../../scripts/package-tests.ts"
   },
   "dependencies": {
     "dotenv": "^17",

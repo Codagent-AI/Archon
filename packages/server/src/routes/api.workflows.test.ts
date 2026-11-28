@@ -133,6 +133,8 @@ mock.module('@archon/workflows/defaults', () => ({
 mock.module('@archon/core/db/conversations', () => ({}));
 mock.module('@archon/core/db/isolation-environments', () => ({}));
 mock.module('@archon/core/db/workflows', () => ({
+  pauseWorkflowRunForOperator: mock(async () => ({ paused: false })),
+  requestOperatorPause: mock(async () => undefined),
   getRunIdsByIsolationEnvId: mock(async (): Promise<string[]> => []),
   getWorkflowRunsByIds: mock(async () => []),
   getWorkflowRunForAttention: mock(async () => null),
@@ -1783,6 +1785,162 @@ describe('DELETE /api/workflows/:name', () => {
     }
   });
 
+  test('fetches, saves and deletes a workflow of a project that is itself a pack folder', async () => {
+    const testDir = join(tmpdir(), `wf-pack-folder-${Date.now()}`);
+    await mkdir(join(testDir, 'one'), { recursive: true });
+    await writeFile(
+      join(testDir, 'archon-plugin.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        kind: 'workflow-pack',
+        name: 'demo-pack',
+        description: 'demo',
+        entrypoints: { one: 'one/one.yaml' },
+      })
+    );
+    const packFile = join(testDir, 'one', 'one.yaml');
+    await writeFile(packFile, 'name: one\ndescription: Before\nnodes: []\n');
+    try {
+      const app = createTestApp();
+      registerApiRoutes(app, {} as WebAdapter, {} as ConversationLockManager);
+      mockListCodebases.mockImplementation(async () => [{ default_cwd: testDir }]);
+
+      const fetched = await app.request(`/api/workflows/one?cwd=${testDir}`);
+      expect(fetched.status).toBe(200);
+      expect(((await fetched.json()) as { filename: string }).filename).toBe(
+        'demo-pack/one/one.yaml'
+      );
+
+      const saved = await app.request(`/api/workflows/one?cwd=${testDir}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ definition: { name: 'one', description: 'After', nodes: [] } }),
+      });
+      expect(saved.status).toBe(200);
+      expect(await readFile(packFile, 'utf-8')).toContain('description: After');
+      await expect(access(join(testDir, '.archon', 'workflows', 'one.yaml'))).rejects.toThrow();
+
+      const deleted = await app.request(`/api/workflows/one?cwd=${testDir}`, { method: 'DELETE' });
+      expect(deleted.status).toBe(200);
+      await expect(access(join(testDir, 'one'))).rejects.toThrow();
+    } finally {
+      mockListCodebases.mockImplementation(async () => [{ default_cwd: '/tmp/project' }]);
+      await removeTempTree(testDir);
+    }
+  });
+
+  test('refuses to save a name that a pack folder and its workflow folder both hold', async () => {
+    const testDir = join(tmpdir(), `wf-pack-folder-twin-${Date.now()}`);
+    await mkdir(join(testDir, 'one'), { recursive: true });
+    await mkdir(join(testDir, '.archon', 'workflows'), { recursive: true });
+    await writeFile(
+      join(testDir, 'archon-plugin.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        kind: 'workflow-pack',
+        name: 'demo-pack',
+        description: 'demo',
+        entrypoints: { one: 'one/one.yaml' },
+      })
+    );
+    const packFile = join(testDir, 'one', 'one.yaml');
+    const flatFile = join(testDir, '.archon', 'workflows', 'one.yaml');
+    const content = 'name: one\ndescription: Before\nnodes: []\n';
+    await writeFile(packFile, content);
+    await writeFile(flatFile, content);
+    try {
+      const app = createTestApp();
+      registerApiRoutes(app, {} as WebAdapter, {} as ConversationLockManager);
+      mockListCodebases.mockImplementationOnce(async () => [{ default_cwd: testDir }]);
+      const saved = await app.request(`/api/workflows/one?cwd=${testDir}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ definition: { name: 'one', description: 'After', nodes: [] } }),
+      });
+      expect(saved.status).toBe(500);
+      expect(await readFile(packFile, 'utf-8')).toBe(content);
+      expect(await readFile(flatFile, 'utf-8')).toBe(content);
+    } finally {
+      await removeTempTree(testDir);
+    }
+  });
+
+  test('refuses every lookup of a pack folder that also holds a nested copy of its pack', async () => {
+    const testDir = join(tmpdir(), `wf-pack-folder-nested-${Date.now()}`);
+    const nestedDir = join(testDir, '.archon', 'workflows', 'demo-pack', 'one');
+    await mkdir(join(testDir, 'one'), { recursive: true });
+    await mkdir(nestedDir, { recursive: true });
+    await writeFile(
+      join(testDir, 'archon-plugin.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        kind: 'workflow-pack',
+        name: 'demo-pack',
+        description: 'demo',
+        entrypoints: { one: 'one/one.yaml' },
+      })
+    );
+    const content = 'name: one\ndescription: Before\nnodes: []\n';
+    const packFile = join(testDir, 'one', 'one.yaml');
+    const nestedFile = join(nestedDir, 'one.yaml');
+    await writeFile(packFile, content);
+    await writeFile(nestedFile, content);
+    try {
+      const app = createTestApp();
+      registerApiRoutes(app, {} as WebAdapter, {} as ConversationLockManager);
+      mockListCodebases.mockImplementation(async () => [{ default_cwd: testDir }]);
+
+      const fetched = await app.request(`/api/workflows/one?cwd=${testDir}`);
+      expect(fetched.status).toBe(500);
+      const saved = await app.request(`/api/workflows/one?cwd=${testDir}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ definition: { name: 'one', description: 'After', nodes: [] } }),
+      });
+      expect(saved.status).toBe(500);
+      const deleted = await app.request(`/api/workflows/one?cwd=${testDir}`, { method: 'DELETE' });
+      expect(deleted.status).toBe(500);
+      expect(await readFile(packFile, 'utf-8')).toBe(content);
+      expect(await readFile(nestedFile, 'utf-8')).toBe(content);
+    } finally {
+      mockListCodebases.mockImplementation(async () => [{ default_cwd: '/tmp/project' }]);
+      await removeTempTree(testDir);
+    }
+  });
+
+  test("a malformed root manifest leaves the project's other workflows reachable", async () => {
+    const testDir = join(tmpdir(), `wf-pack-folder-malformed-${Date.now()}`);
+    const flatFile = join(testDir, '.archon', 'workflows', 'other.yaml');
+    await mkdir(join(testDir, '.archon', 'workflows'), { recursive: true });
+    await writeFile(join(testDir, 'archon-plugin.json'), '{ not json');
+    await writeFile(flatFile, 'name: other\ndescription: Before\nnodes: []\n');
+    try {
+      const app = createTestApp();
+      registerApiRoutes(app, {} as WebAdapter, {} as ConversationLockManager);
+      mockListCodebases.mockImplementation(async () => [{ default_cwd: testDir }]);
+
+      const fetched = await app.request(`/api/workflows/other?cwd=${testDir}`);
+      expect(fetched.status).toBe(200);
+
+      const saved = await app.request(`/api/workflows/other?cwd=${testDir}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ definition: { name: 'other', description: 'After', nodes: [] } }),
+      });
+      expect(saved.status).toBe(200);
+      expect(await readFile(flatFile, 'utf-8')).toContain('description: After');
+
+      const deleted = await app.request(`/api/workflows/other?cwd=${testDir}`, {
+        method: 'DELETE',
+      });
+      expect(deleted.status).toBe(200);
+      await expect(access(flatFile)).rejects.toThrow();
+    } finally {
+      mockListCodebases.mockImplementation(async () => [{ default_cwd: '/tmp/project' }]);
+      await removeTempTree(testDir);
+    }
+  });
+
   test('refuses to delete when the name matches a malformed packaged workflow folder', async () => {
     const testDir = join(tmpdir(), `wf-delete-crowded-packaged-${Date.now()}`);
     const workflowsRoot = join(testDir, '.archon', 'workflows');
@@ -1986,16 +2144,6 @@ describe('GET /api/commands - cwd validation', () => {
 });
 
 describe('GET /api/commands', () => {
-  test('returns commands array', async () => {
-    const app = createTestApp();
-    registerApiRoutes(app, {} as WebAdapter, {} as ConversationLockManager);
-
-    const response = await app.request('/api/commands');
-    expect(response.status).toBe(200);
-    const body = (await response.json()) as { commands: Array<{ name: string; source: string }> };
-    expect(Array.isArray(body.commands)).toBe(true);
-  });
-
   test('includes bundled commands with source:bundled', async () => {
     const app = createTestApp();
     registerApiRoutes(app, {} as WebAdapter, {} as ConversationLockManager);

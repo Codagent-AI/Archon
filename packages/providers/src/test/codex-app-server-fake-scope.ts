@@ -23,6 +23,7 @@ export function configReadResponse(servers: string[]): ConfigReadResponse {
       forced_chatgpt_workspace_id: null,
       forced_login_method: null,
       web_search: null,
+      client_search_provider: null,
       tools: null,
       instructions: null,
       developer_instructions: null,

@@ -30,6 +30,8 @@ export interface NamedSession {
   provider: string;
   /** The provider's marker for the node's last turn, when the provider reports one. */
   checkpoint?: string;
+  /** The model the node resolved to, when it resolved one: a `context: same` node continues no other. */
+  model?: string;
   /** The points this session continued, root first. */
   lineage: readonly NamedSessionPoint[];
   /**
@@ -204,6 +206,7 @@ export function namedSessionOfCursor(
     sessionId: cursor.sessionId,
     provider: cursor.provider,
     ...(cursor.checkpoint !== undefined ? { checkpoint: cursor.checkpoint } : {}),
+    ...(cursor.model !== undefined ? { model: cursor.model } : {}),
     lineage: cursor.lineage ?? [],
   };
 }
@@ -214,6 +217,7 @@ export function cursorOfNamedSession(session: NamedSession): NamedSessionCursor 
     provider: session.provider,
     key: session.key,
     ...(session.checkpoint !== undefined ? { checkpoint: session.checkpoint } : {}),
+    ...(session.model !== undefined ? { model: session.model } : {}),
     lineage: [...session.lineage],
   };
 }
