@@ -249,8 +249,9 @@ export function registerArtifactRoutes(app: OpenAPIHono): void {
       return apiError(c, 400, 'Invalid filename');
     }
 
-    // Normalize and ensure relative (no leading slash)
-    const filename = normalize(rawFilename).replace(/^[/\\]+/, '');
+    // Normalize and ensure relative (no leading slash). On Windows `normalize` turns '/' into
+    // '\\'; put '/' back so the name is the same run-relative name on every platform.
+    const filename = normalize(rawFilename).replaceAll('\\', '/').replace(/^\/+/, '');
     if (!filename) {
       return apiError(c, 400, 'Invalid filename');
     }
