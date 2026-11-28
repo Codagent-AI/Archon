@@ -22,6 +22,7 @@ import {
   blockingErrors,
   clientIssue,
   errorToIssues,
+  isReadOnlySource,
   isValidWorkflowName,
   planRename,
   renameReasonMessage,
@@ -187,16 +188,20 @@ export function useBuilderActions({
         name: to,
       };
       const target = { cwd, source: saveTargetFor(effectiveSource) };
-      const validation = await validateWorkflow(draft, { ...target, name });
+      const copy = isReadOnlySource(effectiveSource);
+      const validation = await validateWorkflow(draft, copy ? {} : { ...target, name });
       if (!validation.valid) {
         setServerIssues(validationFailureToIssues(validation.errors));
         return;
       }
       // The server validated this exact draft against the workflow wire schema.
       const definition = draft as WireWorkflowDefinition;
-      const saved = await saveWorkflow(to, definition, { ...target, renameFrom: name });
+      const saved = await saveWorkflow(to, definition, {
+        ...target,
+        ...(copy ? {} : { renameFrom: name }),
+      });
       let notices: Issue[] = [];
-      if (!saved.renamedInPlace) {
+      if (!copy && !saved.renamedInPlace) {
         // Flat workflows still create the new file first so a failed delete can be retried.
         try {
           await deleteWorkflow(name, target);
