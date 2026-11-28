@@ -167,7 +167,7 @@ function collectBundledCommands(
         name,
         packaged === null
           ? (BUNDLED_COMMANDS[name] ?? null)
-          : commandContent(bundledPackagedCommand(packaged), packaged.name)
+          : commandContent(bundledPackagedCommand(packaged), packaged)
       );
     }
   }

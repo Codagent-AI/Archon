@@ -502,7 +502,12 @@ describe('INTEG-8 packaged command resolution', () => {
           ['block', text],
           ['loop', 'shared prompt'],
         ]) {
-          expect(await scan(name(folder))).toBe(expected);
+          const commandFolder = expected === 'own prompt' ? folder : '.shared';
+          expect(await scan(name(folder))).toEqual({
+            kind: 'found',
+            path: `pack/${commandFolder}/commands/check.md`,
+            content: expected,
+          });
           expect(await load(name(folder))).toEqual({ success: true, content: expected });
           expect(await validate(get(folder).workflow)).toEqual([]);
         }

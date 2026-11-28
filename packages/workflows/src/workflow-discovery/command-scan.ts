@@ -98,12 +98,21 @@ async function resolvePackagedCommand(
       : await resolvePackagedCommandFile(roots, packaged, verifiedFiles);
   return commandContent(
     file ?? { kind: 'not_found', tried: packagedCommandPaths(packaged, packaged.owner.pack) },
-    packaged.name
+    packaged
   );
 }
 
-export function commandContent(file: PackagedCommandFile, name: string): IncludeCommandContent {
-  if (file.kind === 'found') return file.content;
+export function commandContent(
+  file: PackagedCommandFile,
+  packaged: PackagedCommandReference
+): IncludeCommandContent {
+  if (file.kind === 'found') {
+    return {
+      kind: 'found',
+      path: `${packaged.owner.pack}/${file.packRelativePath}`,
+      content: file.content,
+    };
+  }
   if (file.kind === 'unreadable') {
     return {
       kind: 'read_error',
@@ -113,7 +122,7 @@ export function commandContent(file: PackagedCommandFile, name: string): Include
       cause: file.cause,
     };
   }
-  return { kind: file.kind, message: packagedCommandProblem(name, file) };
+  return { kind: file.kind, message: packagedCommandProblem(packaged.name, file) };
 }
 
 /** A command's content from one search directory; `undefined` when the directory lacks it. */

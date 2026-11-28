@@ -36,7 +36,6 @@ import {
   type IncludeCommandContent,
   type LoopWithCompiledCommand,
 } from '../compiled-command';
-import { PACK_SHARED_COMMANDS_PATH, parsePackagedResourceReference } from '../packaged-workflow';
 import { z } from 'zod';
 
 // OUTPUT_REF_SOURCE (output-ref.ts) is the one shape of a `$nodeId.output` reference, shared
@@ -324,24 +323,15 @@ function commandBodySource(node: DagNode, scope: DagScope): TemplateReferenceSou
   } else {
     return undefined;
   }
-  const body = scope.commandContents?.get(name);
-  if (typeof body !== 'string' || body.trim().length === 0) return undefined;
+  const command = scope.commandContents?.get(name);
+  const found = typeof command === 'object' && command?.kind === 'found' ? command : undefined;
+  const body = typeof command === 'string' ? command : found?.content;
+  if (body === undefined || body.trim().length === 0) return undefined;
   return {
-    field: `${field} ${commandFileLabel(name)}`,
+    field: `${field} ${found?.path ?? `${name}.md`}`,
     text: resolveIncludeOutputAliases(node, body),
     surface: 'prompt',
   };
-}
-
-/**
- * The command file as its author knows it. A packaged command's name is an internal
- * qualified id whose file may live beside the workflow or in the pack's shared commands.
- */
-function commandFileLabel(name: string): string {
-  const packaged = parsePackagedResourceReference(name);
-  if (packaged === null) return `${name}.md`;
-  const { pack, workflow } = packaged.owner;
-  return `${pack}/${workflow}/commands/${packaged.name}.md or ${pack}/${PACK_SHARED_COMMANDS_PATH}/${packaged.name}.md`;
 }
 
 function checkTemplateReferences(node: DagNode | IncludeDirective, scope: DagScope): string | null {

@@ -129,3 +129,14 @@
 - **Rationale:** The specific fixture now passes. The total includes three copied workflow layouts, so only the selected fixture's pass is treated as decisive.
 - **What breaks if wrong:** Closing the finding without checking the exact fixture would leave the repair-branch failure unaddressed; treating the duplicated full-run count as unique coverage would overstate the retest.
 - **Evidence:** `acceptance-commands/round-1/factory-pack-smoke-seeded.txt`.
+
+## DECIDE-13: Report the resolved packaged command in output-reference errors
+
+- Step: Fix the PR package test failure in `loader/dag-references.test.ts`.
+- Question: Which path should discovery show when it reads a packaged command successfully and finds an invalid output reference in its body?
+- Requirement: Packaged command resolution prefers the workflow-local file, falls back to the shared file, and reports both search paths when neither exists.
+- Decision: Retain the resolved path alongside the command text for reference validation. Show the selected file's pack-relative diagnostic path, prefixed by the pack key, for both disk and embedded resources. Keep the original lookup behavior and the two-path diagnostic for a missing command.
+- Alternatives: Expect both paths in the existing test, or always show the workflow-local path.
+- Rationale: The command scan already knows exactly which file supplied the invalid reference. Only that file can be edited to correct the reference.
+- What breaks if wrong: A pack author could edit an unused shared file when the local command shadows it, or look for a nonexistent local file when the bad reference is in the shared fallback.
+- Saved evidence: `evidence/fix-pr-reproduction.log` reproduces the CI assertion. `evidence/fix-pr-targeted.log` records the resolved-file cases and the command fallback and diagnostic regressions.

@@ -227,6 +227,7 @@ export interface IncludeCommandReadError {
 export type IncludeCommandContent =
   | string
   | null
+  | { kind: 'found'; path: string; content: string }
   | IncludeCommandReadError
   | { kind: 'empty' | 'not_found'; message: string };
 
