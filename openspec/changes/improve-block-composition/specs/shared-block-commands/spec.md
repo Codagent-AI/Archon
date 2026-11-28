@@ -63,11 +63,17 @@ run SHALL use the command files as they were when the run's source was captured.
 - **WHEN** a bundled pack's block uses a shared command and runs from the compiled binary
 - **THEN** the node runs the same prompt as when it runs from source
 
-#### Scenario: A captured run loses the block's own command
-- **WHEN** a resumed run's captured copy of the block's `commands/repair-push.md` is missing on the
-  host, and the pack also has `.shared/commands/repair-push.md`
-- **THEN** the node fails as an unreadable run source, as it does today, and the shared command is
-  not used
+#### Scenario: A captured command is deleted before a resume
+- **WHEN** the run's captured copy of the block's `commands/repair-push.md` is deleted, the pack also
+  has `.shared/commands/repair-push.md`, and the run is resumed
+- **THEN** the resume is refused because the captured source changed, as it is today, and the shared
+  command is not used
+
+#### Scenario: A captured command disappears during a run
+- **WHEN** the block's captured `commands/repair-push.md` disappears after the run's source was
+  verified, and the pack also has `.shared/commands/repair-push.md`
+- **THEN** the run reports its source unreadable, as it does today for a lost captured file, and the
+  shared command is not used
 
 #### Scenario: A shared command changes during a run
 - **WHEN** a run starts, `.shared/commands/repair-push.md` is then edited, and the run is resumed

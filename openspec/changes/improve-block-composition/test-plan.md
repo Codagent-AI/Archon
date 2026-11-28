@@ -72,22 +72,28 @@ are under `packages/workflows/src/` unless stated otherwise.
   - trigger binding (`packages/core/src/workflows/binding-workflow.ts`);
   - dispatch gates (`packages/core/src/orchestrator/dispatch/gates.ts`);
   - the chat tool (`packages/core/src/orchestrator/chat-tools.ts` `invoke_workflow`);
+  - a direct engine submission (`in-process-engine.ts` `submit`, reaching `run-dispatch.ts`
+    `refuseInvalidDispatch`);
   - `workflow:` child spawn (`child-runs.ts`, `resolveCallerInputs`).
-- Setup: a temp pack with block `review-cycle` declaring session input `implementor`, a fixture
-  file that targets `review-cycle`, and a parent whose `workflow:` node names it. Each path uses its
+- Setup: a temp pack with block `review-cycle` declaring session input `implementor`, a second block
+  whose session input no node uses, a fixture file that targets `review-cycle`, and a parent whose
+  `workflow:` node names it. Each path uses its
   existing test harness, with a store that records node starts.
 - Action: start `review-cycle` through each path.
 - Assertions:
   - Each path refuses on its own channel, with a message that names `implementor` and says the
-    workflow must be included: the CLI paths throw `WorkflowInputContractError`; child runs, dispatch
-    gates, the chat tool and the fixture runner return a refusal result.
+    workflow must be included: the CLI paths and the trigger binding's `resolveBindingInputs` throw
+    `WorkflowInputContractError`, and `startedWorkflowInputProblems` returns the message; child runs,
+    dispatch gates, the chat tool and the fixture runner return a refusal result; the direct engine
+    submission is refused for both blocks.
   - The fixture runner fails the `review-cycle` fixture with that message both when the run names
     `review-cycle` and when it names no workflow. A pack copy without that fixture reports the
     existing "No fixtures found" error when `review-cycle` is named.
   - No node starts, and no provider is called.
   - `archon validate workflows` on the same pack reports no error for the session input.
 - Execution: one case per path, added to that path's existing test file in `@archon/workflows`,
-  `@archon/cli` or `@archon/core`.
+  `@archon/cli` or `@archon/core`. The direct submission case goes beside the in-process engine's
+  tests.
 
 ### INTEG-4: The session-provider check runs on the flattened graph
 - Covers: block-session-inputs (session providers checked on the flattened graph, including a
@@ -166,9 +172,12 @@ are under `packages/workflows/src/` unless stated otherwise.
 - Assertions:
   - After the resume, the node's structured-output schema and prompt equal the originals, not the
     edits.
-  - In a second run, deleting the block's own captured command file before the resume, with a shared
-    command of the same name present, makes the node fail with `RunSourceUnreadableError`. The shared
-    command is not used.
+  - Deleting the block's own captured command file before the resume, with a shared command of the
+    same name present, makes the resume fail the capture's integrity check
+    (`WorkflowSourceIntegrityError`), as today. The shared command is not used.
+  - At the `dag/node-source.ts` boundary, with the own file listed in the run's verified files and
+    absent from disk, loading the command raises `RunSourceUnreadableError`, the existing recoverable
+    release rather than a node failure. The shared command is not used.
 - Execution: beside the existing run-resume and workflow-source capture tests (`run-resume.test.ts`,
   `workflow-source.test.ts`).
 
@@ -229,24 +238,24 @@ are under `packages/workflows/src/` unless stated otherwise.
 - Environments and sandboxes:
   - Paul's Mac.
   - A scratch `ARCHON_HOME` and scratch temp projects created by the pass.
-  - The implementation branch, which is based on upstream `dev`, and its merge into a fork branch
-    based on the fork's `dev`.
-  - A local binary build through `scripts/build-binaries.sh`. Remove its outputs afterwards if they
-    are outside the repository's ignored build paths.
+  - The implementation branch, based on the fork's `dev`, and its PR's CI.
+  - No compiled binary on the Mac (`CONTRIBUTING.md`). Prove bundle parity locally with the isolated
+    binary-mode and bundle-conformance tests. Take compiled-binary evidence from CI's `serve-binary`
+    job, on Linux and Windows, on the implementation PR. If that job did not run or did not pass,
+    report the gap.
   - A scratch copy of the agent-workflows Codagent pack (`factory-workflows/archon`). Rewrite one
     review cycle in it as a session-input block that names shared schemas and shared commands, then
     run the pack's dry-run fixtures with `archon workflow test`. Fixtures pinned to the old node ids
     may be renamed to `<includeId>__<node>` in the scratch copy only. This is a smoke check. The
-    full refactored pack is verified separately, by the pack's maintainer, against the fork merge
-    branch.
+    full refactored pack is verified separately, by the pack's maintainer, against the
+    implementation branch.
 - Credentials and secrets: the existing Claude Code login on the Mac, used through the Claude Agent
   SDK provider. No other credentials are needed.
 - Authorized effects:
   - Up to $2 of live agent spend in total, on the cheapest Claude model. Use it for a few short real
     runs of a tiny composed workflow and its hand-inlined twin: a caller AI node, then a block whose
-    node continues the caller's session through a session input. Run the pair on the upstream-based
-    branch and on the fork merge branch. Confirm that on each branch the block's turn sees the same
-    conversation as the twin's.
+    node continues the caller's session through a session input. Confirm the block's turn sees the
+    same conversation as the twin's.
   - Stop before exceeding the cap.
   - Delete the scratch `ARCHON_HOME`, scratch projects and the scratch pack copy afterwards.
 - Off limits:
@@ -256,19 +265,18 @@ are under `packages/workflows/src/` unless stated otherwise.
   - Any configured live database DSN.
   - Pushing, committing to `main` or `dev`, and opening or commenting on GitHub issues or PRs.
   - Any run on a provider other than Claude.
+  - Compiling a binary locally (`bun build --compile`, `scripts/build-binaries.sh`).
 - Permitted substitutes:
   - If the live run cannot start (for example the login is unavailable), use the mock-provider
     sessions harness and report that a real provider session remained unproven.
-  - If the binary build cannot run for lack of disk space, use the isolated binary-mode tests and
-    report the gap.
 - Known risk areas:
   - Multi-level composition has failed before at run time while each level worked alone (see
     `include/output-refs.ts` on boundaries renamed two levels out). Probe deep pass-through and
     blocks inside `loop_group` bodies.
   - Source and binary bundles have drifted before. Probe shared files in both.
   - Windows path joining was recently fixed for artifact pages. Watch the new `.shared/` path joins.
-  - Named resume behaves differently on upstream and on the fork. A block must match its inline twin
-    on both, so compare twins rather than expecting particular turns.
+  - Named resume behaves differently in the fork and upstream. A block must match its inline twin
+    in either, so compare twins rather than expecting particular turns.
   - Accepted limitations:
     - a flattened provider pair unknown until run time is caught only by the run-time guard;
     - errors after flattening name the namespaced node rather than the session-input name;

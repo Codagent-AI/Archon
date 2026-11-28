@@ -38,10 +38,11 @@ Naming a non-session input in `context.resume` SHALL be a load error.
 - **THEN** the block fails to load with an error saying `mode` is not a session input
 
 ### Requirement: A session input is never read as a value
-A session input SHALL NOT be readable as a value anywhere. Naming it in a prompt, `when:`, a
-binding, a command file's body, a `loop.command` body, or a bash or script node's body SHALL be a
-load error. A script or bash node reading it through an `INPUTS_<NAME>` environment variable or a
-script's input lookup SHALL also be a load error.
+A session input SHALL NOT be readable as a value anywhere. Naming it in a prompt, a `when:`
+(including an `include:` line's), a binding, any value inside a `with:`, a command file's body, a
+`loop.command` body, or a bash or script body SHALL be a load error. Reading it through an
+`INPUTS_<NAME>` environment variable or a script's input lookup SHALL be a load error, even when an
+environment variable or a pack setting has the same name.
 
 #### Scenario: A session input is read in a prompt
 - **WHEN** a block node's prompt contains `$INPUTS.implementor` and `implementor` is a session input
@@ -51,11 +52,24 @@ script's input lookup SHALL also be a load error.
 #### Scenario: A session input is read in a command file
 - **WHEN** a block node runs a command whose file contains `$INPUTS.implementor`, and `implementor` is
   a session input
-- **THEN** the including workflow fails to load with the same error
+- **THEN** the including workflow fails to load with an error naming the command and `implementor`
+
+#### Scenario: A session input is named in an include line's condition
+- **WHEN** a block has an `include:` line with `when:` naming `$INPUTS.implementor`, and
+  `implementor` is a session input
+- **THEN** the block fails to load with an error saying a session input may be named only in
+  `context.resume`
+
+#### Scenario: A session input is nested inside a with value
+- **WHEN** a block node's `with:` holds `items: ["$INPUTS.implementor"]`, and `implementor` is a
+  session input
+- **THEN** the block fails to load with the same error
 
 #### Scenario: A script reads a session input from its environment
-- **WHEN** a block's script node reads `INPUTS_IMPLEMENTOR`, and `implementor` is a session input
-- **THEN** the block fails to load with an error naming `implementor`
+- **WHEN** a block's script node reads `INPUTS_IMPLEMENTOR`, and `implementor` is a session input,
+  even though the configured environment also defines `INPUTS_IMPLEMENTOR`
+- **THEN** the block fails to load with an error saying `implementor` is a session input and cannot
+  be read
 
 ### Requirement: What a caller may pass for a session input
 For a session input, a caller's `with:` SHALL accept exactly one of: the id of a node the caller
@@ -210,10 +224,10 @@ session ancestry, and when a run is resumed.
 
 ### Requirement: A workflow with a session input runs only when included
 A workflow that declares a session input SHALL run only as a static `include:` of another workflow.
-A top-level run, a `workflow:` child run, a chat-tool invocation, a dry run, a trigger binding, and a
-fixture of it run by `archon workflow test` SHALL each be refused before any node runs, with an error
-that names the session input and says the workflow must be included. It SHALL stay discoverable, and
-`archon validate workflows` SHALL still check it.
+Every standalone start SHALL be refused before any node runs: a top-level run, a `workflow:` child, a
+chat-tool launch, a direct engine submission, a dry run, a trigger binding, and a fixture run. The
+error SHALL name the session input and say the workflow must be included. The workflow SHALL stay
+discoverable and checked by `archon validate workflows`.
 
 #### Scenario: A top-level run of a block
 - **WHEN** an operator runs `archon workflow run` on a workflow that declares session input
@@ -224,6 +238,11 @@ that names the session input and says the workflow must be included. It SHALL st
 #### Scenario: A workflow node runs the block as a child
 - **WHEN** a `workflow:` node names a workflow that declares a session input
 - **THEN** the child is refused before any of its nodes runs, and the error names the session input
+
+#### Scenario: A direct engine submission
+- **WHEN** a host submits the block directly to the workflow engine, including a block whose session
+  input no node uses
+- **THEN** the submission is refused before any node runs, and the error names the session input
 
 #### Scenario: A dry run of the block
 - **WHEN** an operator dry-runs the block

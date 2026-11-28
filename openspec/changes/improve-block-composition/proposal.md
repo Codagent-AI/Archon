@@ -32,8 +32,8 @@ is blocked by these limits:
 This is the constitution's "workaround pressure" smell: copy-paste standing in for a missing
 coordination primitive. It matters now because the pack refactor is under way, and the pack and its
 evals run only on merged fork `dev`, so the refactor cannot use these primitives until they land.
-The operator also intends to contribute the change to upstream Archon (`coleam00/Archon`), so it must
-depend on nothing that exists only in the fork.
+The operator plans to contribute the change to upstream Archon (`coleam00/Archon`) afterwards, as
+separate work, so it must depend on nothing that exists only in the fork.
 
 ## What Changes
 
@@ -53,7 +53,7 @@ depend on nothing that exists only in the fork.
   standalone run is refused: a top-level run, a `workflow:` child, `--dry-run`, `archon workflow
   test`, and a trigger binding. Such a block is tested through a workflow that includes it. It stays
   in discovery, so `archon validate workflows` still checks its commands, scripts and schemas. The
-  chat tool's workflow launch is refused the same way.
+  chat tool's workflow launch and a direct engine submission are refused the same way.
 - A session input that crosses an `include:` + `fan_out:` (runtime-width) boundary is refused at
   load, including through nested pass-through.
 - After include expansion, the flattened graph gets the same session-provider check a single file
@@ -125,17 +125,8 @@ an output schema to govern the run. A name is declarative data. A script node ca
 session or supply a schema to another node. The constitution gets case-law entries for the session
 input and the named `output_format`.
 
-**Delivery.** One OpenSpec change, delivered upstream as three pull requests, one per capability,
-in the order shared commands, shared schemas, session inputs. The work is built on a branch from
-upstream `dev` and merged into the fork, where the refactored Codagent pack verifies it before any
-PR opens. Each PR first gets its own upstream issue, as upstream's contribution rules require. The
-OpenSpec documents stay in the fork.
-
 Risks:
 
-- Upstream may reject or reshape a new YAML feature. Filing an issue per slice first lets the
-  maintainers rule before a PR, and any reshaping lands on the slice branch and is merged into the
-  fork again, so the fork does not keep a second version.
 - Pack files outside a workflow folder now affect how a workflow loads. Run source capture already
   copies the whole pack directory, `.shared/` included. The bundled-pack inventory and the binary
   build do not: `bundle-inventory.ts` drops `.yaml` files from `.shared/`, and binary command lookup
@@ -152,6 +143,7 @@ Risks:
   `!include` tag, and passing a schema object through `with:`.
 - Named schemas and the shared-command fallback for legacy (non-packaged) workflows, which have no
   pack root. Their command lookup stays repo, then home, then bundled.
+- Contributing the change to upstream Archon. That follows separately, after this change.
 - Changing how named resume continues a session. Upstream forks the source's own session, and the
   fork continues the chain its dependencies left (upstream issues #6470 and #6471). A block's resume
   follows whichever behavior the engine has.

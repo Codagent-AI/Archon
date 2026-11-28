@@ -7,10 +7,9 @@ fallback. The specifications are `specs/block-session-inputs`, `specs/shared-out
 workflow in the agent-workflows repository. That refactor is out of scope here.
 
 All paths below are under `packages/workflows/src/` unless stated otherwise. Line numbers are as of
-upstream `dev` (`coleam00/Archon`) at `fdc50f6b2` and are a guide, not a contract. The change is
-built on upstream `dev` and merged into the fork's `dev` (see Delivery). The fork's `dev` matches
-upstream in every file this change touches, except `loader/dag-references.ts`, which also checks
-`wait.pages`.
+the fork's `dev` at 50384a797 and are a guide, not a contract. The change is built on the fork's
+`dev`. It must not depend on anything that exists only in the fork, so it can later be contributed to
+upstream Archon (`coleam00/Archon`) unchanged. That contribution is separate work.
 
 Current state that shapes the design:
 
@@ -46,7 +45,7 @@ Current state that shapes the design:
   After `collapseWorkflowScope`, a node's `provider` is the author's value (its own or its
   workflow's) or undefined. The check reports a mismatch only when both providers are known, and a
   provider without `sessionFork` when either is known. Run-time guards in
-  `dag/nodes/agent/dispatch.ts` `selectNamedSession` (~533-560) refuse the rest.
+  `dag/nodes/agent/dispatch.ts` `selectNamedSession` (~658) refuse the rest.
 - **Input specs** are `schemas/workflow.ts` `workflowInputSpecSchema` (non-strict, so an unknown
   `session` key is stripped today). `loader/workflow-fields.ts` `validInputSpecs` (~236-297)
   warns and drops malformed specs, but hard-rejects contradictions through `resultOfContradiction`.
@@ -56,7 +55,9 @@ Current state that shapes the design:
   (`fixture-runner.ts:677`). A `workflow:` child spawn goes through `workflow-inputs.ts`
   `resolveCallerInputs` (~line 127) instead. Each surface reports a refusal on its own channel: the
   CLI throws, while child runs, dispatch gates, the chat tool and the fixture runner return a result.
-  The fixture runner reports "No fixtures found" when a named workflow has no fixture.
+  The fixture runner reports "No fixtures found" when a named workflow has no fixture. A host can
+  also submit a workflow straight to the engine (`in-process-engine.ts` `submit`), which reaches
+  `run-dispatch.ts` `refuseInvalidDispatch` (~219) and `resolveRunStartInputs`, but neither gate.
 - **Input reads from code.** `exec-input-validation.ts` `validateExecInputTargets` (~143) checks a
   bash or script node's `INPUTS_<NAME>` and script input reads against `declaredInputs` (~154), which
   holds every declared input.
@@ -99,8 +100,8 @@ Current state that shapes the design:
   names, one packaged-command resolver.
 - Close the drift found on these paths: the three command resolvers, the bundled and server parse
   paths that lack pack context, and the per-file-only provider check.
-- Depend only on upstream behavior. A block's resumed session is whatever the engine gives the same
-  resume written inline, so the change does not depend on how named resume continues a session.
+- Depend on nothing fork-only. A block's resumed session is whatever the engine gives the same resume
+  written inline, so the change does not depend on how named resume continues a session.
 
 **Non-Goals:**
 - Session continuation, ancestry recording or run resume changes. They already read a flattened
@@ -112,6 +113,7 @@ Current state that shapes the design:
   fork continues the chain its dependencies left (upstream issues #6470 and #6471). This change
   reuses whichever behavior the engine has.
 - Refactoring the Codagent pack.
+- Contributing the change upstream. That follows separately.
 
 ## Approach
 
@@ -147,17 +149,25 @@ Forward the field in `checkLoopGroupBody`. Supply it from all three validation s
 **A session input is never read as a value.** Three checks cover every place a value can be read:
 - *Workflow-file slots, at parse time.* In `parseWorkflow`, once inputs are parsed, walk every node's
   template slots (`mapNodeTemplateSlots` and `mapNodeTemplateValueSlots`, including `loop_group`
-  bodies). Fail if any slot mentions `$INPUTS.<session name>`. This covers prompts, `when:`,
-  bindings, bash and script bodies, and `workflow:` nodes' `with:`. `context.resume` is not a template
-  slot, so it is unaffected. An include directive's `with:` is checked at expansion.
-- *Command bodies, at expansion.* A command file is read only once the block is included.
-  `applyInputsMacro` already visits every slot of a compiled node, including the bodies
-  `compileBlockCommand` compiles for `command:` and `loop.command:`. When a slot mentions
-  `$INPUTS.<name>` and `name` is one of the block's session inputs, it throws an
-  `IncludeExpansionError` naming the node, the input and the command, instead of substituting.
-- *Reads from code, at load.* `validateExecInputTargets` leaves session names out of
-  `declaredInputs`. An `INPUTS_<NAME>` or script input read of a session input then fails as an
-  undeclared input, with a message saying the input is a session input and cannot be read.
+  bodies). The walker skips include directives (`template-walker.ts` `walkLoopGroupBodies`) and
+  visits only top-level `with.<key>` values, so also check every include directive's `when:`, at top
+  level and in `loop_group` bodies, and walk every `with:` value recursively, as
+  `includePassingPackDir` (`loader.ts:476`) does. Fail if any of these mentions
+  `$INPUTS.<session name>`. `context.resume` is not a template slot, so it is unaffected. An include
+  directive's `with:` values for the child's inputs are checked at expansion.
+- *Command bodies, at expansion.* A command file is read only once the block is included, and
+  `materializeBlockCommandPrompts` turns a `command:` into an inline prompt before `applyInputsMacro`
+  runs, so the command's name is gone by then. Check in `include/command-prompts.ts`
+  `compileBlockCommand` instead, where the name is still known, for both `command:` and
+  `loop.command:`. When the body mentions `$INPUTS.<name>` and `name` is one of the block's session
+  inputs, throw an `IncludeExpansionError` naming the node, the command and the input. Also pass the
+  block's session names to `applyInputsMacro` and leave them out of its substitution arguments, so a
+  session name is never substituted as text.
+- *Reads from code, at load.* In `exec-input-validation.ts`, `validateTargetEnvironmentReads`
+  receives the session names. It refuses an `INPUTS_<NAME>` or script input read of a session input
+  before it consults the configured environment, with a message saying the input is a session input
+  and cannot be read. `validateExecInputTargets` removes session names from `declaredInputs` after it
+  merges the pack settings, so a pack setting of the same name cannot make the read valid.
 
 **Substitution.** In `include/inputs-macro.ts` `applyInputsMacro`, add `substituteResume` beside
 `substituteBoundaries`. It also recurses into `loop_group` bodies, and must run after the rename, as
@@ -175,11 +185,12 @@ further out. There, the outer block's rename namespaces a caller id that belongs
 
 **Boundary checks.** These need the includer's scope and both blocks' input specs, so they run in
 `inlineInclude`, before the child is inlined. Pass the includer's session names and its authored scope
-into `inlineInclude`. The authored scope is the set of ids a same-file `context.resume` at the
-include's position could name: the includer's own node and include ids before any child is inlined,
-and inside a `loop_group` body, the upstream nodes of that body and the enclosing ancestors
-(`eligibleResumeSources`). For every session input of the child that `with:` supplies, whether or not
-the child reads it:
+into `inlineInclude`. The authored scope is the same everywhere: every node and include id the author
+wrote in the include's own node list and in each enclosing list, before any child is inlined. It
+holds no generated `<include>__<node>` id. Whether a scoped id is actually upstream of the resuming
+node is left to the flattened `checkResumeAncestry`, which gives the existing "not an upstream
+dependency" errors, inside `loop_group` bodies too. For every session input of the child that `with:`
+supplies, whether or not the child reads it:
 - the value must be a string;
 - a whole `$INPUTS.<outer>`: `outer` must be one of the includer's session inputs;
 - any other value containing `$`, or a binding directive: throw, saying a session input takes a node
@@ -222,7 +233,9 @@ error message when the workflow declares a session input. Call it at the top of
 fixture runner and trigger bindings, and at the top of `resolveCallerInputs`, which covers
 `workflow:` child spawns. Throw the existing `WorkflowInputContractError`, so each surface reports it
 on its existing channel without change. The message names the session input and says the workflow
-must be included by another workflow.
+must be included by another workflow. Also call it in `run-dispatch.ts` `refuseInvalidDispatch`, so a
+workflow submitted straight to the engine is refused before any node runs, including one whose
+session input no node uses.
 
 The fixture runner applies the gate per fixture. A fixture that targets a session-input workflow
 fails with that error, in a run that names the workflow and in a run that names none. A named
@@ -254,9 +267,12 @@ Every pack source feeds `parsePackSchemas`:
 - captured bundled runs: these load through `loadPackWorkflows` from the capture, so they need no
   extra code.
 
-A catalog entry with an error that no workflow names becomes a warning on each workflow of the pack,
-added to its `parseWarnings` the way `loadPackWorkflows` adds `.pack/pack.yaml` declaration warnings
-(`load-dir.ts:299`).
+Whether a broken entry is unused is known only after every workflow of the pack has been parsed.
+`resolveNamedSchemas` reports the names it resolved. `loadPackWorkflows` and the two bundled loaders
+(`loadEmbeddedWorkflows`, `loadLiveBundle`) then add a warning for each broken entry no workflow
+named, in a pass after the pack's workflows are parsed. It goes on each workflow's `parseWarnings`,
+the way `loadPackWorkflows` adds `.pack/pack.yaml` declaration warnings (`load-dir.ts:299`). A
+single-file parse cannot see its sibling workflows and reports no such warning.
 
 **Parse context.** Replace `parseWorkflow`'s `pack?: WorkflowPack` parameter with
 `pack?: PackParseContext`, where `PackParseContext = { pack: WorkflowPack; schemas:
@@ -284,12 +300,18 @@ checks in `loader/dag-references.ts`, `parseReturns`, structured-output validati
   building its `PackParseContext` from the embedded or live files. Use it in `telemetry-shape.ts:125`
   and `validator/workflow-targets.ts:24`, which today call `parseWorkflow` with no pack even though
   `BUNDLED_WORKFLOW_OWNERS[key]` names it.
-- In the server, `routes/workflow-files.ts` and the `api.workflows.ts` PUT build a
-  `PackParseContext` for a workflow file inside a pack, through the same `loadPackDeclaration` and
-  `loadPackSchemas` discovery uses. `POST /api/workflows/validate` parses YAML that belongs to no
-  file, so it stays unpackaged, and a named schema there gets the packaged-workflow error.
+- In the server, `routes/workflow-files.ts` builds a `PackParseContext` for a workflow file inside a
+  pack, through the same `loadPackDeclaration` and `loadPackSchemas` discovery uses, and carries it on
+  `RawWorkflowFile` so the `api.workflows.ts` PUT reuses it. `findBundledWorkflow` parses through
+  `parseBundledWorkflow`. Add `@archon/workflows` package exports for `loadPackSchemas`,
+  `PackParseContext` and `parseBundledWorkflow`. A pack that cannot be read gets the status the route
+  gives an unreadable packaged folder today, and a load error in saved content gets the status it
+  gives a parse error today. `POST /api/workflows/validate` parses YAML that belongs to no file, so it
+  stays unpackaged, and a named schema there gets the packaged-workflow error.
 - In `output-types.ts` `selectFile`, a file under the discovery root that discovery did not return
-  failed to load there, so report that workflow's discovery error. For a file outside the root, treat
+  failed to load there. Load its containing pack directly (`selectPack` on that folder) and report
+  that file's own error, rather than matching discovery errors by file name, which two packs can
+  share. For a file outside the root, treat
   the parent of its workflow folder as its pack only when that folder is unambiguously a pack: it
   holds `.pack/pack.yaml` or `.shared/`, it is a source pack, or it carries an `archon-plugin.json`
   marker. Then parse only that file with the pack's `PackParseContext`. Otherwise parse it bare, and a
@@ -329,15 +351,20 @@ Lookup order, with the pack folder from `packDirectory(roots, pack)`:
 5. Neither file: `not_found` with both paths.
 
 Lookup is flat. In a live binary build, the resolver calls a synchronous helper,
-`bundledPackagedCommand(packaged)`, that reads `BUNDLED_COMMANDS[<qualified ref>]` and then
-`BUNDLED_SCRIPT_PACKS[pack].files['.shared/commands/<name>.md']`, using `Object.hasOwn` for both.
+`bundledPackagedCommand(packaged): PackagedCommandFile`, with the same rules: an own
+`BUNDLED_COMMANDS[<qualified ref>]` entry wins, and is `empty` when whitespace only; only an absent own
+entry falls back to `BUNDLED_SCRIPT_PACKS[pack].files['.shared/commands/<name>.md']`. Both lookups use
+`Object.hasOwn`.
 Keep each site's existing gates (`loadDefaultCommands`, `bundlesPackagedResources`, `roots.kind`) in
 its caller, unchanged.
 
 **Callers adapt the one result:**
 - `command-scan.ts`: `found` → content. `empty` and `not_found` become structured entries carrying the
   path or the two tried paths, so `compileBlockCommand` reports an included `command:` at load with
-  both locations. `unreadable` → the path-bearing error object.
+  both locations. `unreadable` → the path-bearing error object. `IncludeCommandContent`
+  (`compiled-command.ts`) becomes a tagged union, and `isIncludeCommandReadError` checks the tag
+  rather than "any object", so `compileBlockCommand`, `materializeCommandAgent` and compose fan-out's
+  `assertFanOutCommandsReadable` tell the cases apart.
 - `load-command-prompt.ts`: map to its `LoadCommandResult` reasons (`empty_file`,
   `permission_denied` or `read_error`, `not_found`). The not-found message names both paths. It
   passes the run's `verifiedFiles`.
@@ -352,9 +379,11 @@ starts, which keeps a paused loop recoverable.
 
 `loader/dag-references.ts` `commandFileLabel` describes a packaged command as
 `<pack>/<workflow>/commands/<name>.md or <pack>/.shared/commands/<name>.md`.
-`telemetry-shape.ts` builds its command map synchronously with `bundledPackagedCommand` instead of
-`new Map(Object.entries(BUNDLED_COMMANDS))`, so a bundled block that uses a shared command computes
-the same signature.
+`telemetry-shape.ts` builds its command map synchronously instead of
+`new Map(Object.entries(BUNDLED_COMMANDS))`. A shared command has no `BUNDLED_COMMANDS` key, so it
+collects the command names the parsed workflows use (`collectFileBackedCommandNames` over
+`rawByName`) and looks each up with `bundledPackagedCommand`. A bundled block that uses a shared
+command then computes the same signature.
 
 **Bundling.** `.shared/**/*.md` is already embedded as pack files and written back into captures.
 Only the resolver's binary branch is new.
@@ -383,8 +412,8 @@ Only the resolver's binary branch is new.
   against the flattened graph would accept generated ids such as `audit__internal`, which tie the
   caller to the block's internals.
 - **Define a block's resume as the inline resume.** The change then depends on no particular named
-  session behavior, so one implementation serves upstream, which forks the source's own session, and
-  the fork, which continues the chain.
+  session behavior, so the same implementation is correct in the fork, which continues the chain,
+  and upstream, which forks the source's own session.
 - **Resolve schema names inside `parseWorkflow` with a separate parse context.** That gives every
   caller the same behavior and keeps `output_format`'s type. `WorkflowPack` stays path-free, and the
   catalog stays out of persisted shapes. Alternatives rejected:
@@ -403,11 +432,6 @@ Only the resolver's binary branch is new.
 
 ## Risks / Trade-offs
 
-- **Upstream review.** Upstream may reject or reshape a new YAML feature. Mitigation: an issue per
-  slice before its PR, as upstream's `CONTRIBUTING.md` requires, and small named helpers
-  (`sessionInputNames`, `sessionInputContradiction`, `substituteResume`, `includeOnlyRefusal`,
-  `pack-schemas.ts`, `packaged-command.ts`) that are easy to review and revise. Review changes land on
-  the slice branch and are merged into the fork again, so the fork never keeps a second version.
 - **Provider check reach.** A flattened pair whose providers are both unset at load cannot be judged
   until run time. The run-time guard in `selectNamedSession` stays the backstop. This is the same
   coverage a single file gets today.
@@ -451,23 +475,11 @@ Only the resolver's binary branch is new.
   - a validator case;
   - `script-discovery-shared.test.ts`-style temp packs.
 - Temp trees use `removeTempTree` or `trackTempRoots` from `@archon/paths/test-utils`. Run tests with
-  `bun run test <path>` and `bun run check:changed`.
-
-## Delivery
-
-One OpenSpec change, delivered upstream as three pull requests, one per capability, in this order:
-1. `shared-block-commands`;
-2. `shared-output-schemas`;
-3. `block-session-inputs`.
-
-- Build the slices in order on one branch from upstream `dev`, with no commit spanning two slices.
-  Each slice carries its own tests, its reference documentation and its constitution case-law row.
-- Merge that branch into a fork branch based on the fork's `dev`. The refactored Codagent pack is
-  verified against it there before any upstream PR opens.
-- Each slice gets an upstream issue first, since upstream closes a PR without a linked issue. The
-  first PR is cut at the end of its slice. Each later PR is stacked on the previous one until that one
-  merges.
-- Upstream commits and PRs carry no AI attribution, and the `openspec/` documents stay in the fork.
+  `bun run test <path>` and `bun run check:changed`, and `bun run build:docs` after changing the docs
+  site.
+- Never compile a binary on macOS (`CONTRIBUTING.md`). Bundle parity is proved locally by the
+  isolated binary-mode and bundle-conformance tests. CI's `serve-binary` job, on Linux and Windows,
+  provides the compiled-binary evidence.
 
 ## Migration Plan
 
@@ -481,6 +493,9 @@ Documentation ships with the code:
   File Location;
 - `.archon/workflow-language-constitution.md` gains case-law rows for the session input and the
   named `output_format`.
+
+Keep commits to one capability each, so each capability can later be contributed upstream on its
+own.
 
 Rollback is a revert. Nothing persists a session-input or schema-name shape beyond the workflow files
 that use them.

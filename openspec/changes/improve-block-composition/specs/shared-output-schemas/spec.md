@@ -62,8 +62,9 @@ name SHALL NOT satisfy the name.
 
 ### Requirement: An unused broken schema file is a warning
 A schema file in `.shared/schemas/` that is invalid, but that no workflow names, SHALL NOT fail any
-workflow. Each workflow of the pack SHALL carry a load warning that names the file, as it carries
-warnings about the pack's `.pack/pack.yaml`.
+workflow. When the pack is discovered, each of its workflows SHALL carry a load warning that names
+the file, as it carries warnings about the pack's `.pack/pack.yaml`. Loading a single workflow file,
+as the Web UI and `archon workflow types` on one file do, SHALL NOT report it.
 
 #### Scenario: A broken schema file that no workflow names
 - **WHEN** `.shared/schemas/old.yaml` is invalid YAML and no workflow names `old`
