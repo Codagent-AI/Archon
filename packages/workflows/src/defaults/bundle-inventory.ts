@@ -154,7 +154,7 @@ async function sharedFiles(
  * enter the bundle merely because they live beside a workflow; prose enters only as a
  * command or a `.shared/` document. A named missing pack fails. */
 interface BundleInventoryOptions {
-  /** Live discovery reports unreadable schema directories per pack through the schema loader. */
+  /** Live readers leave schema diagnostics to the workflow loader. */
   readonly loadSchemasSeparately?: boolean;
 }
 

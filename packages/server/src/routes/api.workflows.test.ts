@@ -2301,6 +2301,14 @@ test('CHECK-18 CHECK-20 CHECK-21 INTEG-5 packaged file reads and saves validate 
     expect(await missing.text()).toContain('.shared/schemas/missing.yaml');
     expect(await readFile(file, 'utf8')).toBe(before);
 
+    const declaration = join(pack, '.pack', 'pack.yaml');
+    await mkdir(dirname(declaration), { recursive: true });
+    await writeFile(declaration, 'settings: [');
+    const invalidPack = await request('PUT', url, { ...definition, description: 'Cannot save' });
+    expect(invalidPack.status).toBe(400);
+    expect(await invalidPack.text()).toContain('.pack/pack.yaml');
+    expect(await readFile(file, 'utf8')).toBe(before);
+
     const unpackaged = await app.request('/api/workflows/validate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2309,6 +2317,81 @@ test('CHECK-18 CHECK-20 CHECK-21 INTEG-5 packaged file reads and saves validate 
     expect(await unpackaged.text()).toContain('named schemas need a packaged workflow');
   } finally {
     mockParseWorkflow.mockImplementation(stubParseWorkflow);
+    await removeTempTree(root);
+  }
+});
+
+test('CHECK-21 INTEG-5 confines an unreadable schema directory to its pack workflows', async () => {
+  const { mkdtemp } = await import('fs/promises');
+  const root = await mkdtemp(join(tmpdir(), 'archon-server-unreadable-schema-'));
+  const workflows = join(root, '.archon', 'workflows');
+  const global = join(root, 'global');
+  const home = spyOn(archonPaths, 'getHomeWorkflowsPath').mockReturnValue(global);
+  const definition = (name: string) => ({
+    name,
+    description: 'Fixture',
+    nodes: [{ id: 'node', prompt: 'Check' }],
+  });
+  async function write(path: string, content: string) {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, content);
+  }
+  const badSchemas = join(workflows, 'aaa-broken', '.shared', 'schemas');
+  try {
+    await write(badSchemas, 'regular file');
+    await write(
+      join(workflows, 'aaa-broken', 'folder', 'definition.yaml'),
+      JSON.stringify(definition('broken'))
+    );
+    await write(
+      join(workflows, 'healthy', 'folder', 'healthy.yaml'),
+      JSON.stringify(definition('healthy'))
+    );
+    await write(join(global, 'home.yaml'), JSON.stringify(definition('home')));
+    const app = createTestApp();
+    registerApiRoutes(app, {} as WebAdapter, {} as ConversationLockManager);
+    const request = (name: string, method = 'GET') => {
+      mockListCodebases.mockImplementationOnce(async () => [{ default_cwd: root }]);
+      return app.request(`/api/workflows/${name}?cwd=${encodeURIComponent(root)}`, {
+        method,
+        ...(method === 'PUT'
+          ? {
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ definition: { ...definition(name), description: 'Changed' } }),
+            }
+          : {}),
+      });
+    };
+    expect((await request('healthy')).status).toBe(200);
+    expect((await request('healthy', 'PUT')).status).toBe(200);
+    expect((await request('healthy', 'DELETE')).status).toBe(200);
+    expect(await (await request('home')).json()).toMatchObject({ source: 'global' });
+    expect(await (await request('archon-review')).json()).toMatchObject({ source: 'bundled' });
+    for (const method of ['GET', 'PUT', 'DELETE']) {
+      const response = await request('broken', method);
+      expect(response.status).toBe(500);
+      const detail = JSON.stringify(await response.json());
+      expect(detail).toContain('Cannot read schema folder');
+      expect(detail).toContain('aaa-broken');
+    }
+    await write(
+      join(root, 'archon-plugin.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        kind: 'workflow-pack',
+        name: 'source-pack',
+        description: 'Fixture',
+        entrypoints: { flow: 'flow/flow.yaml' },
+      })
+    );
+    await write(join(root, 'flow', 'flow.yaml'), JSON.stringify(definition('source-flow')));
+    await write(join(root, '.shared', 'schemas'), 'regular file');
+    await write(join(workflows, 'flat.yaml'), JSON.stringify(definition('flat')));
+    expect((await request('flat')).status).toBe(200);
+    expect((await request('flat', 'PUT')).status).toBe(200);
+    expect((await request('flat', 'DELETE')).status).toBe(200);
+  } finally {
+    home.mockRestore();
     await removeTempTree(root);
   }
 });

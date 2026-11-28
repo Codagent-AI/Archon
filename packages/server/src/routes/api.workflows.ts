@@ -415,6 +415,10 @@ async function saveWorkflowFile(
   if (existing?.packaged === true && isBundledWorkflowsRoot(target.dir)) {
     return apiError(c, 400, `Cannot overwrite bundled default workflow: ${name}`);
   }
+  const packContext = existing?.packaged ? existing.packContext : undefined;
+  if (packContext instanceof Error) {
+    return apiError(c, 400, 'Workflow definition is invalid', packContext.message);
+  }
   const filePath = existing?.absolutePath ?? join(target.dir, `${name}.yaml`);
 
   // Serialize over the file on disk so the file keeps its comments and anchors
@@ -441,7 +445,7 @@ async function saveWorkflowFile(
     `${name}.yaml`,
     providerRegistry,
     undefined,
-    existing?.packContext
+    packContext
   );
   if (parsed.error) {
     return apiError(c, 400, 'Workflow definition is invalid', parsed.error.error);

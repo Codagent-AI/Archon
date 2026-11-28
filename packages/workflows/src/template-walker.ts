@@ -142,6 +142,7 @@ export interface TemplateBinding {
   owner: DagNode;
   name: string;
   path: string;
+  value: unknown;
 }
 
 export interface TemplateValueSlot {
@@ -215,7 +216,7 @@ function slotEmitter(node: DagNode, callbacks: WalkCallbacks, prefix: string): S
   };
   const bindings: SlotEmitter['bindings'] = (bindings, write) => {
     for (const [name, binding] of Object.entries(bindings ?? {})) {
-      callbacks.binding?.({ owner: node, name, path: `${prefix}with.${name}` });
+      callbacks.binding?.({ owner: node, name, path: `${prefix}with.${name}`, value: binding });
       if (typeof binding === 'string') {
         slot('binding.value', `with.${name}`, binding, value => {
           write(name, value);

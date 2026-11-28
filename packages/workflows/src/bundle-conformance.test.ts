@@ -1,6 +1,6 @@
 // @archon-test-isolated
 import { afterAll, expect, mock, spyOn, test } from 'bun:test';
-import { mkdtemp, mkdir, readdir, readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, writeFile, unlink, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { removeTempTree } from '@archon/paths/test-utils';
@@ -42,7 +42,7 @@ const records = await writeFakeBundle(
 );
 // Loaded before the index spy: importing it reads the real tree once, by design.
 const actualDefaults = await import('./defaults/bundled-defaults');
-spyOn(inventory, 'readBundleIndex').mockResolvedValue(['fake']);
+const bundleIndex = spyOn(inventory, 'readBundleIndex').mockResolvedValue(['fake']);
 const realPaths = await import('@archon/paths');
 mock.module('@archon/paths', () => ({ ...realPaths, getBundledWorkflowsPath: () => bundleRoot }));
 let binary = false;
@@ -141,5 +141,54 @@ test('CHECK-22 INTEG-6 source and binary discovery compile the same shared comma
     });
   } finally {
     binary = false;
+  }
+});
+
+test('CHECK-19 unreadable bundled schemas leave script discovery available across packs', async () => {
+  const { discoverWorkflows, liveSourceRoots } = await import('./workflow-discovery');
+  const { providerRegistry } = await import('@archon/providers');
+  const bundled = join(root, 'schema-errors');
+  const scripted = (name: string) =>
+    `name: ${name}\ndescription: Script fixture\nnodes:\n  - id: work\n    script: helper\n    runtime: bun\n`;
+  await writeFakeBundle(
+    bundled,
+    {
+      'broken/.shared/schemas/check.yaml': 'type: object',
+      'broken/one/one.yaml':
+        'name: broken-one\ndescription: Broken pack\nnodes:\n  - id: test\n    prompt: Check\n    output_format: check\n',
+      'broken/two/two.yaml':
+        'name: broken-two\ndescription: Broken pack\nnodes:\n  - id: test\n    prompt: Check\n',
+      'healthy/flow/bundled-script.yaml': scripted('bundled-script'),
+      'healthy/flow/scripts/helper.ts': 'export {}',
+    },
+    ['broken', 'healthy']
+  );
+  const brokenSchemas = join(bundled, 'broken', '.shared', 'schemas');
+  await unlink(join(brokenSchemas, 'check.yaml'));
+  await rmdir(brokenSchemas);
+  await writeFile(brokenSchemas, 'regular file');
+
+  const cwd = join(root, 'schema-errors-project');
+  const project = join(cwd, '.archon', 'workflows', 'project', 'flow');
+  await mkdir(join(project, 'scripts'), { recursive: true });
+  await writeFile(join(project, 'project-script.yaml'), scripted('project-script'));
+  await writeFile(join(project, 'scripts', 'helper.ts'), 'export {}');
+  bundleIndex.mockResolvedValue(['broken', 'healthy']);
+  try {
+    const { workflows, errors } = await discoverWorkflows(cwd, {
+      providers: providerRegistry,
+      sourceRoots: { ...liveSourceRoots(cwd), bundledWorkflows: bundled },
+    });
+    expect(workflows.map(entry => entry.workflow.name).sort()).toEqual([
+      'bundled-script',
+      'project-script',
+    ]);
+    expect(errors.map(error => error.filename).sort()).toEqual(['one.yaml', 'two.yaml']);
+    for (const error of errors) {
+      expect(error.error).toContain(brokenSchemas);
+      expect(error).toMatchObject({ errorType: 'read_error', cause: { code: 'ENOTDIR' } });
+    }
+  } finally {
+    bundleIndex.mockResolvedValue(['fake']);
   }
 });

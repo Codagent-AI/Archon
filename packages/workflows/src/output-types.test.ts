@@ -363,3 +363,26 @@ nodes:
     'alpha/.shared/schemas/missing.yaml'
   );
 });
+
+test('CHECK-21 INTEG-5 single-file types distinguish failed workflows with the same filename in one pack', async () => {
+  const content = (name: string) => `name: ${name}
+description: Distinct load failure.
+nodes:
+  - id: check
+    prompt: Check.
+    output_format: missing-${name}
+`;
+  const paths = [];
+  for (const name of ['first', 'second']) {
+    const dir = join(cwd, '.archon', 'workflows', 'both', name);
+    await mkdir(dir, { recursive: true });
+    const file = join(dir, 'workflow.yaml');
+    await writeFile(file, content(name));
+    paths.push(file);
+  }
+  for (const [index, name] of ['first', 'second'].entries()) {
+    await expect(generate({ target: paths[index]!, out: 'bad.ts' })).rejects.toThrow(
+      `both/.shared/schemas/missing-${name}.yaml`
+    );
+  }
+});

@@ -1,10 +1,11 @@
 // @archon-test-isolated
 import { providerRegistry } from '@archon/providers';
-import { describe, it, expect, beforeEach, afterEach, mock, type Mock } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach, mock, spyOn, type Mock } from 'bun:test';
 import { mkdir, writeFile } from 'fs/promises';
+import * as fs from 'fs/promises';
 import { removeTempTree } from '@archon/paths/test-utils';
 import { unlinkSync } from 'fs';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { tmpdir } from 'os';
 import {
   createMockStore,
@@ -202,6 +203,93 @@ describe('loop.command (command-file-backed loop nodes)', () => {
     expect(calls[0]?.[0]).toContain('Shared loop prompt.');
     expect(calls[1]?.[0]).toContain('Shared loop prompt. Previous: first result');
   });
+
+  it.each(['missing', 'empty', 'unreadable'])(
+    'CHECK-25 INTEG-8 %s packaged commands fail ordinary nodes and loop turns before calling a provider',
+    async scenario => {
+      const pack = join(testDir, '.archon', 'workflows', 'pack');
+      const shared = join(pack, '.shared', 'commands', 'review.md');
+      const ownPaths = ['ordinary', 'loop'].map(folder =>
+        join(pack, folder, 'commands', 'review.md')
+      );
+      const definitions = {
+        ordinary: [{ id: 'ordinary', command: 'review' }],
+        loop: [{ id: 'loop', loop: { command: 'review', until: 'COMPLETE', max_iterations: 2 } }],
+        caller: [{ id: 'include', include: 'loop' }],
+      };
+      for (const [name, nodes] of Object.entries(definitions)) {
+        const file = join(pack, name, `${name}.yaml`);
+        await mkdir(dirname(file), { recursive: true });
+        await writeFile(
+          file,
+          JSON.stringify({ name, description: 'Packaged command fixture', nodes })
+        );
+      }
+      if (scenario !== 'missing') {
+        await mkdir(dirname(shared), { recursive: true });
+        await writeFile(shared, 'must never reach a provider');
+      }
+      if (scenario === 'empty') {
+        for (const path of ownPaths) {
+          await mkdir(dirname(path), { recursive: true });
+          await writeFile(path, '  \n');
+        }
+      }
+      const read = fs.readFile;
+      const unreadable =
+        scenario === 'unreadable'
+          ? spyOn(fs, 'readFile').mockImplementation((async (path, options) => {
+              if (typeof path === 'string' && ownPaths.includes(path)) {
+                throw Object.assign(new Error('blocked command read'), { code: 'EACCES' });
+              }
+              return read(path, options);
+            }) as typeof fs.readFile)
+          : undefined;
+      try {
+        const { workflows, errors } = await discoverWorkflows(testDir, {
+          providers: providerRegistry,
+          loadDefaults: false,
+        });
+        expect(errors).toEqual([]);
+        for (const [name, nodeId, own] of [
+          ['ordinary', 'ordinary', ownPaths[0]!],
+          ['loop', 'loop', ownPaths[1]!],
+          ['caller', 'include__loop', ownPaths[1]!],
+        ]) {
+          const workflow = workflows.find(entry => entry.workflow.name === name)!.workflow;
+          const store = createMockStore();
+          await executeDagWorkflow(
+            dagOptions({
+              deps: createMockDeps(store),
+              cwd: testDir,
+              workflow: { name: workflow.name, nodes: [...workflow.nodes] },
+              workflowRun: makeWorkflowRun(),
+            })
+          );
+          expect(mockSendQueryDag).not.toHaveBeenCalled();
+          expect(store.failWorkflowRun).toHaveBeenCalled();
+          const events = store.createWorkflowEvent.mock.calls.map(([event]) => event);
+          expect(events).toContainEqual(
+            expect.objectContaining({ event_type: 'node_started', step_name: nodeId })
+          );
+          expect(events.some(event => event.event_type === 'loop_iteration_started')).toBe(false);
+          const failed = events.find(
+            event => event.event_type === 'node_failed' && event.step_name === nodeId
+          );
+          const error = String(failed?.data?.error);
+          expect(error).toContain(own);
+          if (scenario === 'missing') {
+            expect(error).toContain(shared);
+            expect(error).toContain('not found');
+          } else {
+            expect(error).toContain(scenario === 'empty' ? 'empty' : 'blocked command read');
+          }
+        }
+      } finally {
+        unreadable?.mockRestore();
+      }
+    }
+  );
 
   it('fails fast with node_failed when loop.command names a missing file', async () => {
     // Schema rejection at parse only fires when the workflow is parsed via

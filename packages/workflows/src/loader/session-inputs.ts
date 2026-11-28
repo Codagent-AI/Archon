@@ -40,6 +40,7 @@ export function sessionValueError(
     } else {
       visitNodeTemplateSlots(node, slot => check(slot.value, slot.path), {
         recursive: false,
+        bindingVisitor: binding => check(binding.value, binding.path),
         valueVisitor: slot => check(slot.value, slot.path),
       });
       if (error === null && isLoopGroupNode(node)) {

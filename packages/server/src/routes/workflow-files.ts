@@ -12,7 +12,11 @@ import {
 import { parseWorkflow, parseYaml } from '@archon/workflows/loader';
 import { BUNDLED_WORKFLOWS, BUNDLED_WORKFLOW_OWNERS } from '@archon/workflows/defaults';
 import { parseBundledWorkflow } from '@archon/workflows/workflow-discovery/scopes';
-import { loadPackParseContext, type PackParseContext } from '@archon/workflows/pack-schemas';
+import {
+  loadPackParseContext,
+  PackSchemaReadError,
+  type PackParseContext,
+} from '@archon/workflows/pack-schemas';
 import { PackSettingsError } from '@archon/workflows/pack-settings';
 import type { WorkflowSource } from '@archon/workflows/schemas/workflow';
 import {
@@ -30,12 +34,12 @@ export interface WorkflowFile {
 }
 
 /** A workflow file found under a workflows folder on disk. */
-export interface RawWorkflowFile extends WorkflowFile {
-  absolutePath: string;
-  /** True for `<pack>/<workflow>/<file>.yaml`; false for a flat `<name>.yaml`. */
-  packaged: boolean;
-  packContext?: PackParseContext;
-}
+export type RawWorkflowFile = WorkflowFile & { absolutePath: string } & (
+    | { packaged: false }
+    | { packaged: true; packContext: PackContext }
+  );
+
+type PackContext = PackParseContext | PackSettingsError | PackSchemaReadError;
 
 function isNotFound(error: unknown): boolean {
   return (error as NodeJS.ErrnoException).code === 'ENOENT';
@@ -81,7 +85,7 @@ export class PackagedWorkflowFolderError extends Error {}
 async function readPackagedFile(
   pack: string,
   { folder, path, filename }: PackWorkflowLocation,
-  packContext: PackParseContext | PackSettingsError
+  packContext: PackContext
 ): Promise<RawWorkflowFile | null> {
   const absolutePath = join(path, filename);
   let content: string;
@@ -95,12 +99,18 @@ async function readPackagedFile(
     absolutePath,
     filename: `${pack}/${folder}/${filename}`,
     packaged: true,
-    ...(packContext instanceof PackSettingsError ? {} : { packContext }),
+    packContext,
     parsed:
-      packContext instanceof PackSettingsError
+      packContext instanceof Error
         ? {
             workflow: null,
-            error: { filename, error: packContext.message, errorType: 'validation_error' },
+            error: {
+              filename,
+              error: packContext.message,
+              errorType:
+                packContext instanceof PackSchemaReadError ? 'read_error' : 'validation_error',
+              cause: packContext.cause,
+            },
           }
         : parseWorkflow(content, filename, providerRegistry, undefined, packContext),
     content,
@@ -108,13 +118,26 @@ async function readPackagedFile(
 }
 
 /**
- * A packaged workflow answers to the name it declares. One that does not parse
- * has no declared name, so its file stem or workflow folder stands in, letting
- * GET report why the named workflow is broken.
+ * A pack-wide error still lets us identify its workflow by the authored name.
+ * The file stem and workflow folder can identify a document whose name is unavailable.
  */
 function answersToName(file: RawWorkflowFile, workflowFolder: string, name: string): boolean {
   if (file.parsed.workflow !== null) return file.parsed.workflow.name === name;
+  if (file.packaged && file.packContext instanceof Error) {
+    const declared = authoredWorkflowName(file.content);
+    if (declared !== undefined) return declared === name;
+  }
   return yamlStem(basename(file.absolutePath)) === name || workflowFolder === name;
+}
+
+function authoredWorkflowName(content: string): string | undefined {
+  try {
+    const name = authoredForm(content)?.name;
+    return typeof name === 'string' ? name : undefined;
+  } catch {
+    // A malformed document can still be located by its folder or filename.
+    return undefined;
+  }
 }
 
 function yamlStem(filename: string): string {
@@ -123,7 +146,7 @@ function yamlStem(filename: string): string {
 
 interface PackagedMatches {
   files: RawWorkflowFile[];
-  /** Malformed workflow folders that answer to the name by folder name or YAML stem. */
+  /** Resource or layout errors that apply to the requested workflow. */
   folderErrors: PackagedWorkflowFolderError[];
 }
 
@@ -138,6 +161,19 @@ function folderErrorFor(
   return answers ? new PackagedWorkflowFolderError(entry.error.error) : undefined;
 }
 
+async function readPackContext(
+  pack: string,
+  packPath: string,
+  source: WorkflowSource
+): Promise<PackContext> {
+  try {
+    return (await loadPackParseContext(packPath, { key: pack, source })).context;
+  } catch (error) {
+    if (error instanceof PackSettingsError || error instanceof PackSchemaReadError) return error;
+    throw error;
+  }
+}
+
 async function collectPackMatches(
   pack: string,
   packPath: string,
@@ -147,13 +183,7 @@ async function collectPackMatches(
 ): Promise<void> {
   const listing = await readPackWorkflowFolders(packPath, pack);
   if ('error' in listing) throw loadErrorToError(listing.error);
-  let context: PackParseContext | PackSettingsError;
-  try {
-    ({ context } = await loadPackParseContext(packPath, { key: pack, source }));
-  } catch (error) {
-    if (!(error instanceof PackSettingsError)) throw error;
-    context = error;
-  }
+  const context = await readPackContext(pack, packPath, source);
   for (const entry of listing.folders) {
     if (entry.kind === 'empty') continue;
     if (entry.kind === 'error') {
@@ -162,7 +192,14 @@ async function collectPackMatches(
       continue;
     }
     const file = await readPackagedFile(pack, entry, context);
-    if (file !== null && answersToName(file, entry.folder, name)) matches.files.push(file);
+    if (file === null || !answersToName(file, entry.folder, name)) continue;
+    if (context instanceof PackSchemaReadError) {
+      matches.folderErrors.push(
+        new PackagedWorkflowFolderError(context.message, { cause: context })
+      );
+    } else {
+      matches.files.push(file);
+    }
   }
 }
 
@@ -170,7 +207,8 @@ async function collectPackMatches(
  * The packaged workflow `name` resolves to under `workflowsRoot`. A workflow file that
  * answers to the name wins, because discovery lists it; only when none does, a malformed
  * workflow folder that answers to the name throws its discovery load error rather than
- * reading as not found. An unreadable root, pack or workflow folder fails the lookup.
+ * reading as not found. A schema-directory error follows the same match rule. An
+ * unreadable workflows root, pack folder or workflow folder fails the lookup.
  * An invalid pack directory is skipped: no workflow name attributes to it.
  */
 export async function findPackagedWorkflowAt(

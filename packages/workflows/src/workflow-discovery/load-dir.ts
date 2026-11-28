@@ -286,6 +286,21 @@ async function packWorkflowParseContext(
   }
 }
 
+/** Load the workflow at an explicit path, where sibling workflow folders may reuse its filename. */
+export async function loadPackWorkflowAt(
+  pack: PackLoad,
+  packPath: string,
+  folder: string,
+  filename: string
+): Promise<PackWorkflowFile | WorkflowLoadError | undefined> {
+  const listing = await readPackWorkflowFolders(packPath, pack.label);
+  if ('error' in listing) return listing.error;
+  const entry = listing.folders.find(entry => entry.folder === folder);
+  if (entry?.kind === 'error') return entry.error;
+  if (entry?.kind !== 'workflow' || entry.filename !== filename) return undefined;
+  return loadPackWorkflowFile(pack, await packWorkflowParseContext(pack, packPath), entry);
+}
+
 /** The one workflow file of a pack's `<workflow>/` folder: its workflow or its load error. */
 async function loadPackWorkflowFile(
   pack: PackLoad,

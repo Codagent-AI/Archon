@@ -24,6 +24,7 @@ import { isIncludeDirective, isLoopGroupNode, isOutputFormatEnforced, isWaitNode
 import type { WorkflowDefinition } from './schemas/workflow';
 import { parseWorkflow } from './loader';
 import {
+  loadPackWorkflowAt,
   loadPackWorkflows,
   loadWorkflowsFromDir,
   type ParsedWorkflowFile,
@@ -296,40 +297,22 @@ async function selectFile(
     if (file === filePath) return { target, workflows: [entry.workflow] };
   }
   const packPath = dirname(dirname(filePath));
-  let packContext: PackParseContext | undefined;
   const { packs } = await readScopePacks(workflowsRoot);
   const insidePack = packs.find(pack => pack.path === packPath);
   if (insidePack !== undefined) {
-    const loaded = await loadPackWorkflows(
+    const loaded = await loadPackWorkflowAt(
       { ...context, pack: insidePack.name, source: 'project', label: insidePack.name },
-      packPath
+      packPath,
+      basename(dirname(filePath)),
+      basename(filePath)
     );
-    const error = loaded.errors.find(
-      error =>
-        error.filename === basename(filePath) ||
-        error.filename === `${insidePack.name}/${basename(dirname(filePath))}`
-    );
+    if (loaded !== undefined && 'parsed' in loaded)
+      return { target, workflows: [loaded.parsed.workflow] };
     throw new Error(
-      `Workflow file '${filePath}' does not load: ${error?.error ?? 'file was not loaded by pack discovery'}`
+      `Workflow file '${filePath}' does not load: ${loaded?.error ?? 'file was not loaded by pack discovery'}`
     );
   }
-  const relativePath = relative(workflowsRoot, filePath);
-  if (isAbsolute(relativePath) || relativePath.split(sep)[0] === '..') {
-    const marker = (
-      await Promise.all(
-        [PACK_DECLARATION_PATH, PACK_SHARED_DIRECTORY, PLUGIN_MANIFEST_FILE].map(path =>
-          existingRealPath(join(packPath, path))
-        )
-      )
-    ).some(path => path !== undefined);
-    if (marker) {
-      const source = await sourcePackFolder(packPath);
-      ({ context: packContext } = await loadPackParseContext(packPath, {
-        key: source?.name ?? basename(packPath),
-        source: 'project',
-      }));
-    }
-  }
+  const packContext = await externalPackContext(workflowsRoot, filePath, packPath);
   const content = await readFile(filePath, 'utf-8');
   const parsed = parseWorkflow(
     content,
@@ -341,6 +324,27 @@ async function selectFile(
   if (!parsed.workflow)
     throw new Error(`Workflow file '${filePath}' does not load: ${parsed.error.error}`);
   return { target, workflows: [parsed.workflow] };
+}
+
+async function externalPackContext(
+  workflowsRoot: string,
+  filePath: string,
+  packPath: string
+): Promise<PackParseContext | undefined> {
+  const path = relative(workflowsRoot, filePath);
+  if (!isAbsolute(path) && path.split(sep)[0] !== '..') return undefined;
+  const markers = await Promise.all(
+    [PACK_DECLARATION_PATH, PACK_SHARED_DIRECTORY, PLUGIN_MANIFEST_FILE].map(marker =>
+      existingRealPath(join(packPath, marker))
+    )
+  );
+  if (markers.every(marker => marker === undefined)) return undefined;
+  const source = await sourcePackFolder(packPath);
+  const { context } = await loadPackParseContext(packPath, {
+    key: source?.name ?? basename(packPath),
+    source: 'project',
+  });
+  return context;
 }
 
 /** One workflow of the project scope: by name, or by the real path of its folder. */

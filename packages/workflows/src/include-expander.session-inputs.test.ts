@@ -81,12 +81,33 @@ test('CHECK-3 rejects session references in workflow value positions', () => {
     { ...source, when: `${ref} == 'audit'` },
     { id: 'other', include: 'elsewhere', when: `${ref} == 'audit'` },
     loop('round', [{ id: 'other', include: 'elsewhere', when: `${ref} == 'audit'` }]),
+    { id: 'command-array', command: 'check', with: { items: [ref] } },
+    {
+      id: 'script-array',
+      runtime: 'bun',
+      script: 'console.log(1)',
+      with: { items: [{ value: ref }] },
+    },
+    {
+      id: 'script-typed',
+      runtime: 'bun',
+      script: 'console.log(1)',
+      with: { items: { outputs: 'review', if_unreadable: [ref] } },
+    },
+    {
+      id: 'command-directive',
+      command: 'check',
+      depends_on: ['audit'],
+      with: { items: { from: '$audit.output', if_skipped: [ref] } },
+    },
     { id: 'command', command: 'check', with: { val: ref } },
     { id: 'child', workflow: 'elsewhere', with: { items: [ref] } },
     { id: 'code', bash: `echo ${ref}` },
     { id: 'code', runtime: 'bun', script: `console.log('${ref}')` },
   ]) {
-    expect(parse([node]).error?.error).toContain("session input 'implementor'");
+    expect(
+      parse([source, node.id === source.id ? { ...node, id: 'consumer' } : node]).error?.error
+    ).toContain("session input 'implementor'");
   }
 });
 
