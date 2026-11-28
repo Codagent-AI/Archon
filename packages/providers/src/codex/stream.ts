@@ -18,6 +18,7 @@ import type { AppServerConnection, ParamsOf } from './app-server';
 import type { CodexLogin, ThreadParams } from './login';
 import { toolResponse, type buildCodexNativeTools } from './native-tools';
 import type { ServerNotification } from './protocol/ServerNotification';
+import { steered, type TurnIds } from './turn-messages';
 import type { McpServerStatusUpdatedNotification } from './protocol/v2/McpServerStatusUpdatedNotification';
 import type { RateLimitSnapshot } from './protocol/v2/RateLimitSnapshot';
 import type { ThreadItem } from './protocol/v2/ThreadItem';
@@ -189,30 +190,38 @@ function backgroundEventOf(
   return undefined;
 }
 
-/** The first and latest usage snapshots one thread reported while the turn observed it. */
+/**
+ * The first and latest usage snapshots one thread reported while the turn observed it, and
+ * what it used before its cumulative total last reset (a context overflow resets it).
+ */
 interface UsageSpan {
   first: ThreadTokenUsage;
   end: TokenUsageBreakdown;
+  beforeReset?: TokenUsage;
 }
 
 function extendedSpan(span: UsageSpan | undefined, usage: ThreadTokenUsage): UsageSpan {
-  return { first: span?.first ?? usage, end: usage.total };
+  if (!span) return { first: usage, end: usage.total };
+  // A total below the last one is a reset: what was used so far stays, and counting restarts.
+  if (usage.total.inputTokens < span.end.inputTokens)
+    return { first: usage, end: usage.total, beforeReset: spanUsageOf(span) };
+  return { ...span, end: usage.total };
 }
 
 /**
  * A thread's usage over a span: its cumulative total at the end less the total before the
- * span's first request (`total - last` of the first snapshot), clamped at zero as Codex
- * clamps its own per-turn figure (a context overflow resets the total). Codex reports
- * reasoning tokens inside `outputTokens`, so they are not added again.
+ * span's first request (`total - last` of the first snapshot), clamped at zero, plus what it
+ * used before a reset. Codex reports reasoning tokens inside `outputTokens`, so they are not
+ * added again.
  */
-function spanUsageOf({ first, end }: UsageSpan): TokenUsage {
+function spanUsageOf({ first, end, beforeReset }: UsageSpan): TokenUsage {
   const used = (key: keyof TokenUsageBreakdown): number =>
     Math.max(0, end[key] - (first.total[key] - first.last[key]));
   return {
-    input: used('inputTokens'),
-    output: used('outputTokens'),
-    cacheRead: used('cachedInputTokens'),
-    cacheWrite: used('cacheWriteInputTokens'),
+    input: used('inputTokens') + (beforeReset?.input ?? 0),
+    output: used('outputTokens') + (beforeReset?.output ?? 0),
+    cacheRead: used('cachedInputTokens') + (beforeReset?.cacheRead ?? 0),
+    cacheWrite: used('cacheWriteInputTokens') + (beforeReset?.cacheWrite ?? 0),
   };
 }
 
@@ -226,6 +235,8 @@ function turnUsageOf(observation: TurnObservation): TokenUsage | undefined {
 
 export interface TurnRequest {
   abortSignal: AbortSignal | undefined;
+  /** Engine texts to steer into the active turn (`SendQueryOptions.turnMessages`). */
+  turnMessages?: AsyncIterable<string>;
   tools: ReturnType<typeof buildCodexNativeTools>;
   connection: AppServerConnection;
   login: CodexLogin | undefined;
@@ -259,12 +270,6 @@ export interface TurnRequest {
   onContextWindow: (tokens: number) => void;
 }
 
-/** The ids of the parent thread and turn this stream observes. */
-interface TurnIds {
-  threadId: string;
-  turnId: string;
-}
-
 /** What the notifications of one turn have shown so far. */
 interface TurnObservation {
   /** Read by the host tool handler too: a tool call after completion is refused. */
@@ -272,6 +277,13 @@ interface TurnObservation {
   readonly startedToolIds: Set<string>;
   readonly liveTasks: Set<string>;
   readonly agentThreads: Set<string>;
+  /** Threads spawned by Codex's v1 tool, which reports no subagent lifecycle of its own. */
+  readonly v1Threads: Set<string>;
+  /**
+   * What other threads reported before a spawn could name them: Codex starts a child, and
+   * delivers its thread's notifications, before the parent's spawn item or activity arrives.
+   */
+  readonly otherThreads: Map<string, OtherThread>;
   pendingFailure: ResultChunk | undefined;
   /** What the turn's result reported, so a later result carries only what followed. */
   reported: Pick<ResultChunk, 'tokens' | 'structuredOutput'> | undefined;
@@ -287,8 +299,7 @@ interface TurnObservation {
   // Codex reports a subagent's usage on its own thread, so each subagent this turn saw start
   // gets a span, across all of its turns. A span starts at the thread's first snapshot because
   // a forked subagent, the default for `spawn_agent`, starts from its parent's running total.
-  // Only a `subAgentActivity` start makes a thread a subagent: one from an earlier turn that
-  // this turn only messages is not counted, nor one from Codex's v1 tools, which report none.
+  // A v2 `subAgentActivity` start or a completed v1 `spawnAgent` item marks a thread a subagent.
   readonly agentUsageSpans: Map<string, UsageSpan>;
   rateLimits: RateLimitSnapshot | undefined;
   retries: number;
@@ -335,6 +346,7 @@ async function readDeclaredMcpStatuses(
 export async function* streamTurn(request: TurnRequest): AsyncGenerator<MessageChunk> {
   const { connection } = request;
   const threadId = await openThread(request);
+  yield { type: 'session', sessionId: threadId };
   const declared = Object.keys(declaredServers(request.threadParams.config ?? {}));
   yield* requireMcpConnections(
     declared,
@@ -346,6 +358,8 @@ export async function* streamTurn(request: TurnRequest): AsyncGenerator<MessageC
     startedToolIds: new Set(),
     liveTasks: new Set(),
     agentThreads: new Set(),
+    v1Threads: new Set(),
+    otherThreads: new Map(),
     pendingFailure: undefined,
     reported: undefined,
     errors: [],
@@ -358,18 +372,69 @@ export async function* streamTurn(request: TurnRequest): AsyncGenerator<MessageC
   const turnId = await startTurn(request, threadId, observation);
   const ids = { threadId, turnId };
 
-  for await (const notification of connection.notifications()) {
-    yield* observeNotification(request, ids, observation, notification);
+  for await (const next of steered(connection, ids, request.turnMessages)) {
+    if (!('method' in next)) yield next;
+    else yield* observeNotification(request, ids, observation, next);
     // While observed work remains live, starts on this parent turn and recognized
-    // descendant threads are still accepted after parent completion. An empty set ends
+    // descendant threads are still accepted after parent completion. No live work ends
     // observation; it does not establish that Codex cannot report another start later.
-    if (observation.parentCompleted && observation.liveTasks.size === 0) {
+    if (observation.parentCompleted && !hasLiveWork(observation)) {
       yield* remainingResult(ids, observation);
       return;
     }
   }
   yield* remainingResult(ids, observation);
   throw connection.closedError(await connection.ended, observation.errors);
+}
+
+/**
+ * Another thread's turns, kept from its first notification, and its items and usage, held until
+ * a spawn makes it a subagent and then observed in order. One thread's notifications arrive in
+ * order; across threads Codex gives no order.
+ */
+interface OtherThread {
+  readonly runningTurns: Set<string>;
+  turnCompleted: boolean;
+  readonly held: HeldNotification[];
+}
+
+type HeldNotification = Extract<
+  ServerNotification,
+  { method: 'item/started' | 'item/completed' | 'thread/tokenUsage/updated' }
+>;
+
+/** Holds a notification from a thread that is neither the parent nor a known subagent. */
+function heldForLater(ids: TurnIds, observation: TurnObservation, n: HeldNotification): boolean {
+  const { threadId } = n.params;
+  if (threadId === ids.threadId || observation.agentThreads.has(threadId)) return false;
+  otherThreadOf(observation, threadId).held.push(n);
+  return true;
+}
+
+function otherThreadOf(observation: TurnObservation, threadId: string): OtherThread {
+  let thread = observation.otherThreads.get(threadId);
+  if (!thread) {
+    thread = { runningTurns: new Set(), turnCompleted: false, held: [] };
+    observation.otherThreads.set(threadId, thread);
+  }
+  return thread;
+}
+
+/**
+ * A v2 subagent is live until its `subAgentActivity` completes. A v1 subagent has no such
+ * signal. A v1 spawn submits the child's first input, so a v1 subagent is live until a turn
+ * on its thread has completed, and again while a later one runs. A `sendInput` holds nothing:
+ * Codex completes its item before reporting whether the input was submitted, so a failed
+ * submission would hold the node until cancellation. A turn it starts after observation has
+ * ended is not counted; one it starts while other live work holds observation open is.
+ */
+function hasLiveWork(observation: TurnObservation): boolean {
+  if (observation.liveTasks.size > 0) return true;
+  for (const threadId of observation.v1Threads) {
+    const thread = observation.otherThreads.get(threadId);
+    if (!thread?.turnCompleted || thread.runningTurns.size > 0) return true;
+  }
+  return false;
 }
 
 /**
@@ -447,6 +512,7 @@ async function* observeNotification(
       return;
 
     case 'thread/tokenUsage/updated':
+      if (heldForLater(ids, observation, notification)) return;
       observeTokenUsage(request, ids, observation, notification.params);
       return;
 
@@ -456,6 +522,7 @@ async function* observeNotification(
 
     case 'item/started':
     case 'item/completed':
+      if (heldForLater(ids, observation, notification)) return;
       yield* observeItem(
         ids,
         observation,
@@ -472,7 +539,20 @@ async function* observeNotification(
       }
       return;
 
+    case 'turn/started':
+      if (notification.params.threadId !== ids.threadId)
+        otherThreadOf(observation, notification.params.threadId).runningTurns.add(
+          notification.params.turn.id
+        );
+      return;
+
     case 'turn/completed':
+      if (notification.params.threadId !== ids.threadId) {
+        const thread = otherThreadOf(observation, notification.params.threadId);
+        thread.runningTurns.delete(notification.params.turn.id);
+        thread.turnCompleted = true;
+        return;
+      }
       yield* observeTurnCompleted(request, ids, observation, notification.params);
       return;
 
@@ -500,6 +580,13 @@ function observeTokenUsage(
     observation.usageSpan = extendedSpan(observation.usageSpan, params.tokenUsage);
     return;
   }
+  observeSubagentUsage(observation, params);
+}
+
+function observeSubagentUsage(
+  observation: TurnObservation,
+  params: NotificationParams<'thread/tokenUsage/updated'>
+): void {
   if (!observation.agentThreads.has(params.threadId)) return;
   const span = observation.agentUsageSpans.get(params.threadId);
   observation.agentUsageSpans.set(params.threadId, extendedSpan(span, params.tokenUsage));
@@ -542,13 +629,14 @@ function* observeItem(
 ): Generator<MessageChunk> {
   const parentItem = itemThreadId === ids.threadId && itemTurnId === ids.turnId;
   if (!parentItem && !observation.agentThreads.has(itemThreadId)) return;
+  yield* observeV1Spawn(ids, observation, item, completed);
   // Unified exec is a process lifecycle, not a foreground tool call: its end may
   // arrive after the result, which closes foreground tool calls in the contract.
   if (
     item.type === 'subAgentActivity' ||
     (item.type === 'commandExecution' && item.source === 'unifiedExecStartup')
   ) {
-    yield* observeBackgroundItem(observation, item, completed, itemThreadId);
+    yield* observeBackgroundItem(ids, observation, item, completed, itemThreadId);
     return;
   }
   if (!parentItem) return;
@@ -563,7 +651,37 @@ function* observeItem(
   }
 }
 
+/** Codex's v1 spawn tool reports no `subAgentActivity`; its completed item names the thread. */
+function* observeV1Spawn(
+  ids: TurnIds,
+  observation: TurnObservation,
+  item: ThreadItem,
+  completed: boolean
+): Generator<MessageChunk> {
+  if (!completed || item.type !== 'collabAgentToolCall' || item.tool !== 'spawnAgent') return;
+  for (const threadId of item.receiverThreadIds) {
+    yield* registerSubagent(ids, observation, threadId, true);
+  }
+}
+
+/** Makes a thread a subagent, then observes what it reported before, in its own order. */
+function* registerSubagent(
+  ids: TurnIds,
+  observation: TurnObservation,
+  threadId: string,
+  v1: boolean
+): Generator<MessageChunk> {
+  if (observation.agentThreads.has(threadId)) return;
+  observation.agentThreads.add(threadId);
+  if (v1) observation.v1Threads.add(threadId);
+  for (const held of observation.otherThreads.get(threadId)?.held.splice(0) ?? []) {
+    if (held.method === 'thread/tokenUsage/updated') observeSubagentUsage(observation, held.params);
+    else yield* observeItem(ids, observation, held.params, held.method === 'item/completed');
+  }
+}
+
 function* observeBackgroundItem(
+  ids: TurnIds,
   observation: TurnObservation,
   item: ThreadItem,
   completed: boolean,
@@ -574,8 +692,13 @@ function* observeBackgroundItem(
   if (event.status === 'started') {
     if (observation.liveTasks.has(event.taskId)) return;
     observation.liveTasks.add(event.taskId);
-    if (item.type === 'subAgentActivity') observation.agentThreads.add(item.agentThreadId);
-  } else if (!observation.liveTasks.delete(event.taskId)) return;
+    yield event;
+    if (item.type === 'subAgentActivity') {
+      yield* registerSubagent(ids, observation, item.agentThreadId, false);
+    }
+    return;
+  }
+  if (!observation.liveTasks.delete(event.taskId)) return;
   yield event;
 }
 

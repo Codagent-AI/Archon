@@ -1,6 +1,6 @@
 {
   "name": "@archon/script-api",
-  "version": "0.14.0",
+  "version": "0.17.1",
   "type": "module",
   "main": "./src/module.ts",
   "types": "./src/module.ts",
@@ -9,8 +9,7 @@
     "./text": "./src/text.ts"
   },
   "scripts": {
-    "test": "bun run ../../scripts/package-tests.ts",
-    "type-check": "bun x tsc --noEmit"
+    "test": "bun run ../../scripts/package-tests.ts"
   },
   "devDependencies": {
     "@archon/paths": "workspace:*"

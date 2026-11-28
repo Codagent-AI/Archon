@@ -94,7 +94,7 @@ project's identity, env, artifacts and logs, and never registers the clone you l
 from. Workflow source and config come from the launch directory. A worktree is cut from
 the registered checkout, so a branch that exists only in your clone is not there; add
 `--no-worktree` to execute in the launch directory instead. It cannot be combined with
-`--folder`, `--base-branch`, `--resume` or `--dry-run`.
+`--folder`, `--base-branch` or `--dry-run`.
 
 Rules:
 
@@ -160,7 +160,7 @@ in scope, including runs started later by triggers, schedules or other sessions,
 prints a JSON line only when someone has to act:
 
 - `attention`: a run needs a decision. The line carries the whole item, with its
-  options and recommendation; answer it by its `runId` and `occurrence` (see
+  options and recommendation; answer it by its `run.id` and `run.occurrence` (see
   `managing-runs.md`). The items already open come first.
 - `resolved`: an item you were sent no longer needs attention. Stop working on it.
 - `terminal`: a run failed, or completed with `outcome: "failed"`. On a failed run `cause` names the node; read the run.

@@ -1,4 +1,6 @@
+// @archon-test-isolated
 import { getLog } from './workflow-shared';
+import { heldRunOf } from '@archon/workflows/attention-queue';
 import * as chatScope from '../workflow-scope';
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
@@ -172,23 +174,23 @@ test('the queue scopes by project the way archon state names it, across a rename
   };
 
   const registered = await list(registeredDir);
-  expect(registered.map(item => item.runId).sort()).toEqual([current, renamed].sort());
-  expect(registered.find(item => item.runId === current)?.project).toEqual({
+  expect(registered.map(item => heldRunOf(item)?.id).sort()).toEqual([current, renamed].sort());
+  expect(registered.find(item => heldRunOf(item)?.id === current)?.project).toEqual({
     key: await stateKey(registeredDir),
     codebaseId: codebase.id,
     name: 'beta',
   });
-  expect(registered.find(item => item.runId === renamed)?.project).toEqual({
+  expect(registered.find(item => heldRunOf(item)?.id === renamed)?.project).toEqual({
     key: '_folder/alpha',
     codebaseId: codebase.id,
     name: 'beta',
   });
-  expect((await list(scratchDir, { project: 'beta' })).map(item => item.runId).sort()).toEqual(
-    [current, renamed].sort()
-  );
+  expect(
+    (await list(scratchDir, { project: 'beta' })).map(item => heldRunOf(item)?.id).sort()
+  ).toEqual([current, renamed].sort());
 
   const scratch = await list(scratchDir);
-  expect(scratch.map(item => item.runId)).toEqual([unregistered]);
+  expect(scratch.map(item => heldRunOf(item)?.id)).toEqual([unregistered]);
   const scratchKey = await stateKey(scratchDir);
   expect(scratch[0]?.project).toEqual({
     key: scratchKey,
@@ -196,14 +198,18 @@ test('the queue scopes by project the way archon state names it, across a rename
     name: scratchKey.slice(scratchKey.lastIndexOf('/') + 1),
   });
   expect(
-    (await list(registeredDir, { project: await stateKey(scratchDir) })).map(item => item.runId)
+    (await list(registeredDir, { project: await stateKey(scratchDir) })).map(
+      item => heldRunOf(item)?.id
+    )
   ).toEqual([unregistered]);
 
-  expect((await list(registeredDir, { all: true })).map(item => item.runId).sort()).toEqual(
-    [current, renamed, unregistered].sort()
-  );
   expect(
-    (await list(registeredDir, { all: true, labels: ['ci=other'] })).map(item => item.runId).sort()
+    (await list(registeredDir, { all: true })).map(item => heldRunOf(item)?.id).sort()
+  ).toEqual([current, renamed, unregistered].sort());
+  expect(
+    (await list(registeredDir, { all: true, labels: ['ci=other'] }))
+      .map(item => heldRunOf(item)?.id)
+      .sort()
   ).toEqual([current, unregistered].sort());
 
   const labeled = await captured(() =>
@@ -288,7 +294,7 @@ test('the queue scopes by project the way archon state names it, across a rename
   expect(one.json).toMatchObject({
     ok: true,
     runId: unregistered,
-    item: { runId: unregistered, revision: 2, labels: { class: 'ci-other' } },
+    item: { run: { id: unregistered }, revision: 2, labels: { class: 'ci-other' } },
   });
 
   const conflicting = await captured(() =>
@@ -414,7 +420,7 @@ test('watch writes only open items in the label filter and failed runs', async (
   );
   expect(code).toBe(0);
   expect(lines).toMatchObject([
-    { type: 'attention', item: { runId: asked, recommendation, labels: { merge: 'pr' } } },
+    { type: 'attention', item: { run: { id: asked }, recommendation, labels: { merge: 'pr' } } },
     { type: 'terminal', runId: failing, status: 'failed' },
   ]);
   expect(lines).toHaveLength(2);
@@ -519,10 +525,25 @@ test('--recommended answers as the declared answerer, and the notices watch says
     code: 0,
     json: { ok: true, answer: { decision: 'merge', text: 'Agreed.' } },
   });
-  expect(
-    (await store.listWorkflowEvents(accepted)).find(event => event.event_type === 'wait_answered')
-      ?.data
-  ).toMatchObject({ by: { declared: 'triage-agent' } });
+  const answerEvent = async (id: string): Promise<unknown> =>
+    (await store.listWorkflowEvents(id)).find(event => event.event_type === 'wait_answered')?.data;
+  expect(await answerEvent(accepted)).toMatchObject({ by: { declared: 'triage-agent' } });
+  expect(await answerEvent(accepted)).not.toHaveProperty('fromRun');
+
+  // Inside a node the answer also records the node's run, from the engine's environment.
+  const answering = await running();
+  const fromNode = await paused(true);
+  process.env.WORKFLOW_ID = answering;
+  process.env.ARCHON_NODE_EXECUTION = JSON.stringify({ runId: answering, path: 'triage.decide' });
+  expect(await captured(() => answer(fromNode))).toMatchObject({ code: 0, json: { ok: true } });
+  process.env.WORKFLOW_ID = '';
+  process.env.ARCHON_NODE_EXECUTION = '';
+  expect(await answerEvent(fromNode)).toMatchObject({
+    by: { declared: 'triage-agent' },
+    fromRun: { runId: answering, nodePath: 'triage.decide' },
+  });
+  await store.cancelWorkflowRun(fromNode);
+  await store.cancelWorkflowRun(answering);
 
   // The stream shares stdout with the command, so the answer under watch skips the CLI.
   const asked = await paused(true);
@@ -553,7 +574,7 @@ test('--recommended answers as the declared answerer, and the notices watch says
   );
   expect(code).toBe(0);
   expect(lines).toMatchObject([
-    { type: 'attention', needs: 'answer', item: { runId: asked } },
+    { type: 'attention', needs: 'answer', item: { run: { id: asked } } },
     {
       type: 'resolved',
       needs: 'nothing',
@@ -576,7 +597,7 @@ test('--recommended answers as the declared answerer, and the notices watch says
   );
   expect(counted.json).toMatchObject({
     counts: {
-      counts: [{ value: 'pr', count: 3, recommendations: { asked: 2, answered: 2, followed: 1 } }],
+      counts: [{ value: 'pr', count: 4, recommendations: { asked: 3, answered: 3, followed: 2 } }],
     },
   });
 });
@@ -629,7 +650,9 @@ test('watch streams the queue by project, refuses list-only flags, and exits 4 o
     );
   const runsOf = (lines: Record<string, unknown>[]): unknown[] =>
     lines.flatMap(line =>
-      line.type === 'attention' ? [[(line.item as AttentionQueueItem).runId, line.project]] : []
+      line.type === 'attention'
+        ? [[heldRunOf(line.item as AttentionQueueItem)?.id, line.project]]
+        : []
     );
   const alphaKey = projectKeyForCodebase(null, alphaDir);
   const alphaProject = {
@@ -649,7 +672,7 @@ test('watch streams the queue by project, refuses list-only flags, and exits 4 o
   expect(runsOf(own.lines)).toEqual([[alpha, alphaProject]]);
   expect(
     (await watch({ project: betaKey })).lines.filter(line => line.type === 'attention')
-  ).toMatchObject([{ project: betaProject, item: { runId: beta } }]);
+  ).toMatchObject([{ project: betaProject, item: { run: { id: beta } } }]);
   expect(runsOf((await watch({ all: true })).lines)).toEqual(
     expect.arrayContaining([
       [alpha, alphaProject],
@@ -806,15 +829,19 @@ test("watch text names a child run's parent and a failure with no recorded error
     parentRunId: 'p1',
     item: {
       kind: 'unreadable',
-      runId: 'child',
-      workflow: 'w',
+      ref: 'child',
       project: null,
-      parentRunId: 'p1',
-      fanOut: null,
+      priority: false,
       revision: 1,
       labels: {},
       pausedAt: null,
-      context: { artifactsDir: null, transcript: null, workingPath: null, branch: null },
+      run: {
+        id: 'child',
+        workflow: 'w',
+        parentRunId: 'p1',
+        fanOut: null,
+        context: { artifactsDir: null, transcript: null, workingPath: null, branch: null },
+      },
       reason: 'malformed_gate',
       detail: 'gate unreadable',
     },
@@ -998,7 +1025,7 @@ test.each(['beta', 'scratch'])(
           project,
         })
       );
-      expect(result).toMatchObject({ code: 0, json: { items: [{ runId: alpha.run.id }] } });
+      expect(result).toMatchObject({ code: 0, json: { items: [{ run: { id: alpha.run.id } }] } });
     }
     const counts = await captured(() =>
       workflowAttentionCommand(host, cwd, undefined, {
@@ -1024,7 +1051,7 @@ test.each(['beta', 'scratch'])(
       lines => lines.some(line => line.type === 'ready')
     );
     expect(watch.lines.filter(line => line.type === 'attention')).toMatchObject([
-      { item: { runId: alpha.run.id } },
+      { item: { run: { id: alpha.run.id } } },
     ]);
     await expect(workflowStatusCommand(host, cwd, { all: true })).rejects.toThrow('--all');
     for (const open of [false, true]) {
@@ -1135,7 +1162,9 @@ test.each([true, false].flatMap(all => [undefined, 'project'].map(countBy => ({ 
       expect(result.json).toMatchObject({ ok: true, degraded: warnings });
       if (countBy === undefined)
         expect(result.json).toMatchObject({
-          items: labels.length ? [] : [expect.objectContaining({ runId: run.id })],
+          items: labels.length
+            ? []
+            : [expect.objectContaining({ run: expect.objectContaining({ id: run.id }) })],
         });
       else
         expect(result.json).toMatchObject({
@@ -1157,7 +1186,7 @@ test.each([true, false].flatMap(all => [undefined, 'project'].map(countBy => ({ 
       ).toBe(0);
       const text = lines.join('\n');
       expect(text.match(/Attention coverage incomplete/g)).toHaveLength(2);
-      expect(text).not.toContain('No runs need attention');
+      expect(text).not.toContain('Nothing needs attention');
       expect(text.includes('bad-a')).toBe(all);
       expect(text.includes('bad-b')).toBe(all);
     } finally {
@@ -1359,3 +1388,76 @@ for (const mode of [{ notices: true }, { countBy: 'project' }]) {
     }
   );
 }
+
+test('runs paused on one provider limit list as one entry until they resume', async () => {
+  const root = track(mkdtempSync(join(tmpdir(), 'attention-cli-')));
+  process.env.ARCHON_HOME = join(root, 'home');
+  const host = createHost();
+  const { store } = host.deps;
+  const retryAt = (hours: number): string => new Date(Date.now() + hours * 3_600_000).toISOString();
+  const pause = async (node: string, provider: string, resumeAt: string): Promise<string> => {
+    const run = await store.createWorkflowRun({ workflow_name: 'deliver', user_message: '' });
+    await store.claimPendingWorkflowRun(run.id);
+    // The node's failure record names its bound provider; the wait itself stores none.
+    await store.persistWorkflowEvent({
+      workflow_run_id: run.id,
+      event_type: 'node_failed',
+      step_name: node,
+      data: { provider, provider_failure: { class: 'quota_exhausted', evidence: 'limit' } },
+    });
+    await store.pauseWorkflowRunForWait(
+      run.id,
+      {
+        owner: 'node',
+        nodeId: node,
+        kind: 'quota',
+        pauseId: `limit-${run.id}`,
+        waitingSince: new Date().toISOString(),
+        resumeAt,
+      },
+      { kind: 'started', stepName: node }
+    );
+    return run.id;
+  };
+  const [firstAt, secondAt] = [retryAt(1), retryAt(2)];
+  const first = await pause('implement', 'claude', firstAt);
+  const second = await pause('review', 'claude', secondAt);
+  const other = await pause('plan', 'codex', retryAt(3));
+  const listed = async (): Promise<string> => {
+    const lines: string[] = [];
+    const log = spyOn(console, 'log').mockImplementation((line: string) => {
+      lines.push(line);
+    });
+    try {
+      expect(await workflowAttentionCommand(host, root, undefined, { all: true, labels: [] })).toBe(
+        0
+      );
+    } finally {
+      log.mockRestore();
+    }
+    return lines.join('\n');
+  };
+
+  const text = await listed();
+  expect(text).toContain('2 item(s) need attention');
+  expect(text.match(/claude usage or rate limit/g)).toHaveLength(1);
+  expect(text).toContain('claude usage or rate limit, holding 2 runs');
+  expect(text).toContain(`implement: tries again by itself at ${firstAt}`);
+  expect(text).toContain(`review: tries again by itself at ${secondAt}`);
+  for (const id of [first, second, other]) expect(text).toContain(`archon workflow resume ${id}`);
+  expect(text).toContain('codex usage or rate limit, holding 1 run');
+
+  // A resumed run leaves its limit's entry. No process owns it in this fixture, so it is
+  // listed again as running with its owner gone, which is a separate item.
+  const heldLine = (id: string): string => `${id}  deliver  (no project)  paused`;
+  await store.resumeWorkflowRun(first);
+  const resumed = await listed();
+  expect(resumed).toContain('claude usage or rate limit, holding 1 run');
+  expect(resumed).not.toContain(heldLine(first));
+  expect(resumed).toContain(heldLine(second));
+
+  await store.resumeWorkflowRun(second);
+  const bothResumed = await listed();
+  expect(bothResumed).not.toContain('claude usage or rate limit');
+  expect(bothResumed).toContain('codex usage or rate limit, holding 1 run');
+});

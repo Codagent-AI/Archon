@@ -1,6 +1,7 @@
 import { access, readdir, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { delimiter, extname, resolve } from 'node:path';
+import { envPath } from '@archon/paths/env-path';
 import type { PluginMetadata } from './operations';
 import { pluginMetadataSchema } from './operations';
 import {
@@ -11,9 +12,16 @@ import {
 } from './plugin-config';
 import { runPluginProcess, type PluginArgv } from './plugin-process';
 
+/**
+ * What launches a plugin, which decides how the operator replaces it: `scanned` is an
+ * executable file found in a plugin directory or on PATH, `configured` is a `forge`
+ * entry in Archon's config, and `source` runs from this Archon checkout.
+ */
+export type PluginOrigin = 'scanned' | 'configured' | 'source';
+
 export interface PluginCandidate extends PluginArgv {
   source: string;
-  configured: boolean;
+  origin: PluginOrigin;
   expectedName?: string;
 }
 
@@ -76,7 +84,21 @@ async function scanDirectory(directory: string, source: string): Promise<Candida
   try {
     entries = await readdir(directory);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return [];
+    const unreadable = code === 'ENOTDIR' || code === 'EACCES' || code === 'EPERM';
+    // A PATH entry nobody chose as a plugin source may be a file or unreadable. It holds
+    // no plugins, and one such entry must not fail every forge operation.
+    if (unreadable && source !== 'plugin-dir') return [];
+    // A plugin directory the operator configured is their choice: say which one cannot
+    // be read rather than find no plugins in it.
+    if (unreadable) {
+      throw new PluginDiscoveryError(
+        'process_failed',
+        `forge plugin directory ${directory} cannot be read (${code})`,
+        { cause: error }
+      );
+    }
     throw error;
   }
   const candidates: CandidateInspection[] = [];
@@ -102,7 +124,7 @@ async function scannedCandidate(
   const command = resolve(directory, entry);
   const candidate: PluginCandidate = {
     source: `${source}:${name}`,
-    configured: false,
+    origin: 'scanned',
     command,
     args: [],
     expectedName: name,
@@ -143,7 +165,7 @@ function configuredCandidates(
 ): PluginCandidate[] {
   const candidates: PluginCandidate[] = config.plugins.map(plugin => ({
     source: `config:${plugin.plugin}`,
-    configured: true,
+    origin: 'configured',
     command: plugin.command,
     args: plugin.args,
     expectedName: plugin.plugin,
@@ -152,7 +174,7 @@ function configuredCandidates(
     if (typeof value !== 'string' && value.command) {
       candidates.push({
         source: `config:${host}`,
-        configured: true,
+        origin: 'configured',
         command: value.command,
         args: value.args,
         expectedName: value.plugin,
@@ -252,7 +274,7 @@ async function discoverCandidates(
   const dirs = [
     ...(options.pluginsDir !== undefined ? [options.pluginsDir] : []),
     ...config.pluginDirs,
-    ...(config.scanPath ? (env.PATH ?? env.Path ?? '').split(delimiter).filter(Boolean) : []),
+    ...(config.scanPath ? (envPath(env) ?? '').split(delimiter).filter(Boolean) : []),
   ];
   const configuredDirs = new Set(config.pluginDirs.map(dir => resolve(dir)));
   const scanned = (
@@ -287,14 +309,12 @@ function withSourcePlugins(
     return false;
   });
   return [
-    // Marked configured so a source plugin that fails its handshake fails discovery
-    // instead of being skipped.
     ...source.map(
       (plugin): CandidateInspection => ({
         kind: 'ready',
         candidate: {
           source: `source:${plugin.name}`,
-          configured: true,
+          origin: 'source',
           command: plugin.command,
           args: plugin.args,
           expectedName: plugin.name,
@@ -340,7 +360,9 @@ async function discoverCandidateMetadata(
     } catch (error) {
       if (
         !(error instanceof PluginDiscoveryError) ||
-        candidate.configured ||
+        // A plugin the operator or this checkout named fails discovery when its handshake
+        // fails; only an opportunistically scanned file is skipped.
+        candidate.origin !== 'scanned' ||
         (candidate.expectedName && selectedNames.has(candidate.expectedName))
       )
         throw error;

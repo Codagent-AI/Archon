@@ -296,6 +296,7 @@ test('resumed completion preserves enclosing previous-output scopes', async () =
         execContext: { kind: 'host' },
         workflowLevelOptions: {},
         persistScope: undefined,
+        itemScope: undefined,
         workflowPersistSessions: false,
         scopeArtifactsDir: undefined,
         layers: [],
@@ -307,6 +308,7 @@ test('resumed completion preserves enclosing previous-output scopes', async () =
         totalTokens: undefined,
         stepNamePrefix: 'outer.',
         loopGroupPath: outer,
+        fanOutPath: [],
         loopBodyScopes: [
           {
             knownBodyIds: new Set(['outerWork', 'grp', 'work', 'check']),
@@ -334,6 +336,7 @@ test('resumed completion preserves enclosing previous-output scopes', async () =
         isEscalatedGateResume: true,
         isEscalatedWaitResume: false,
         isLoopResume: true,
+        interruptedRound: undefined,
         bodySessionCursors: undefined,
         bodySessionCursorAncestry: new Map(),
         resumeIteration: 2,

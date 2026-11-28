@@ -1,6 +1,6 @@
 /**
  * The run state a DAG pass starts from: outputs of nodes a prior pass completed, the
- * cross-run session persistence scope, and the provider sessions named resumes read.
+ * cross-run session scopes (the launching thread's and the item's), and the provider sessions named resumes read.
  */
 import type { WorkflowDeps } from '../deps';
 import type {
@@ -15,6 +15,7 @@ import {
   definedOutputPaths,
   isLoopGroupNode,
   isNodeContextResume,
+  isNodeContextSame,
   persistScopeKey,
   runMayPersistSessions,
 } from '../schemas';
@@ -27,6 +28,7 @@ import { bodySessionIds, type NamedSessionHandle } from './named-session';
 export interface RestoredRunState {
   nodeOutputs: Map<string, NodeOutput>;
   persistScope: PersistScope | undefined;
+  itemScope: PersistScope | undefined;
   namedSessionNodeIds: ReadonlySet<string>;
   nodeSessionHandles: Map<string, NamedSessionHandle>;
 }
@@ -43,6 +45,7 @@ export function restoreRunState(
   return {
     nodeOutputs,
     persistScope: openPersistScope(store, workflow, workflowRun),
+    itemScope: openItemScope(store, workflow, workflowRun),
     namedSessionNodeIds,
     nodeSessionHandles: restoreNamedSessions(
       workflow.nodes,
@@ -180,20 +183,53 @@ function openPersistScope(
 ): PersistScope | undefined {
   const key = persistScopeKey(workflowRun);
   if (!key || !runMayPersistSessions(workflow)) return undefined;
+  return openScope(store, workflow.name, key);
+}
+
+/**
+ * The run's item scope, which `context: same` nodes continue from across runs. A run
+ * without an item has none: those nodes then continue only between loop rounds. The key
+ * is prefixed so it never equals a thread scope key, which is a bare conversation id.
+ */
+function openItemScope(
+  store: WorkflowDeps['store'],
+  workflow: ResolvedWorkflow,
+  workflowRun: WorkflowRun
+): PersistScope | undefined {
+  if (workflowRun.item_id === null || !runMayContinueItemSessions(workflow.nodes)) return undefined;
+  return openScope(store, workflow.name, `item:${workflowRun.item_id}`);
+}
+
+/** Read a scope's rows once, at run start (#2667). */
+function openScope(store: WorkflowDeps['store'], workflowName: string, key: string): PersistScope {
   const sessionsAtStart = store.listWorkflowNodeSessions({
-    workflow_name: workflow.name,
+    workflow_name: workflowName,
     scope_key: key,
   });
   // A persisted node that never dispatches (skipped by `when:`, or after a failure)
   // never awaits this; a failed read must not become an unhandled rejection there.
   // Nodes that await it still see the rejection.
   sessionsAtStart.catch(() => undefined);
-  return { key, sessionsAtStart };
+  return { key, workflowName, sessionsAtStart };
+}
+
+/**
+ * True when some node, loop_group bodies included, declares `context: same`, or a
+ * composed fan-out could, since its body resolves only when it runs.
+ */
+function runMayContinueItemSessions(nodes: readonly DagNode[]): boolean {
+  return nodes.some(
+    node =>
+      node.kind === 'compose_fan_out' ||
+      isNodeContextSame(node.context) ||
+      (isLoopGroupNode(node) && runMayContinueItemSessions(resolvedBodyNodes(node.loop_group)))
+  );
 }
 
 /**
  * Nodes on a named session's lineage, loop_group bodies included: each node that names a
- * source in `context: { resume }`, and each source. A later node may continue any of them.
+ * source in `context: { resume }`, and each source, and each node that continues its own
+ * session with `context: same`. A later node may continue any of them.
  */
 function collectNamedSessionNodes(nodes: readonly DagNode[]): Set<string> {
   const ids = new Set<string>();
@@ -203,6 +239,7 @@ function collectNamedSessionNodes(nodes: readonly DagNode[]): Set<string> {
         ids.add(node.context.resume);
         ids.add(node.id);
       }
+      if (isNodeContextSame(node.context)) ids.add(node.id);
       if (isLoopGroupNode(node)) collect(resolvedBodyNodes(node.loop_group));
     }
   };
