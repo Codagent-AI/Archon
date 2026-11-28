@@ -431,7 +431,12 @@ describe.skipIf(!baseUrl)('scratch PostgreSQL', () => {
       await store.claimPendingWorkflowRun(run.id);
       await store.failWorkflowRun(run.id, 'failed');
       const old = new Date(Date.now() - 10 * 86_400_000);
-      await harness.backdate(run.id, { started_at: old, active_phase_started_at: old });
+      // Cleanup keeps a run whose start, latest active phase or finish is recent.
+      await harness.backdate(run.id, {
+        started_at: old,
+        active_phase_started_at: old,
+        completed_at: old,
+      });
       const events = await store.listWorkflowEvents(run.id);
       expect(events.length).toBeGreaterThan(0);
 
