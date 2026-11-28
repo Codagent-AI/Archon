@@ -217,18 +217,23 @@ export function readComposedMeta(node: object): ComposedNodeMeta | undefined {
 }
 
 export interface IncludeCommandReadError {
+  kind: 'read_error';
   path: string;
   message: string;
   operation: 'inspect' | 'read';
   cause?: unknown;
 }
 
-export type IncludeCommandContent = string | null | IncludeCommandReadError;
+export type IncludeCommandContent =
+  | string
+  | null
+  | IncludeCommandReadError
+  | { kind: 'empty' | 'not_found'; message: string };
 
 export function isIncludeCommandReadError(
   value: IncludeCommandContent | undefined
 ): value is IncludeCommandReadError {
-  return typeof value === 'object' && value !== null;
+  return typeof value === 'object' && value?.kind === 'read_error';
 }
 
 /** `structuredClone` a node and re-attach every engine-private payload declared above,

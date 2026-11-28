@@ -154,6 +154,55 @@ describe('loop.command (command-file-backed loop nodes)', () => {
     expect(startedData.command).toBe('read-once-loop');
   });
 
+  it('CHECK-24 uses the shared packaged command on every loop turn', async () => {
+    const pack = join(testDir, '.archon', 'workflows', 'pack');
+    const commandDir = join(pack, '.shared', 'commands');
+    const flowDir = join(pack, 'repeat');
+    await mkdir(commandDir, { recursive: true });
+    await mkdir(flowDir, { recursive: true });
+    await writeFile(join(commandDir, 'turn.md'), 'Shared loop prompt. Previous: $LOOP_PREV_OUTPUT');
+    await writeFile(
+      join(flowDir, 'repeat.yaml'),
+      [
+        'name: repeat',
+        'description: Shared command loop.',
+        'nodes:',
+        '  - id: repeat',
+        '    loop:',
+        '      command: turn',
+        '      until: COMPLETE',
+        '      max_iterations: 2',
+      ].join('\n')
+    );
+    const { workflows, errors } = await discoverWorkflows(testDir, {
+      providers: providerRegistry,
+      loadDefaults: false,
+    });
+    expect(errors).toEqual([]);
+    const workflow = workflows.find(entry => entry.workflow.name === 'repeat')!.workflow;
+    let turn = 0;
+    mockSendQueryDag.mockImplementation(async function* () {
+      const text = ++turn === 1 ? 'first result' : '<promise>COMPLETE</promise>';
+      yield { type: 'agent_message_chunk', text };
+      yield { type: 'result', sessionId: `turn-${turn}` };
+    });
+    const store = createMockStore();
+    await executeDagWorkflow(
+      dagOptions({
+        deps: createMockDeps(store),
+        cwd: testDir,
+        workflowRun: makeWorkflowRun(),
+        workflow: { name: workflow.name, nodes: [...workflow.nodes] },
+      })
+    );
+    expect(store.failWorkflowRun).not.toHaveBeenCalled();
+    expect(store.completeWorkflowRun).toHaveBeenCalled();
+    const calls = mockSendQueryDag.mock.calls;
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.[0]).toContain('Shared loop prompt.');
+    expect(calls[1]?.[0]).toContain('Shared loop prompt. Previous: first result');
+  });
+
   it('fails fast with node_failed when loop.command names a missing file', async () => {
     // Schema rejection at parse only fires when the workflow is parsed via
     // the loader; a hand-constructed workflow bypasses that. The runtime
