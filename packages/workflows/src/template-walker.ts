@@ -441,7 +441,11 @@ function walkComposedInputs(node: DagNode, emit: SlotEmitter): void {
 export function visitNodeTemplateSlots(
   node: DagNode,
   visitor: (slot: TemplateSlot) => void,
-  options?: { recursive?: boolean; bindingVisitor?: (binding: TemplateBinding) => void }
+  options?: {
+    recursive?: boolean;
+    bindingVisitor?: (binding: TemplateBinding) => void;
+    valueVisitor?: (slot: TemplateValueSlot) => void;
+  }
 ): void {
   walk(
     node,
@@ -450,6 +454,7 @@ export function visitNodeTemplateSlots(
         visitor(slot);
       },
       binding: options?.bindingVisitor,
+      value: options?.valueVisitor,
     },
     '',
     options?.recursive ?? true

@@ -52,6 +52,7 @@ export async function expandScope(
   );
   const { workflows: expandedByName, errors: expansionErrors } = expandWorkflowIncludes(
     rawByName,
+    context.providers,
     commandContents,
     [...context.allErrors, ...errors],
     namedScripts

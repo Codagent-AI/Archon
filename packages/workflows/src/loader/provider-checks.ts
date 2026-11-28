@@ -10,6 +10,7 @@ import {
   persistedSessionHandling,
 } from '../schemas';
 import { getLog } from './log';
+import { parseWholeInputsRef } from '../output-ref';
 
 // Provider identity is validated at load time, both at the workflow level and per node.
 // Model strings are NOT validated — they pass through to the SDK at run time, which is the
@@ -90,6 +91,8 @@ function sessionConsumerError(
   providers: ProviderRegistry
 ): string | null {
   if (!isNodeContextResume(node.context)) return null;
+  // Standalone validation has no session pair for a block input.
+  if (parseWholeInputsRef(node.context.resume) !== undefined) return null;
   // An include is not in `sources`: its returned node's provider is the included
   // workflow's to set, so only the consumer's own provider is known here.
   const sourceEntry = sources.get(node.context.resume);
@@ -108,7 +111,8 @@ function sessionConsumerError(
   if (knownDescriptor) {
     const caps = knownDescriptor.capabilities;
     if (!caps.sessionResume || caps.sessionFork !== true) {
-      return `Node '${node.id}' context.resume requires immutable session forks, but provider '${knownProvider}' does not support sessionFork`;
+      const source = sourceEntry === undefined ? '' : ` source '${sourceEntry.node.id}'`;
+      return `Node '${node.id}' context.resume${source} requires immutable session forks, but provider '${knownProvider}' does not support sessionFork`;
     }
   }
   return null;

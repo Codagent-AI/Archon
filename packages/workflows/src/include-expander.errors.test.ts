@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'bun:test';
-import { expandWorkflowIncludes } from './include-expander';
+import { expandTestWorkflowIncludes as expandWorkflowIncludes } from './test-utils';
 import { isSourceReadFailure } from './workflow-source';
 import { COMPOSE_FAN_OUT_STEP_MARKER } from './fan-out-identity';
 import { wf, mapOf } from './include-expander.fixtures';

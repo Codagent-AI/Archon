@@ -244,3 +244,41 @@ test('CHECK-21 INTEG-5 discovery and the resource validator agree on a named sch
     expect(await validateWorkflowResources(workflow, cwd, providerRegistry)).toEqual([]);
   }
 });
+
+test('CHECK-12 INTEG-3 discovers and validates resources of an include-only block', async () => {
+  const { discover, cwd, pack } = await fixture({
+    [schemaPath]: JSON.stringify(schema),
+    'block/block.yaml': JSON.stringify({
+      name: 'block',
+      description: 'Include only',
+      provider: 'codex',
+      inputs: { implementor: { session: true } },
+      nodes: [
+        {
+          id: 'fix',
+          command: 'fix',
+          context: { resume: '$INPUTS.implementor' },
+          output_format: 'check',
+        },
+        { id: 'script', script: 'verify', runtime: 'bun', depends_on: ['fix'] },
+      ],
+    }),
+    'block/commands/fix.md': 'Fix.',
+    'block/scripts/verify.ts': 'export {}',
+  });
+  const { workflows, errors } = await discover();
+  expect(errors).toEqual([]);
+  const [block] = workflows;
+  expect(block?.workflow.inputs?.implementor?.session).toBe(true);
+  expect(block?.workflow.nodes[0]?.output_format).toEqual(schema);
+  expect(await validateWorkflowResources(block!.workflow, cwd, providerRegistry)).toEqual([]);
+  await fs.unlink(join(pack, 'block', 'commands', 'fix.md'));
+  await fs.unlink(join(pack, 'block', 'scripts', 'verify.ts'));
+  const issues = await validateWorkflowResources(block!.workflow, cwd, providerRegistry);
+  expect(issues).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ field: 'command', level: 'error' }),
+      expect.objectContaining({ field: 'script', level: 'error' }),
+    ])
+  );
+});

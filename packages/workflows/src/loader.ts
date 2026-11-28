@@ -50,6 +50,8 @@ import {
   unknownProviderError,
 } from './loader/provider-checks';
 import { validateDagStructure } from './loader/dag-structure';
+import { sessionInputNames } from './workflow-inputs';
+import { sessionValueError } from './loader/session-inputs';
 import { locateYamlError, parseYaml } from './loader/yaml';
 import { resolveNamedSchemas, type PackParseContext } from './pack-schemas';
 
@@ -114,9 +116,10 @@ function parseWorkflowHeader(
 /** The first graph-level error in the parsed nodes: structure, output formats, prose completion. */
 function nodeGraphError(
   dagNodes: readonly (DagNode | IncludeDirective)[],
-  filename: string
+  filename: string,
+  sessionInputs: ReadonlySet<string>
 ): string | null {
-  const structureError = validateDagStructure(dagNodes);
+  const structureError = validateDagStructure(dagNodes, { sessionInputs });
   if (structureError) {
     getLog().debug({ filename, structureError }, 'dag_structure_invalid');
     return structureError;
@@ -179,7 +182,11 @@ function parseWorkflowDocument(
   if (typeof parsedNodes === 'string') return reject(parsedNodes);
   const { nodes: dagNodes, warnings: parseWarnings } = parsedNodes;
 
-  const graphError = nodeGraphError(dagNodes, filename);
+  const inputs = parseInputs(raw.inputs, filename);
+  if ('error' in inputs) return reject(inputs.error);
+  const sessionInputs = sessionInputNames(inputs.value);
+  const graphError =
+    sessionValueError(dagNodes, sessionInputs) ?? nodeGraphError(dagNodes, filename, sessionInputs);
   if (graphError !== null) return reject(graphError);
 
   collectConditionalJoinWarnings(dagNodes, parseWarnings);
@@ -192,7 +199,8 @@ function parseWorkflowDocument(
     dagNodes,
     filename,
     providers,
-    parseWarnings
+    parseWarnings,
+    inputs.value
   );
   if (typeof fields === 'string') return reject(fields);
 
@@ -264,7 +272,8 @@ function parseWorkflowFields(
   dagNodes: readonly (DagNode | IncludeDirective)[],
   filename: string,
   providers: ProviderRegistry,
-  parseWarnings: string[]
+  parseWarnings: string[],
+  inputs: WorkflowDefinition['inputs']
 ): WorkflowFields | string {
   const provider =
     typeof raw.provider === 'string' && raw.provider.length > 0 ? raw.provider : undefined;
@@ -308,8 +317,6 @@ function parseWorkflowFields(
   if ('error' in resource) return resource.error;
   const tags = parseTags(raw.tags, filename);
   const requires = parseRequires(raw.requires, filename);
-  const inputs = parseInputs(raw.inputs, filename);
-  if ('error' in inputs) return inputs.error;
   const returns = parseReturns(raw.returns, dagNodes, filename);
   if ('error' in returns) return returns.error;
   const observes = parseObserves(raw.observes);
@@ -345,7 +352,7 @@ function parseWorkflowFields(
     budget: budget.value,
     tags,
     requires,
-    inputs: inputs.value,
+    inputs,
     returns: returns.value?.node,
     result: returns.value?.result,
     observes: observes.value,
