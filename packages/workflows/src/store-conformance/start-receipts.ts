@@ -1,7 +1,7 @@
 import {
   workflowNoticeDataSchema,
   WORKFLOW_NOTICE_LIMITS,
-  WorkflowNoticeRefusedError,
+  emitWorkflowNotice,
 } from '../workflow-notice';
 import { resourceStartFixtures } from '../resource-start-conformance';
 import { SourceReceiptDigestConflictError } from '../resource-start-store';
@@ -212,42 +212,80 @@ export function describeStartReceiptConformance(getHarness: () => WorkflowStoreH
       expect(
         (await store.listEventsForRuns([source.id], ['workflow_notice'])).get(source.id)?.[0]?.data
       ).toMatchObject({ labels: { blocker_kind: 'request', blocker: queued.launch.run.id } });
-      for (let i = 1; i < WORKFLOW_NOTICE_LIMITS.perRun; i++)
-        await store.persistWorkflowEvent({
-          workflow_run_id: source.id,
-          event_type: 'workflow_notice',
-          data: { text: 'Existing notice', node: null, labels: {} },
+    });
+    for (const ended of [false, true]) {
+      test(`a source run at its notice limit still records a skipped fire (ended=${ended})`, async () => {
+        const holder = start();
+        await store.admitResourceStart(holder);
+        const source = await store.createWorkflowRun(launch().run);
+        await store.claimPendingWorkflowRun(source.id);
+        for (let i = 0; i < WORKFLOW_NOTICE_LIMITS.perRun; i++)
+          await emitWorkflowNotice(store, {
+            runId: source.id,
+            text: 'Author notice',
+            node: 'author',
+            labels: {},
+          });
+        if (ended) await store.completeWorkflowRun(source.id, { duration_ms: 1 });
+        const before = await store.getWorkflowRun(source.id);
+        const notices = await store.listEventsForRuns([source.id], ['workflow_notice']);
+        const input = acceptance();
+        input.receipt.sourceActor = { source: 'archon-run', id: source.id };
+        const { identity, prepared, result } = await skipFire(input);
+        expect(result).toMatchObject({
+          status: 'skipped',
+          blocker: { kind: 'run', id: holder.launch.run.id },
         });
-      const limited = acceptance();
-      limited.receipt.deliveryId = crypto.randomUUID();
-      limited.receipt.sourceActor = input.receipt.sourceActor;
-      limited.bindings[0] = { ...fireBinding, overlap: 'skip' };
-      await store.acceptStartReceipt(limited);
-      const identity = {
-        receiptId: limited.receipt.id,
-        bindingId: fireBinding.bindingId,
-        ownerId: 'owner',
-      };
-      await store.claimStartBindingPreparation(identity);
-      const prepared = launch();
-      await expect(
-        store.completeStartBindingPreparation({ ...identity, launch: prepared })
-      ).rejects.toBeInstanceOf(WorkflowNoticeRefusedError);
-      await expect(
-        store.admitResourceStart({
-          ...start('skip'),
-          resource: fireBinding.resource,
-          launch: prepared,
-          receipt: identity,
-        })
-      ).rejects.toBeInstanceOf(WorkflowNoticeRefusedError);
-      expect(await store.getResourceStartRequest(prepared.run.id)).toBeNull();
-      expect(
-        (await store.listWorkflowNoticeRows()).filter(row => row.runId === source.id)
-      ).toHaveLength(WORKFLOW_NOTICE_LIMITS.perRun);
-      expect((await store.getStartReceipt(limited.receipt.id))?.bindings[0]?.status).toBe(
-        'preparing'
-      );
+        expect(await store.getResourceStartRequest(prepared.run.id)).toMatchObject({
+          status: 'skipped',
+          blocker: result.blocker,
+        });
+        expect(await store.getStartReceipt(input.receipt.id)).toMatchObject({
+          bindings: [
+            { status: 'complete', error: null, requestStatus: 'skipped', disposition: result },
+          ],
+        });
+        expect(
+          await store.completeStartBindingPreparation({ ...identity, launch: prepared })
+        ).toBeNull();
+        expect(
+          await store.admitResourceStart({ ...start('skip'), launch: prepared, receipt: identity })
+        ).toEqual(result);
+        expect(await store.listEventsForRuns([source.id], ['workflow_notice'])).toEqual(notices);
+        expect(await store.getWorkflowRun(source.id)).toEqual(before);
+      });
+    }
+    test('admission uses the remaining shared notice allowance', async () => {
+      await store.admitResourceStart(start());
+      const source = await store.createWorkflowRun(launch().run);
+      await store.claimPendingWorkflowRun(source.id);
+      const authorNotice = { runId: source.id, text: 'Author notice', node: 'author', labels: {} };
+      for (let i = 0; i < WORKFLOW_NOTICE_LIMITS.perRun - 1; i++)
+        await emitWorkflowNotice(store, authorNotice);
+      for (let i = 0; i < 2; i++) {
+        const input = acceptance();
+        input.receipt.deliveryId = crypto.randomUUID();
+        input.receipt.sourceActor = { source: 'archon-run', id: source.id };
+        const { prepared, result } = await skipFire(input);
+        expect(await store.getResourceStartRequest(prepared.run.id)).toMatchObject({
+          status: 'skipped',
+        });
+        expect(await store.getStartReceipt(input.receipt.id)).toMatchObject({
+          bindings: [{ status: 'complete', error: null, disposition: result }],
+        });
+        const events =
+          (await store.listEventsForRuns([source.id], ['workflow_notice'])).get(source.id) ?? [];
+        expect(events).toHaveLength(WORKFLOW_NOTICE_LIMITS.perRun);
+        expect(
+          events.filter(
+            event =>
+              workflowNoticeDataSchema.parse(event.data).labels.kind === 'trigger_fire_skipped'
+          )
+        ).toHaveLength(1);
+      }
+      expect(await rejection(emitWorkflowNotice(store, authorNotice))).toMatchObject({
+        reason: 'run_limit',
+      });
     });
     test('scheduled skips and runless explicit fires produce no notice', async () => {
       await store.admitResourceStart(start());
@@ -356,6 +394,21 @@ export function describeStartReceiptConformance(getHarness: () => WorkflowStoreH
       expect(await store.hasStartReceiptForDelivery('source', 'other-delivery')).toBe(false);
       expect(await store.hasStartReceiptForDelivery('other-source', 'delivery')).toBe(false);
     });
+    test('receiptIds selects only the pending bindings of those receipts, and none when empty', async () => {
+      const store = harness.store;
+      const older = acceptance();
+      const named = { ...acceptance(), receipt: { ...acceptance().receipt, deliveryId: 'named' } };
+      await store.acceptStartReceipt(older);
+      await store.acceptStartReceipt(named);
+      expect(
+        await store.listPendingStartBindings({
+          hostId: 'host',
+          limit: 1,
+          receiptIds: [named.receipt.id],
+        })
+      ).toMatchObject([{ receiptId: named.receipt.id }]);
+      expect(await store.listPendingStartBindings({ hostId: 'host', receiptIds: [] })).toEqual([]);
+    });
     test('preparation failure and reset require the exact current owner', async () => {
       const store = harness.store,
         input = acceptance();
@@ -387,6 +440,129 @@ export function describeStartReceiptConformance(getHarness: () => WorkflowStoreH
         })
       ).toBe(true);
       expect(await store.listPendingStartBindings({ hostId: 'host' })).toEqual([]);
+    });
+    test("a binding's intent is replaced only by its preparing owner, and read back with its event inputs", async () => {
+      const input = acceptance();
+      await store.acceptStartReceipt(input);
+      const identity = { receiptId: input.receipt.id, bindingId: binding.bindingId, ownerId: 'o' };
+      const intent: ResourceStartBindingIntent = {
+        ...binding,
+        bindingRevision: 'v2',
+        resource: 'other',
+        eventInputs: { issue: 'fix the login page' },
+      };
+      expect(await store.replaceStartBindingIntent({ ...identity, intent })).toBe(false);
+      expect(await store.claimStartBindingPreparation(identity)).toBe(true);
+      expect(await store.replaceStartBindingIntent({ ...identity, ownerId: 'stale', intent })).toBe(
+        false
+      );
+      expect(await store.replaceStartBindingIntent({ ...identity, intent })).toBe(true);
+      expect((await store.getStartReceipt(input.receipt.id))?.bindings).toMatchObject([
+        { bindingRevision: 'v2', intent: { resource: 'other', eventInputs: intent.eventInputs } },
+      ]);
+      const prepared = launch();
+      expect(
+        await store.completeStartBindingPreparation({ ...identity, launch: prepared })
+      ).toMatchObject({ status: 'admitted' });
+      expect((await store.getResourceStartRequest(prepared.run.id))?.resource).toBe('other');
+    });
+    test('a queued start goes back to preparation once, and then has one disposition', async () => {
+      const queue = async () => {
+        const input = acceptance();
+        input.receipt.deliveryId = crypto.randomUUID();
+        input.bindings[0] = { ...binding, capacity: 1 };
+        await store.acceptStartReceipt(input);
+        const identity = {
+          receiptId: input.receipt.id,
+          bindingId: binding.bindingId,
+          ownerId: 'o',
+        };
+        expect(await store.claimStartBindingPreparation(identity)).toBe(true);
+        const prepared = launch();
+        const result = await store.completeStartBindingPreparation({
+          ...identity,
+          launch: prepared,
+        });
+        return { identity, prepared, result };
+      };
+      const first = await queue();
+      const second = await queue();
+      expect(first.result?.status).toBe('admitted');
+      expect(second.result?.status).toBe('queued');
+      const returnOf = ({ identity, prepared }: typeof first) =>
+        store.returnQueuedStartToPreparation({
+          requestId: prepared.run.id,
+          receiptId: identity.receiptId,
+          bindingId: identity.bindingId,
+        });
+      expect(await returnOf(first)).toBeNull();
+      expect((await returnOf(second))?.run.id).toBe(second.prepared.run.id);
+      expect(await returnOf(second)).toBeNull();
+      expect(await store.listQueuedResourceStartsForHost('host')).toEqual([]);
+      // The request it left stays inspectable, withdrawn.
+      expect((await store.getResourceStartRequest(second.prepared.run.id))?.status).toBe(
+        'withdrawn'
+      );
+      expect(
+        await store.listPendingStartBindings({
+          hostId: 'host',
+          receiptIds: [second.identity.receiptId],
+        })
+      ).toMatchObject([{ status: 'pending', disposition: null }]);
+
+      const again = { ...second.identity, ownerId: 'next' };
+      expect(await store.claimStartBindingPreparation(again)).toBe(true);
+      const prepared = launch();
+      expect(
+        await store.completeStartBindingPreparation({ ...again, launch: prepared })
+      ).toMatchObject({ status: 'queued' });
+      expect((await store.getStartReceipt(second.identity.receiptId))?.bindings).toMatchObject([
+        { status: 'complete', disposition: { status: 'queued', requestId: prepared.run.id } },
+      ]);
+    });
+    test('a forge refusal is stored with the failure and read back on the receipt', async () => {
+      const store = harness.store,
+        refused = acceptance(),
+        failed = { ...acceptance(), receipt: { ...acceptance().receipt, deliveryId: 'other' } };
+      const forgeRefusal = {
+        pack: 'sdlc',
+        failures: [
+          {
+            remote: 'origin',
+            reason: 'unsupported_op',
+            message: 'the plugin does not advertise every declared operation',
+            unsupported: ['pr.merge'],
+            remedy: 'Upgrade the forge plugin.',
+          },
+          { reason: 'no_forge_path', message: 'no host command' },
+        ],
+      };
+      for (const [input, refusal] of [
+        [refused, forgeRefusal],
+        [failed, undefined],
+      ] as const) {
+        await store.acceptStartReceipt(input);
+        const identity = {
+          receiptId: input.receipt.id,
+          bindingId: binding.bindingId,
+          ownerId: 'owner',
+        };
+        expect(await store.claimStartBindingPreparation(identity)).toBe(true);
+        expect(
+          await store.failStartBindingPreparation({
+            ...identity,
+            retryable: false,
+            error: 'launch_preparation_failed',
+            ...(refusal ? { forgeRefusal: refusal } : {}),
+          })
+        ).toBe(true);
+      }
+      expect((await store.getStartReceipt(refused.receipt.id))?.bindings).toMatchObject([
+        { status: 'rejected', error: 'launch_preparation_failed', forgeRefusal },
+      ]);
+      expect((await store.getStartReceipt(failed.receipt.id))?.bindings).toMatchObject([
+        { status: 'rejected', error: 'launch_preparation_failed', forgeRefusal: null },
+      ]);
     });
     for (const { name, timestamps } of [
       {

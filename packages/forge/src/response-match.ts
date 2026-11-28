@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   CHECKS_LOGS_DEFAULT_BYTES,
   WORKITEM_SEARCH_DEFAULT_LIMIT,
@@ -93,8 +94,12 @@ function matchesResolvedHost(request: ForgeRequest, observed: string, host: stri
 /** The bare host an HTTPS remote on the default port names, or undefined for any other remote. */
 export function httpsDefaultPortHost(request: ForgeRequest): string | undefined {
   if (request.op !== 'resolve' || !request.remote) return undefined;
+  return httpsDefaultPortRemoteHost(request.remote);
+}
+
+export function httpsDefaultPortRemoteHost(remote: string): string | undefined {
   try {
-    const { url, host } = parseRemoteUrl(request.remote.trim());
+    const { url, host } = parseRemoteUrl(remote.trim());
     // HTTPS :443 used to select bare-host claims before explicit ports were preserved.
     if (url.protocol === 'https:' && host === `${url.hostname}:443`) {
       return normalizeHost(url.hostname);
@@ -113,7 +118,11 @@ function matchesMergeEvidence(
     evidence.merge?.method === request.method &&
     mergeConditionSchema.options.every(
       key => evidence.merge?.conditions[key] === request.conditions[key]
-    )
+    ) &&
+    // A merge time belongs only to a refusal that observed the pull request merged, so no
+    // other failure can have a run record a merge the forge does not report.
+    (evidence.merge.merged_at === undefined ||
+      (evidence.outcome === 'refused' && evidence.observed?.state === 'merged'))
   );
 }
 
@@ -170,6 +179,8 @@ const workitemEvidenceMatchers: { [Op in MutationOp]?: WorkitemEvidenceMatcher<O
   'workitem.labels.set': issueByRef,
   'workitem.close': issueByRef,
   'workitem.edit-body': issueByRef,
+  'workitem.assignee.add': issueByRef,
+  'workitem.assignee.remove': issueByRef,
   'workitem.label.add': bySubject,
   'workitem.label.remove': bySubject,
   'workitem.comment.upsert': bySubject,
@@ -231,6 +242,22 @@ function labelChange(
   );
 }
 
+/** Logins are case-insensitive; the forge echoes the case it has registered. */
+function hasLogin(logins: readonly string[], login: string): boolean {
+  return logins.some(observed => observed.toLowerCase() === login.toLowerCase());
+}
+
+function assigneeChange(
+  request: OpRequest<'workitem.assignee.add' | 'workitem.assignee.remove'>,
+  value: OpValue<'workitem.assignee.add' | 'workitem.assignee.remove'>
+): boolean {
+  return (
+    sameTarget(value.target, request.ref) &&
+    sameRef(value.workitem.ref, request.ref) &&
+    hasLogin(value.assignees, request.login) === (request.op === 'workitem.assignee.add')
+  );
+}
+
 function draftChange(
   request: OpRequest<'pr.ready' | 'pr.draft'>,
   value: OpValue<'pr.ready' | 'pr.draft'>
@@ -240,6 +267,14 @@ function draftChange(
     sameRef(value.pr, request.ref) &&
     value.pr.state === 'open' &&
     value.pr.is_draft === (request.op === 'pr.draft')
+  );
+}
+
+function closeChange(request: OpRequest<'pr.close'>, value: OpValue<'pr.close'>): boolean {
+  return (
+    sameTarget(value.target, mutationTarget(request)) &&
+    sameRef(value.pr, request.ref) &&
+    value.pr.state === 'closed'
   );
 }
 
@@ -342,6 +377,17 @@ const resultMatchers: { [Op in ForgeOp]: ResultMatcher<Op> } = {
     sameRepo(value.repo, request.repo) &&
     value.label === request.label &&
     value.items.every(item => item.state === 'open' && sameRepo(item.ref.repo, request.repo)),
+  'workitem.label.added': (request, value) =>
+    sameSubject(value.subject, request.subject) && value.name === request.name,
+  'workitem.opened': (request, value) =>
+    sameRepo(value.repo, request.repo) &&
+    value.since === request.since &&
+    value.items.every(
+      item =>
+        item.state === 'open' &&
+        sameRepo(item.ref.repo, request.repo) &&
+        Date.parse(item.createdAt) >= Date.parse(request.since)
+    ),
   'workitem.create': (request, value) =>
     sameTarget(value.target, request.repo) &&
     sameRepo(value.workitem.ref.repo, request.repo) &&
@@ -357,6 +403,11 @@ const resultMatchers: { [Op in ForgeOp]: ResultMatcher<Op> } = {
     request.labels.every(name => value.labels.includes(name)),
   'workitem.label.add': labelChange,
   'workitem.label.remove': labelChange,
+  'workitem.assignee.add': assigneeChange,
+  'workitem.assignee.remove': assigneeChange,
+  'actor.self': (request, value) =>
+    sameRepo(value.repo, request.repo) &&
+    normalizeHost(value.actor.host) === normalizeHost(request.repo.host),
   'workitem.close': (request, value) =>
     sameTarget(value.target, request.ref) &&
     sameRef(value.workitem.ref, request.ref) &&
@@ -400,6 +451,7 @@ const resultMatchers: { [Op in ForgeOp]: ResultMatcher<Op> } = {
     value.bodyDigest === contentDigest(request.body),
   'pr.ready': draftChange,
   'pr.draft': draftChange,
+  'pr.close': closeChange,
   'pr.thread.reply': (request, value) =>
     sameTarget(value.target, request.ref) &&
     value.thread === request.thread &&
@@ -407,6 +459,25 @@ const resultMatchers: { [Op in ForgeOp]: ResultMatcher<Op> } = {
     value.comment.bodyDigest === contentDigest(request.body),
   'pr.thread.resolve': (request, value) =>
     sameTarget(value.target, request.ref) && value.thread === request.thread && value.resolved,
+  'pr.review.submit': (request, value) =>
+    sameTarget(value.target, request.ref) &&
+    sameRef(value.review.ref, request.ref) &&
+    value.review.commit === request.commit &&
+    value.review.key === request.key &&
+    value.comments.length === request.comments.length &&
+    request.comments.every(
+      (comment, index) =>
+        value.comments[index]?.path === comment.path && value.comments[index].line === comment.line
+    ),
+  'attachment.put': (request, value) => {
+    const bytes = Buffer.from(request.content, 'base64');
+    return (
+      sameTarget(value.target, request.repo) &&
+      value.attachment.contentType === request.contentType &&
+      value.attachment.bytes === bytes.byteLength &&
+      value.attachment.digest === createHash('sha256').update(bytes).digest('hex')
+    );
+  },
   'workitem.edit-body': (request, value) =>
     sameTarget(value.target, request.ref) &&
     sameRef(value.workitem.ref, request.ref) &&

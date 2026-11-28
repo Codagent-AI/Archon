@@ -10,11 +10,26 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import ts from 'typescript';
 import { removeTempTree } from '@archon/paths/test-utils';
-import { ForgeError, forge, HostCommandError, notice, state, trigger } from './module';
+import {
+  ForgeError,
+  forge,
+  HostCommandError,
+  ItemWriteError,
+  item,
+  items,
+  linkItem,
+  notice,
+  recordLanding,
+  recordTitle,
+  recordMerge,
+  state,
+  trigger,
+} from './module';
 import { scriptApiDeclaration } from './text';
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'archon-script-api-')));
 const previous = process.env.ARCHON_CLI_COMMAND;
+const previousRun = process.env.WORKFLOW_ID;
 
 beforeAll(() => {
   const host = join(root, 'host.ts');
@@ -31,10 +46,14 @@ const answer = (value: unknown, code = 0): void => {
 if (command === 'forge') {
   const request = JSON.parse(readFileSync(args.at(-1)!, 'utf8'));
   if (request.silent) process.exitCode = 1;
-  else if (request.fail)
-    answer({ operationId: 'x', ok: false, error: { kind: 'conflict', message: 'head moved' },
-      mutation: { op: sub, target: request.ref, outcome: 'refused' } }, 1);
-  else answer({ operationId: 'x', ok: true, result: { op: sub, value: { echoed: request } } }, request.exit ?? 0);
+  else {
+    if (request.reason) process.stderr.write(request.reason);
+    const itemRecord = request.unrecorded ? { itemRecord: { recorded: false, reason: 'no_merge_time' } } : {};
+    if (request.fail)
+      answer({ operationId: 'x', ok: false, error: { kind: 'conflict', message: 'head moved' },
+        mutation: { op: sub, target: request.ref, outcome: 'refused' }, ...itemRecord }, request.exit ?? 1);
+    else answer({ operationId: 'x', ok: true, result: { op: sub, value: { echoed: request } }, ...itemRecord }, request.exit ?? 0);
+  }
 } else if (command === 'state' && args.includes('--held')) {
   answer({ ok: false, error: 'not held', code: 3, reason: 'lease_not_held' }, 3);
 } else if (command === 'state' && sub === 'claim') {
@@ -45,9 +64,22 @@ if (command === 'forge') {
   const text = args.at(-1)!;
   if (text === 'too many') answer({ ok: false, action: 'notice', error: 'limit reached', reason: 'run_limit' }, 1);
   else writeFileSync(${JSON.stringify(join(root, 'notice.json'))}, JSON.stringify(args.slice(2)));
+} else if (command === 'workflow' && sub === 'runs') {
+  const runId = args[args.indexOf('--item-of') + 1];
+  if (runId === 'on-item') answer({ item: { key: 'issue-7' }, answers: [{ kind: 'ruling' }] });
+  else if (runId === 'no-item') answer({ ok: false, error: 'not_found', run: runId }, 1);
+  else answer({ ok: false, error: 'database locked' }, 1);
+} else if (command === 'workflow' && sub === 'items') {
+  if (args.includes('broken')) answer({ ok: false, error: 'after is not a cursor this read returned' }, 1);
+  else answer({ window: { since: 'a', until: 'b' }, items: [], next: null, args: args.slice(2) });
+} else if (command === 'workflow' && ['link', 'merged', 'landing', 'title'].includes(sub)) {
+  writeFileSync(${JSON.stringify(join(root, 'write.json'))}, JSON.stringify(args.slice(1)));
+  if (args.includes('missing')) answer({ ok: false, error: 'not_found' }, 1);
+  else answer({ answered: sub });
 } else if (command === 'trigger') {
   const inputs = readFileSync(args[args.indexOf('--inputs') + 1]!, 'utf8');
-  answer({ id: 'receipt-1', args: args.slice(2, 6), bindings: [{ disposition: { status: 'admitted', requestId: 'q', runId: inputs } }] });
+  writeFileSync(${JSON.stringify(join(root, 'trigger.json'))}, JSON.stringify(args.slice(2, -2)));
+  answer({ id: 'receipt-1', bindings: [{ disposition: { status: 'admitted', requestId: 'q', runId: inputs } }] });
 }
 `
   );
@@ -58,6 +90,8 @@ afterAll(async () => {
   await removeTempTree(root);
   if (previous === undefined) delete process.env.ARCHON_CLI_COMMAND;
   else process.env.ARCHON_CLI_COMMAND = previous;
+  if (previousRun === undefined) delete process.env.WORKFLOW_ID;
+  else process.env.WORKFLOW_ID = previousRun;
 });
 
 function thrownBy(run: () => unknown): unknown {
@@ -71,14 +105,39 @@ function thrownBy(run: () => unknown): unknown {
 
 const ref = { repo: { host: 'forge.example', path: 'team/repo' }, number: 7 };
 
-test('forge returns the result, and a completed operation the host could not audit', () => {
+test('forge returns the result, and a completed operation the host could not record', () => {
   expect(forge('pr.ready', { ref })).toEqual({ echoed: { ref } } as never);
   const stderr = spyOn(console, 'error').mockImplementation(() => undefined);
   try {
-    expect(forge('pr.ready', { ref, exit: 2 } as never)).toEqual({
-      echoed: { ref, exit: 2 },
+    const reason = 'merged it but the item record could not be written: store unavailable';
+    expect(forge('pr.ready', { ref, exit: 2, reason } as never)).toEqual({
+      echoed: { ref, exit: 2, reason },
     } as never);
-    expect(stderr).toHaveBeenCalledTimes(1);
+    // The host's own reason reaches the script, not a generic warning in its place.
+    expect(stderr.mock.calls).toEqual([[reason]]);
+    stderr.mockClear();
+    // A merge that succeeded but was not recorded on the item is no failure, and is said.
+    const unrecorded = 'merged it, but the forge plugin reported no merge time';
+    expect(forge('pr.merge', { ref, unrecorded: true, reason: unrecorded } as never)).toEqual({
+      echoed: { ref, unrecorded: true, reason: unrecorded },
+    } as never);
+    expect(stderr.mock.calls).toEqual([[unrecorded]]);
+  } finally {
+    stderr.mockRestore();
+  }
+});
+
+test('a refusal the host could not record on the item passes the host reason on before it throws', () => {
+  const stderr = spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    for (const request of [
+      { ref, fail: true, exit: 2, reason: 'found it already merged, but the store failed' },
+      { ref, fail: true, unrecorded: true, reason: 'the forge plugin reported no merge time' },
+    ]) {
+      stderr.mockClear();
+      expect(thrownBy(() => forge('pr.merge', request as never))).toBeInstanceOf(ForgeError);
+      expect(stderr.mock.calls).toEqual([[request.reason]]);
+    }
   } finally {
     stderr.mockRestore();
   }
@@ -126,6 +185,17 @@ test('trigger.fire hands the binding its inputs in a stable order and returns th
   });
 });
 
+test('trigger.fire names the item, declines one, or leaves the host to inherit it', () => {
+  const sent = (options: Parameters<typeof trigger.fire>[2]): unknown => {
+    trigger.fire('/bindings/next.json', {}, options);
+    return JSON.parse(readFileSync(join(root, 'trigger.json'), 'utf8'));
+  };
+  const config = ['--config', '/bindings/next.json'];
+  expect(sent({ item: 'item-2' })).toEqual([...config, '--item', 'item-2']);
+  expect(sent({ item: null })).toEqual([...config, '--no-item']);
+  expect(sent({})).toEqual(config);
+});
+
 test('notice sends its text after the labels, and a refusal is the host error', () => {
   notice('-merged pull request 7', { kind: 'merged', pr: '7' });
   expect(JSON.parse(readFileSync(join(root, 'notice.json'), 'utf8'))).toEqual([
@@ -143,13 +213,103 @@ test('notice sends its text after the labels, and a refusal is the host error', 
   expect((refused as Error).message).toContain('limit reached');
 });
 
+test("item reads this run's item, null when the run is on none, and a host failure throws", () => {
+  process.env.WORKFLOW_ID = 'on-item';
+  expect(item()).toEqual({ item: { key: 'issue-7' }, answers: [{ kind: 'ruling' }] } as never);
+  process.env.WORKFLOW_ID = 'no-item';
+  expect(item()).toBeNull();
+  process.env.WORKFLOW_ID = 'broken';
+  const failure = thrownBy(() => item());
+  expect(failure).toBeInstanceOf(HostCommandError);
+  expect((failure as Error).message).toContain('database locked');
+});
+
+test('item writes name the run, not an item, and return what the host printed', () => {
+  process.env.WORKFLOW_ID = 'on-item';
+  const sent = (write: () => unknown): unknown[] => {
+    expect(write()).toEqual({ answered: expect.any(String) });
+    return JSON.parse(readFileSync(join(root, 'write.json'), 'utf8'));
+  };
+  const own = ['--item-of', 'on-item'];
+  expect(sent(() => linkItem({ kind: 'part_of', to: 'parent' }))).toEqual([
+    'link',
+    ...own,
+    '--kind',
+    'part_of',
+    '--to',
+    'parent',
+    '--json',
+  ]);
+  expect(sent(() => linkItem({ kind: 'part_of', from: 'child' }))).toEqual([
+    'link',
+    ...own,
+    '--kind',
+    'part_of',
+    '--from',
+    'child',
+    '--json',
+  ]);
+  const at = '2026-11-21T10:00:00Z';
+  const commit = 'a'.repeat(40);
+  expect(sent(() => recordMerge({ change: 'https://forge/pr/7', at, commit }))).toEqual([
+    'merged',
+    ...own,
+    '--change',
+    'https://forge/pr/7',
+    '--at',
+    at,
+    '--commit',
+    commit,
+    '--json',
+  ]);
+  expect(sent(() => recordTitle('Ship the order'))).toEqual([
+    'title',
+    ...own,
+    '--text',
+    'Ship the order',
+    '--json',
+  ]);
+  expect(sent(() => recordLanding('feature/x'))).toEqual([
+    'landing',
+    ...own,
+    '--branch',
+    'feature/x',
+    '--json',
+  ]);
+});
+
+test("a refused item write is the typed error with the host's reason", () => {
+  process.env.WORKFLOW_ID = 'on-item';
+  const refused = thrownBy(() => linkItem({ kind: 'depends_on', to: 'missing' }));
+  expect(refused).toBeInstanceOf(ItemWriteError);
+  expect(refused).toBeInstanceOf(HostCommandError);
+  expect(refused).toMatchObject({ command: 'workflow link', exitCode: 1, reason: 'not_found' });
+});
+
+test('items hands its query to the host command and returns the page it printed', () => {
+  expect(items({ since: '7d', limit: 50 })).toEqual({
+    window: { since: 'a', until: 'b' },
+    items: [],
+    next: null,
+    args: ['--json', '--since', '7d', '--limit', '50'],
+  } as never);
+  expect((items({ after: 'cursor' }) as unknown as { args: string[] }).args).toEqual([
+    '--json',
+    '--after',
+    'cursor',
+  ]);
+  const failure = thrownBy(() => items({ after: 'broken' }));
+  expect(failure).toBeInstanceOf(HostCommandError);
+  expect((failure as Error).message).toContain('not a cursor');
+});
+
 test('the declaration alone type-checks a script against the forge and state contracts', () => {
   const declaration = join(root, 'archon-script.d.ts');
   const script = join(root, 'script.ts');
   writeFileSync(declaration, scriptApiDeclaration);
   writeFileSync(
     script,
-    `import { ForgeError, forge, input, outcomes, state, trigger } from 'archon:script';
+    `import { ForgeError, ItemWriteError, forge, input, item, linkItem, outcomes, recordLanding, recordMerge, recordTitle, state, trigger } from 'archon:script';
 const repo = { host: 'forge.example', path: 'team/repo' };
 const view = forge('pr.view', { selector: { kind: 'number', ref: { repo, number: 7 } } });
 export const head: string | undefined = view?.pr.head;
@@ -171,6 +331,18 @@ export const conflict: 'revision_moved' | 'lease_held' | 'lease_not_held' | numb
 state.put('queue/a', {});
 export const states: string[] = outcomes().nodes.map(node => node.state);
 export const started: string | undefined = trigger.fire('binding.json').disposition?.requestId;
+export const created: boolean = linkItem({ kind: 'part_of', to: 'parent' }).created;
+// @ts-expect-error a link names one other end, not both
+linkItem({ kind: 'part_of', to: 'a', from: 'b' });
+export const first: string = recordMerge({ change: 'pr', at: 'now' }).merge.change;
+export const lands: string = recordLanding('feature/x').branch;
+export const titled: string | null | undefined = recordTitle('Ship the order').title;
+export function refusal(error: unknown): string | undefined {
+  return error instanceof ItemWriteError ? error.reason : undefined;
+}
+export const rulings: string[] = (item()?.answers ?? []).flatMap(answer =>
+  answer.kind === 'ruling' && answer.withdrawn === null ? [answer.text] : []
+);
 `
   );
   const program = ts.createProgram([script, declaration], {

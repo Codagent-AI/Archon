@@ -67,19 +67,27 @@ The standing front of the pack, started by trigger bindings on issue and label e
 
 **When to use it**: You want new issues triaged as they arrive without letting anyone who can open an issue spend tokens. The pack's [setup guide](https://github.com/coleam00/Archon/blob/dev/.archon/workflows/sdlc/README.md#set-up-the-pack) runs it by hand and binds it. [Intake](/guides/sdlc-operations/#intake) covers trust, promotion, pickup and closing.
 
-**What it produces**: A work item per issue (`archon state get work/<number>`) holding its trust, stage, triage fields, and history, and the labels that mirror it.
+**What it produces**: A work item per issue (`archon state get work/<number>`) holding its trust, stage, triage fields, and history, and the labels that mirror it. The run completes with the stage it left the item at as its outcome: a route (`deliver`, `plan`, `investigate`, `continue` or `split`), a stage that waits (`needs_maintainer`, `needs_contract` or `blocked`), `close`, or `new` for an item not yet triaged. A run that claimed no item completes `idle`, and fails when it also found stored items no pickup can act on.
 
 #### `archon-build-queue`
 
-The stage after intake. Intake starts it for an item it routed, through the build-queue binding, and the binding's schedule picks up the rest. Each run claims the triaged item that sorts first, the issue `--input number=<n>` names, or the issue its message describes, runs one round on it from a brief, and reads how the round ended. A round is `archon-ship` without its triage, since intake already triaged the item. A clear case acts on its own: the item is done when its pull request is reviewed Ready at its head, and a correctable finding or a stop the issue already answers starts the item's next round at once through the build-queue binding. An unclear one pauses as one attention item with the agent's recommendation and declared choices; the answer is written into the issue body as a dated "Current scope" section. [Build queue](/guides/sdlc-operations/#build-queue) covers pickup, rounds, the questions it asks and [work orders](/guides/sdlc-operations/#work-orders), which limit a scheduled queue to the items you approved.
+The stage after intake. Each run builds one issue, the one `--input number=<n>` names, on that issue's item (`--item issue-<n>`), where the engine admits one build run at a time. The engine starts it when the issue's intake run ends with a build route, and `archon-build-pick` starts it for every other issue that waits. The run takes one round on the issue from a brief, and reads how the round ended. A round is `archon-ship` without its triage, since intake already triaged the item. A clear case acts on its own: the item is done when its pull request is reviewed Ready at its head, and a correctable finding or a stop the issue already answers leaves the item waiting for its next round, which the pick the engine starts when the run ends starts. An unclear one ends the run with one ask on the item, with the agent's recommendation and declared choices; the answer starts the next run, which writes it into the issue body as a dated "Current scope" section. [Build queue](/guides/sdlc-operations/#build-queue) covers rounds, the questions it asks and [work orders](/guides/sdlc-operations/#work-orders), which limit the pick to the items you approved.
 
 **When to use it**: You want triaged issues worked to reviewed pull requests without answering every routine stop yourself. The pack's [setup guide](https://github.com/coleam00/Archon/blob/dev/.archon/workflows/sdlc/README.md#set-up-the-pack) runs it by hand and binds it.
 
 **What it produces**: Reviewed pull requests, the queue's record on each work item (`facts.build`: status, rounds and decisions), and attention items for the decisions that need a person.
 
+#### `archon-build-pick`
+
+Chooses what the build queue builds next. It lists the issues that wait for a build round, in pickup order, and fires the `build-queue` binding once for each, on that issue's item. The binding's capacity admits as many as it has slots and skips the rest, and the engine skips an issue a build run already holds, so the pick holds no build slot and keeps no count. It runs on a schedule and when a build run ends. With a message it resolves what you said to an issue to start, a choice between issues, a work order, or new work it files for intake: `archon workflow run archon-build-pick "build the retry fix"`.
+
+**When to use it**: Bind it beside `archon-build-queue`, or say in words what to build.
+
+**What it produces**: Starts of `archon-build-queue`, a work order, or a filed issue. It builds nothing itself.
+
 #### `archon-merge-queue`
 
-The stage after the build queue, started by a short schedule binding. Each run claims the items whose pull requests the build queue made ready, and one agent sweeps them: it orders them, merges each Ready pull request that passes the gate, hands back to the build queue what it can fix (a conflict, a stale or missing verdict, a review thread that raises a defect, red the change caused), and never pushes or waits for CI itself. Every merge goes through a gate script that reads the pull request fresh and merges pinned to its head. An unclear pull request, such as a very large change, is asked about as an attention item labelled `kind: approve`, and a red base branch ends the sweep as a failed outcome that names the diagnosis, with nothing merged and nobody asked. [Merge queue](/guides/sdlc-operations/#merge-queue) covers the gate's conditions, what a sweep returns or reruns, and what each answer does.
+The stage after the build queue. One run decides one issue's pull request, on the issue's item, started when its build round ends ready. One agent judges it: a Ready pull request that passes the gate merges, what the build queue can fix goes back to it (a conflict, a stale or missing verdict, a review thread that raises a defect, red the change caused), and the stage never pushes or waits for CI itself. The merge goes through a gate script that reads the pull request fresh and merges pinned to its head. A pull request whose checks still run ends the run waiting, and a completed check at its head starts the stage again. An unclear pull request, such as a very large change, ends the run with an ask on the item, and the answer starts the stage again. A red base branch merges nothing and asks nobody: the run's summary names the diagnosis. [Merge queue](/guides/sdlc-operations/#merge-queue) covers the gate's conditions, what a run returns, reruns or waits for, and what each answer does.
 
 **When to use it**: You want reviewed, green pull requests merged without merging each by hand, while changes that need a person still wait for one. The pack's [setup guide](https://github.com/coleam00/Archon/blob/dev/.archon/workflows/sdlc/README.md#set-up-the-pack) runs it by hand and binds it.
 
@@ -101,14 +109,6 @@ Files the issues a large item splits into, when triage routed the item `split`. 
 
 **What it produces**: The filed issues, which come back through intake, the agent's comment on the item with them listed under it, and the queue's record on its work item (`facts.split`: status, kind and filed issues, or the route when the item was built whole).
 
-#### `archon-worktree-cleanup`
-
-Runs `archon isolation cleanup --merged` across every registered project: each merged worktree goes, with its local branch, including a branch the worktree adopted rather than created. Git base ancestry, patch equivalence, or one merged PR head must cover every existing local tip. Cleanup can discover that PR by the local commits even when it was published under another branch name. Cleanup retains remote branches with a logged warning, including with force. Enable GitHub's **Automatically delete head branches** setting for merged pull requests, or follow [manual remote branch recovery](/reference/cli/#recovering-remote-branch-cleanup). A worktree with uncommitted changes, a live run, or commits the merge does not cover stays. Set `include_closed` to `true` to also accept a closed PR whose head covers every existing local tip.
-
-**When to use it**: You run Archon without a server, whose cleanup schedule already does this, and merged worktrees pile up. The pack installs no binding; `archon pack bindings sdlc --only worktree-cleanup` writes the one it recommends. [Worktree cleanup](/guides/sdlc-operations/#worktree-cleanup) says who removes each checkout.
-
-**What it produces**: The cleanup report on the node's output. It changes no code.
-
 #### `archon-investigate`
 
 Establishes the proven causal chain for a bug, unexplained behavior, or open question, down to the root cause whose fix prevents the symptom.
@@ -119,7 +119,7 @@ Establishes the proven causal chain for a bug, unexplained behavior, or open que
 archon workflow run archon-investigate "Why does the workflow list spin forever when no workflows exist?"
 ```
 
-**What it produces**: An evidence-backed report a fixer or planner can act on, with a verdict: `rooted` (a change is owed here and the fix is decided), `refuted` (no change is owed in this repository), or `inconclusive` (the cause is not established yet). The repository is left as it was found.
+**What it produces**: An evidence-backed report a fixer or planner can act on, with a verdict: `rooted` (a change is owed here and the fix is decided), `refuted` (no change is owed in this repository), or `inconclusive` (the cause is not established yet). The verdict is the run's outcome. The repository is left as it was found.
 
 #### `archon-plan`
 
@@ -159,7 +159,7 @@ archon workflow run archon-pr --no-worktree --input draft=false
 
 #### `archon-deliver`
 
-The delivery tail, in capped rounds: implement the work with focused checks on what it changes, push and open (or update) a draft PR, and review it, with a structure pass beside the review that looks for a smaller shape; the next round's implementer adopts or declines its findings together with the review's. Once a round's review passes and the structure pass names nothing, an agent reads the checks once and hands the PR off ready without waiting for CI (the full validation): pending checks and red outside the change are the merge queue's to judge before it merges. A project with no CI gets the full validation from that agent instead. Review findings, smaller shapes, a check already red because of the change, and a conflict with the base go back to the implementer for another round (it merges the base on a conflict, never rebasing), up to four rounds. Each correction is reviewed on its delta, leaving out code a merge of the base brought in, by the general code reviewer, which judges every prior finding, plus any lens the route agent adds because the delta reaches new ground in its area. Any other ending is not ready, with its reason. When the work requires content in the PR description, such as benchmark results, the round publishes it into a marked section of the description before review reads the PR, leaving the rest of the description as written. Finally it updates the PR description. The description closes its issue (`Closes #N`) only when the last review's contract coverage marks the required outcome and every acceptance item met and no dated ruling on the issue keeps it open; otherwise it says `Refs #N` and lists what is left or names the ruling. The description lists the contract items left open and names a ruling that keeps the issue open; the run's outcome carries the typed reason and the deciding node's summary. Before merging, the merge queue rechecks the keyword against the review's stamped coverage and the issue's latest ruling, and corrects it in either direction. `--input pull_request=<number>` continues that open PR instead of opening one. `--input prior_report=<path>` names the published review report of that PR from an earlier run's artifacts, so the first round's review continues from it. `--input branch=<name>` opens the PR from that branch instead of the checkout's, or updates the open PR that already has it as its head. `--input part=<json>` delivers one part of a multi-part plan, as described for `archon-ship`. When the rounds end not ready, the run ends with the reason; [continue it with a note](#continuing-a-stage-that-ended-not-ready) for another batch of rounds on the same PR. It never pauses for approval of a ready PR; your gate is PR review and merge.
+The delivery tail, in capped rounds: implement the work with focused checks on what it changes, push and open (or update) a draft PR, and review it, with a structure pass beside the review that looks for a smaller shape; the next round's implementer adopts or declines its findings together with the review's. Once a round's review passes and the structure pass names nothing, an agent reads the checks once and hands the PR off ready without waiting for CI (the full validation): pending checks and red outside the change are the merge queue's to judge before it merges. A project with no CI (`ci: none`) gets the full validation from that agent instead, and a round ends ready only when the agent recorded one that passed at the head. Review findings, smaller shapes, a check already red because of the change, and a conflict with the base go back to the implementer for another round (it merges the base on a conflict, never rebasing), up to four rounds. Each correction is reviewed on its delta, leaving out code a merge of the base brought in, by the general code reviewer, which judges every prior finding, plus any lens the route agent adds because the delta reaches new ground in its area. Any other ending is not ready, with its reason. When the work requires content in the PR description, such as benchmark results, the round publishes it into a marked section of the description before review reads the PR, leaving the rest of the description as written. Finally it updates the PR description. The description closes its issue (`Closes #N`) only when the last review's contract coverage marks the required outcome and every acceptance item met and no dated ruling on the issue keeps it open; otherwise it says `Refs #N` and lists what is left or names the ruling. The description lists the contract items left open and names a ruling that keeps the issue open; the run's outcome carries the typed reason and the deciding node's summary. Before merging, the merge queue rechecks the keyword against the review's stamped coverage and the issue's latest ruling, and corrects it in either direction. `--input pull_request=<number>` continues that open PR instead of opening one. `--input prior_report=<path>` names the published review report of that PR from an earlier run's artifacts, so the first round's review continues from it. `--input branch=<name>` opens the PR from that branch instead of the checkout's, or updates the open PR that already has it as its head. `--input part=<json>` delivers one part of a multi-part plan, as described for `archon-ship`. When the rounds end not ready, the run ends with the reason; [continue it with a note](#continuing-a-stage-that-ended-not-ready) for another batch of rounds on the same PR. It never pauses for approval of a ready PR; your gate is PR review and merge.
 
 Unresolved review threads on the pull request are work too, whoever opened them: a person, a review bot, or nobody in a project without outside reviewers. While any is open, a ready pull request goes back to draft and the round ends not ready. The next round's implementer fixes each thread or declines it with evidence, and the run posts the replies and resolves those threads. A thread about code the pull request doesn't change or make reachable, or one a dated ruling in the issue body already decided, is settled with a reply saying so. A thread no agent can settle ends the run asking. Threads gate delivery, not the review's own verdict.
 
@@ -227,22 +227,6 @@ archon metrics sdlc.tests_unprotective
 
 **What it produces**: Metric records on the node's output. Each judged pull request costs one judge run on the `large` tier. It changes no code.
 
-#### `archon-review-eval`
-
-One sample of the review bench, which measures a change to the review itself: a prompt, a lens or a model. The bench plants known defects into real merged changes and runs the shipped review and the simplify pass on each, in a sealed checkout with no later history, so a lens can find a defect only by reading the change. A separate judge run (`archon-review-eval-judge`, on the `large` tier) scores what each lens found.
-
-**When to use it**: You changed the review or want to compare models on it. The workflow is not meant to be run by hand: the bench script in the pack's source launches it, once per sample. It needs a source checkout of the pack and a case set, which the Archon repository keeps at `.archon/sdlc/eval/review/set.json`.
-
-```bash
-bun .archon/workflows/sdlc/review-eval/scripts/bench.ts run \
-  --set .archon/sdlc/eval/review/set.json --batch <case> \
-  --version <version.yaml> --judge <spec> --out <dir>
-```
-
-Each `--version` file names a label, the pack commit to run and the provider and model for each tier; pass several to compare them. `--judge` is the model that scores the samples. `--samples` repeats each case.
-
-**What it produces**: One line per sample in the output directory and a page per case comparing the versions, with each sample's cost. Every sample costs one full review run and one judge run. It records no metric and changes no code.
-
 ## Continuing a stage that ended not ready
 
 `archon-ship`, `archon-triage`, `archon-plan`, `archon-deliver` and `archon-review` never pause for a person when you run them yourself. Each ends with its outcome as the run's result. `archon workflow get <run-id>` shows whether it got there; `archon workflow get <run-id> --json` carries the stage's typed outcome, ready (delivered, for `archon-ship`) or not, in `terminal_record.returns.value`, and `archon workflow artifacts <run-id>` lists the reports that say why. To take one further, start it again in the same checkout with the original item and your note as the message, or repeat the `--input` that named the item, since a message that is only the note becomes the work:
@@ -253,6 +237,8 @@ archon workflow run archon-deliver --adopt <run-id> "#142: the flaky test is out
 
 [`--adopt`](/reference/cli/#continuing-an-existing-estate) starts the new run in the prior run's worktree and branch, so a delivery continues its pull request. The prior run's artifacts stay in the directory `archon workflow artifacts <run-id> --json` reports as `artifactsDir`: name a report by that path in your note. A review continues only from an input: pass `--input prior_report=<artifactsDir>/review/published/report.md` to `archon-deliver` or `archon-review`, or the first review reads the whole change again. The checkout must be at a commit that descends from the one that report reviewed. Repeat any other `--input` the first run had. `archon-triage` runs in the launch checkout and has no worktree to adopt, so run it again the same way without `--adopt`. The queues compose these same workflows and raise their own attention items when they need you.
 
+A stage you start with `--item <key>` is a step of that item, and nothing follows it by itself. When it completes, [`archon workflow attention`](/guides/workflow-triggers/#when-nothing-follows-a-run) lists the item as `stopped` with the stage's summary, after a success too: the next stage is yours to start. After `archon-ship` or `archon-deliver` delivered, that is the merge. Merge the pull request, then record it with [`archon workflow merged`](/reference/cli/#workflow-merged), and the item is done. One stage differs: an `archon-investigate` run that ends `refuted` ends the item, since no change is owed. A run started without `--item` is on no item and lists nothing.
+
 ## Summary
 
 | Workflow | Use When | Creates PR? | Changes code? |
@@ -260,11 +246,11 @@ archon workflow run archon-deliver --adopt <run-id> "#142: the flaky test is out
 | `archon-ship` | Issue or request to reviewed PR | Yes | Yes |
 | `archon-triage` | Decide what an item needs next | No | No |
 | `archon-intake` | Triage new issues as they arrive (trigger-started) | No | No |
-| `archon-build-queue` | Work triaged issues to reviewed PRs (trigger-started) | Yes | Yes |
+| `archon-build-queue` | Work one triaged issue to a reviewed PR (trigger-started) | Yes | Yes |
+| `archon-build-pick` | Start a build for each waiting issue, or for work named in words (trigger-started) | No | No |
 | `archon-merge-queue` | Merge reviewed, green PRs the build queue finished (trigger-started) | No | No |
 | `archon-discoveries` | File, track or drop what finished runs discovered | No | No |
 | `archon-split` | File the issues a large item splits into when it can't be built whole (trigger-started) | No | No |
-| `archon-worktree-cleanup` | Remove merged worktrees on a schedule | No | No |
 | `archon-investigate` | Root-cause a bug or question | No | No |
 | `archon-plan` | Plan decided intent | No | No |
 | `archon-implement` | Build decided work | No | Yes (commits) |
@@ -274,7 +260,6 @@ archon workflow run archon-deliver --adopt <run-id> "#142: the flaky test is out
 | `archon-metrics-prs` | Count factory PRs, their merge rate and review rounds | No | No |
 | `archon-metrics-test-value` | Count factory tests that protect nothing on their own merits | No | No |
 | `archon-metrics-test-value-calibrate` | Score the test-value judge against hand labels | No | No |
-| `archon-review-eval` | One sample of the review bench (launched by the bench script) | No | No |
 
 ## Workflows that no longer ship
 

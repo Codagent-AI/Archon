@@ -1,10 +1,10 @@
 import { holdsWorkflowPath } from '@archon/workflows/workflow-path-lock';
+import { drainableStarts } from '@archon/workflows/host-start-decision';
 import {
   validateStartReceiptLimit,
   skippedFireNotice,
   compareStartReceipts,
   capacityWaiters,
-  drainableStarts,
   heldCheckouts,
   compareCodeUnits,
   type ReusableCheckout,
@@ -37,7 +37,7 @@ export function createInMemoryResourceStartStore(
   listReusableCheckouts: () => Promise<readonly ReusableCheckout[]>,
   recordNotice: (notice: NonNullable<ReturnType<typeof skippedFireNotice>>) => Promise<void>
 ): IResourceStartStore & {
-  /** Take a slot for an admitted failed or paused run's resume, or say what blocks it. */
+  /** Take a slot for an admitted failed or paused run's resume, or say what blocks it. A running run keeps its own. */
   resume(run: WorkflowRun): Promise<ResourceBlocker | null>;
   /** Give back the slot of an admitted run; whether it held one. */
   release(id: string): Promise<boolean>;
@@ -91,9 +91,12 @@ export function createInMemoryResourceStartStore(
       reusableCheckouts: reusable,
       holders,
       waiters: capacityWaiters(candidates),
-      queue: [...requests.values()].filter(
-        request => request.resource === resource && request.status === 'queued'
-      ),
+      // This store carries no items, so no start names one and none is held.
+      queue: [...requests.values()]
+        .filter(request => request.resource === resource && request.status === 'queued')
+        .map(request => ({ ...request, itemId: null })),
+      heldItems: new Map(),
+      priorityItems: new Set(),
       heldCheckouts: heldCheckouts(live, reusable),
       foreignHeldCheckouts: heldCheckouts(
         listRuns()
@@ -121,7 +124,12 @@ export function createInMemoryResourceStartStore(
     const previous = requests.get(intent.launch.run.id);
     if (previous) return decision(previous);
     const launch = preparedWorkflowLaunchSchema.parse(intent.launch);
-    const blocker = resourceStartBlocker(await occupancy(intent.resource), launch);
+    const blocker = resourceStartBlocker(
+      await occupancy(intent.resource),
+      launch,
+      intent.hostId,
+      null
+    );
     const request: ResourceStartRequestInspection = {
       id: launch.run.id,
       resource: intent.resource,
@@ -177,6 +185,8 @@ export function createInMemoryResourceStartStore(
     resume: async run => {
       const request = requests.get(run.id);
       if (request?.status !== 'admitted') return null;
+      // A running run resumed without its owner keeps the slot it holds, if it holds one.
+      if (run.status === 'running' && !released.has(run.id)) return null;
       if (run.status !== 'failed' && run.status !== 'paused')
         throw new WorkflowNotResumableError(run.id, run.status);
       const blocker = resourceResumeBlocker(await occupancy(request.resource), {
@@ -206,7 +216,9 @@ export function createInMemoryResourceStartStore(
         throw new Error(`Run '${id}' is ${run?.status ?? 'missing'}, not pending`);
       const blocker = resourceStartBlocker(
         { ...(await occupancy(resource)), capacity: installed.get(resource) ?? capacity },
-        launch
+        launch,
+        DIRECT_START_HOST_ID,
+        null
       );
       if (blocker) return blocker;
       requests.set(id, {
@@ -249,8 +261,10 @@ export function createInMemoryResourceStartStore(
           throw new SourceReceiptDigestConflictError();
         return { receiptId: previous.id, replay: true };
       }
+      if (input.receipt.itemKey !== undefined) throw new Error('The test store has no items');
       receipts.set(input.receipt.id, {
         ...structuredClone(input.receipt),
+        itemKey: null,
         outcome: input.outcome,
         reason: input.reason ?? null,
         bindings: [
@@ -262,6 +276,7 @@ export function createInMemoryResourceStartStore(
             status: 'pending' as const,
             ownerId: null,
             error: null,
+            forgeRefusal: null,
             intent: structuredClone(intent),
             requestStatus: null,
             disposition: null,
@@ -274,6 +289,7 @@ export function createInMemoryResourceStartStore(
             status: item.status,
             ownerId: null,
             error: item.reason,
+            forgeRefusal: null,
             intent: null,
             requestStatus: null,
             disposition: null,
@@ -293,10 +309,11 @@ export function createInMemoryResourceStartStore(
         [...receipts.values()]
           .sort(compareStartReceipts)
           .slice(0, validateStartReceiptLimit(limit))
-          .map(({ id, sourceInstanceId, deliveryId, outcome, reason, receivedAt }) => ({
+          .map(({ id, sourceInstanceId, deliveryId, itemKey, outcome, reason, receivedAt }) => ({
             id,
             sourceInstanceId,
             deliveryId,
+            itemKey,
             outcome,
             reason,
             receivedAt,
@@ -305,9 +322,11 @@ export function createInMemoryResourceStartStore(
     listPendingStartBindings: async ({
       hostId,
       limit = 100,
+      receiptIds,
     }): ReturnType<IResourceStartStore['listPendingStartBindings']> =>
       structuredClone(
         [...receipts.values()]
+          .filter(receipt => !receiptIds || receiptIds.includes(receipt.id))
           .flatMap(receipt => receipt.bindings)
           .filter(
             item =>
@@ -315,6 +334,21 @@ export function createInMemoryResourceStartStore(
           )
           .slice(0, limit)
       ),
+    // The install hold is proved against the SQL store; this one is never held.
+    getInstallHold: async () => null,
+    getRunLimit: async () => null,
+    setInstallHold: async () => {
+      throw new Error('The test store has no install hold');
+    },
+    liftInstallHold: async () => null,
+    listHeldStarts: async () => [],
+    listHeldItemStarts: async () => [],
+    listAllHeldItemStarts: async () => [],
+    listItemStarts: async () => [],
+    listPreparingStarts: async () => [],
+    listRefusedStarts: async () => [],
+    listSkippedItemStarts: async () => [],
+    readItemStartLimits: async () => ({ limits: [], countedUnder: {} }),
     getResourceStartRequest: async (
       id
     ): ReturnType<IResourceStartStore['getResourceStartRequest']> => {
@@ -329,14 +363,18 @@ export function createInMemoryResourceStartStore(
           .filter(item => item.hostId === hostId && item.status === 'queued')
           .map(inspect)
       ),
+    listQueuedItemStarts: async () => {
+      throw new Error('The test store has no items');
+    },
     withdrawQueuedResourceStart: async (
       id
     ): ReturnType<IResourceStartStore['withdrawQueuedResourceStart']> => {
       const request = requests.get(id);
       if (request?.status !== 'queued') return null;
       request.status = 'withdrawn';
-      return structuredClone(request.launch);
+      return { launch: structuredClone(request.launch) };
     },
+    listUnreadableQueuedStarts: async () => [],
     claimStartBindingPreparation: async (
       input
     ): ReturnType<IResourceStartStore['claimStartBindingPreparation']> => {
@@ -354,6 +392,7 @@ export function createInMemoryResourceStartStore(
       const result = await admit(preparedBindingStart(item.intent, input));
       item.status = 'complete';
       item.error = null;
+      item.forgeRefusal = null;
       item.disposition = result;
       return result;
     },
@@ -364,6 +403,7 @@ export function createInMemoryResourceStartStore(
       if (!item) return false;
       item.status = input.retryable ? 'failed' : 'rejected';
       item.error = input.error;
+      item.forgeRefusal = input.forgeRefusal ? structuredClone(input.forgeRefusal) : null;
       return true;
     },
     resetStartBindingPreparation: async (
@@ -374,6 +414,31 @@ export function createInMemoryResourceStartStore(
       item.status = 'pending';
       item.ownerId = null;
       return true;
+    },
+    replaceStartBindingIntent: async (
+      input
+    ): ReturnType<IResourceStartStore['replaceStartBindingIntent']> => {
+      const item = owned(input);
+      if (!item?.intent) return false;
+      const { checkoutFrom } = item.intent;
+      const { checkoutFrom: _replaced, ...intent } = structuredClone(input.intent);
+      item.intent = checkoutFrom ? { ...intent, checkoutFrom } : intent;
+      item.bindingRevision = input.intent.bindingRevision;
+      item.hostId = input.intent.hostId;
+      return true;
+    },
+    returnQueuedStartToPreparation: async (
+      input
+    ): ReturnType<IResourceStartStore['returnQueuedStartToPreparation']> => {
+      const request = requests.get(input.requestId);
+      const item = binding(input);
+      if (request?.status !== 'queued' || item?.disposition?.requestId !== request.id) return null;
+      request.status = 'withdrawn';
+      item.status = 'pending';
+      item.ownerId = null;
+      item.disposition = null;
+      item.requestStatus = null;
+      return structuredClone(request.launch);
     },
   };
 }

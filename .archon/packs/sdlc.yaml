@@ -1,4 +1,5 @@
 # This repository's values for the SDLC pack's settings (`.archon/workflows/sdlc/.pack/pack.yaml`).
+# What this project holds a change to before it lands is policy text, in
+# `.archon/sdlc/policy/land.md`.
 settings:
-  # A change to the pack itself never merges on the auto lane: a maintainer reads it first.
-  protected_paths: ".archon/workflows/**,.archon/commands/**,.archon/scripts/**,.archon/packs/**"
+  ci: forge

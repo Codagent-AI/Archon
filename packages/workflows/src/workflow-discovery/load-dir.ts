@@ -233,12 +233,11 @@ export async function loadPackWorkflows(
   const listing = await readPackWorkflowFolders(packPath, pack.label);
   if ('error' in listing) return { files, errors: [listing.error] };
   let workflowPack: WorkflowPack | PackSettingsError;
+  let declarationWarnings: readonly string[] = [];
   try {
-    workflowPack = {
-      key: pack.pack,
-      source: pack.source,
-      ...(await loadPackDeclaration(packPath, pack.label)),
-    };
+    const { warnings, ...declared } = await loadPackDeclaration(packPath, pack.label);
+    declarationWarnings = warnings ?? [];
+    workflowPack = { key: pack.pack, source: pack.source, ...declared };
   } catch (error) {
     if (!(error instanceof PackSettingsError)) throw error;
     getLog().warn({ err: error, packPath }, 'pack_declaration_invalid');
@@ -250,7 +249,7 @@ export async function loadPackWorkflows(
       errors.push(entry.error);
       continue;
     }
-    const loaded = await loadPackWorkflowFile(pack, workflowPack, entry);
+    const loaded = await loadPackWorkflowFile(pack, workflowPack, declarationWarnings, entry);
     if ('parsed' in loaded) files.push(loaded);
     else errors.push(loaded);
   }
@@ -262,6 +261,7 @@ export async function loadPackWorkflows(
 async function loadPackWorkflowFile(
   pack: PackLoad,
   workflowPack: WorkflowPack | PackSettingsError,
+  declarationWarnings: readonly string[],
   { folder, path, filename }: PackWorkflowLocation
 ): Promise<PackWorkflowFile | WorkflowLoadError> {
   const folderLabel = `${pack.label}/${folder}`;
@@ -296,7 +296,7 @@ async function loadPackWorkflowFile(
     filename,
     parsed: {
       workflow: parsed.workflow,
-      parseWarnings: parsed.warnings,
+      parseWarnings: [...parsed.warnings, ...declarationWarnings],
       filePath: resolve(path, filename),
     },
   };
@@ -311,27 +311,41 @@ export async function loadPackagedWorkflowsFromDir(
   const result: DirLoadResult = { workflows: new Map(), errors };
   const collided = new Set<string>();
   for (const pack of packs) {
-    const loaded = await loadPackWorkflows(
-      { ...context, pack: pack.name, source, label: pack.name },
-      pack.path
-    );
-    result.errors.push(...loaded.errors);
-    for (const { filename, parsed } of loaded.files) {
-      if (result.workflows.has(filename) || collided.has(filename)) {
-        result.workflows.delete(filename);
-        collided.add(filename);
-        result.errors.push({
-          filename,
-          error: `Workflow filename collision across packaged folders: '${filename}'. Workflow filenames must be unique within a scope.`,
-          errorType: 'validation_error',
-        });
-        continue;
-      }
-      result.workflows.set(filename, parsed);
-    }
+    await addPackToScope(context, result, collided, { ...pack, source });
   }
-
   return result;
+}
+
+/**
+ * Load one pack into a scope's packaged result. Two workflows of the scope's packs with
+ * one filename both fail: a scope keys workflows by filename, so either would silently
+ * replace the other. A pack-folder source is loaded through this too, so a pack folder
+ * and a pack in `.archon/workflows` fail a filename collision the same way.
+ */
+export async function addPackToScope(
+  context: WorkflowParseContext,
+  result: DirLoadResult,
+  collided: Set<string>,
+  pack: { name: string; path: string; source: WorkflowSource }
+): Promise<void> {
+  const loaded = await loadPackWorkflows(
+    { ...context, pack: pack.name, source: pack.source, label: pack.name },
+    pack.path
+  );
+  result.errors.push(...loaded.errors);
+  for (const { filename, parsed } of loaded.files) {
+    if (result.workflows.has(filename) || collided.has(filename)) {
+      result.workflows.delete(filename);
+      collided.add(filename);
+      result.errors.push({
+        filename,
+        error: `Workflow filename collision across packaged folders: '${filename}'. Workflow filenames must be unique within a scope.`,
+        errorType: 'validation_error',
+      });
+      continue;
+    }
+    result.workflows.set(filename, parsed);
+  }
 }
 
 /**

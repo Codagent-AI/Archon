@@ -84,6 +84,11 @@ type ResumePayload =
       /** The prior pass's failures; replayed only when `resumeCause` is `continue_after_wait`. */
       priorFailedNodes?: Map<string, PriorFailedNode>;
       resumeCause?: ResumeCause;
+      /**
+       * The pass was claimed by an operator's resume by hand. Only such a pass re-drives a
+       * child that holds an unknown outcome; absent, it does not.
+       */
+      claimedByHand?: boolean;
       priorUsage?: PriorRunUsage;
       priorNodeSessions?: readonly WorkflowRunNodeSession[];
     }
@@ -93,6 +98,7 @@ type ResumePayload =
       rerunNodeIds?: undefined;
       priorFailedNodes?: undefined;
       resumeCause?: undefined;
+      claimedByHand?: undefined;
       priorUsage?: undefined;
       priorNodeSessions?: undefined;
     };
@@ -102,7 +108,7 @@ type ResumePayload =
  * so call sites stay readable as new options accrue.
  *
  * To resume a prior run, obtain the run, prior outputs, and prior usage from
- * `hydrateResumableRun` from `./run-resume` (or look up via `findResumableRun` and hydrate)
+ * `hydrateResumableRun` from `./run-resume`
  * and spread them in. The executor never queries the store for a prior run on
  * its own; that decision belongs at the call site.
  */
@@ -127,9 +133,9 @@ export type ExecuteWorkflowOptions = ResumePayload & {
   /** Already resolved checkout base, including unresolved empty; recorded resumes take priority. */
   resolvedBaseBranch?: string;
   /**
-   * Per-dispatch base-branch override (CLI `--base <branch>`), the top
-   * precedence level for `$BASE_BRANCH` — above repo config and the codebase
-   * default. Mirrors `IsolationRequest.baseOverride`, which does the same for
+   * Per-dispatch base-branch override (CLI `--base <branch>`, else the landing branch of
+   * the item the fresh run is on), the top precedence level for `$BASE_BRANCH` — above
+   * repo config and the codebase default. Mirrors `IsolationRequest.baseOverride`, which does the same for
    * the worktree cut-from, so one flag drives both halves of "base". Passing
    * the override through `baseBranch` instead would rank it BELOW
    * `worktree.baseBranch`, so a repo with that config set would cut its
@@ -220,6 +226,8 @@ export type ExecuteWorkflowOptions = ResumePayload & {
    * dispatch; the executor only records provenance.
    */
   adoptedFromRunId?: string;
+  /** The item a fresh run belongs to, written once on the row this call creates. */
+  item?: string;
   /** How `adoptedFromRunId` continues: estate adoption or fresh-lane supersession. */
   continuationMode?: ContinuationMode;
   /** One model-binding phase: raw at invocation boundaries, resolved for child runs. */
@@ -603,6 +611,7 @@ function dagArgs(
         resolvedModelOverrides,
         effectiveRunConfig,
         baseBranch,
+        opts.claimedByHand === true,
         opts.resolveChildIsolation
       ),
     priorUsage: opts.priorUsage,

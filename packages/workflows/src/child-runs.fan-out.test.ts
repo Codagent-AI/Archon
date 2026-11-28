@@ -16,8 +16,9 @@ import {
   RUN_DISPATCH_METADATA_KEY,
 } from './schemas/workflow-run';
 import { settlingProvider } from './test-settling-provider';
-import { describe, it, expect, beforeEach, afterEach, mock } from 'bun:test';
-import { mkdir, writeFile } from 'fs/promises';
+import { describe, it, expect, beforeEach, afterEach, mock, spyOn } from 'bun:test';
+import * as nodeEventWrite from './node-event-write';
+import { mkdir, readFile, writeFile } from 'fs/promises';
 import { removeTempTree, testTimeout } from '@archon/paths/test-utils';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -40,6 +41,15 @@ function workFanOutOutcome(
 ): unknown {
   return events.filter(e => e.event_type === eventType && e.step_name === 'work').at(-1)?.data
     ?.fan_out_outcome;
+}
+
+/** The run's JSONL log lines, one parsed object per line. */
+async function runLogLines(run: WorkflowRun): Promise<Record<string, unknown>[]> {
+  const raw = await readFile(join(run.output_root!, 'logs', `${run.id}.jsonl`), 'utf-8');
+  return raw
+    .trim()
+    .split('\n')
+    .map(line => JSON.parse(line) as Record<string, unknown>);
 }
 
 function sentMessages(platform: ReturnType<typeof makePlatform>): string {
@@ -1046,6 +1056,13 @@ nodes:
         { index: 1, outcome: 'failed', child_run_id: childBoom.id },
       ],
     });
+    // The run log line carries that same record, so a JSONL reader needs no database.
+    const logLines = await runLogLines(parentRun!);
+    const workLogLine = logLines.find(l => l.type === 'node_complete' && l.step === 'work');
+    expect(workLogLine?.fan_out_outcome).toEqual(workFanOutOutcome(store.events, 'node_completed'));
+    expect(logLines.find(l => l.type === 'node_complete' && l.step === 'plan')).not.toHaveProperty(
+      'fan_out_outcome'
+    );
     expect(sentMessages(platform)).toContain(
       '**Fan-out completed with unfinished children** (node `work`): ' +
         `1 of 2 children did not complete (1 failed). Each slot's outcome is in the console run view and \`archon workflow get ${String(parentRun?.id)}\`.`
@@ -1075,7 +1092,17 @@ nodes:
       );
       const store = new InMemoryStore();
       const platform = makePlatform();
-      platform.sendMessage = mock(() => Promise.reject(new Error('platform down')));
+      // Only the fan-out notice fails. Failing every send would also put the run's
+      // critical messages through their real 1 s retry backoff, seconds of wall clock
+      // that prove nothing about the notifier.
+      let noticeFailures = 0;
+      platform.sendMessage = mock((_conversationId: string, message: string) => {
+        if (!message.includes('Fan-out completed with unfinished children')) {
+          return Promise.resolve();
+        }
+        noticeFailures++;
+        return Promise.reject(new Error('platform down'));
+      });
       const result = await executeWorkflow(
         makeDeps(store),
         platform,
@@ -1086,7 +1113,7 @@ nodes:
         { conversationId: 'conv-db' }
       );
       expect(result.success).toBe(true);
-      expect(platform.sendMessage).toHaveBeenCalled();
+      expect(noticeFailures).toBe(1);
       const outcome = workFanOutOutcome(store.events, 'node_completed') as {
         slots: { child_run_id?: string }[];
       };
@@ -1390,6 +1417,14 @@ nodes:
     );
     expect(String(nodeFailed?.data?.error)).toContain('all_success');
     expect(String(nodeFailed?.data?.error)).toContain('child 0');
+    // The failed node's log line carries the same per-child record as its event.
+    const workErrorLine = (await runLogLines(parentRun!)).find(
+      l => l.type === 'node_error' && l.step === 'work'
+    );
+    expect(workErrorLine?.fan_out_outcome).toEqual(nodeFailed?.data?.fan_out_outcome);
+    expect(workErrorLine?.fan_out_outcome).toMatchObject({
+      tally: { total: 3, completed: 2, failed: 1 },
+    });
   });
 
   it('#2821: all-refused all_done fails at the fan-out and re-dispatches on resume', async () => {
@@ -1671,6 +1706,63 @@ nodes:
     expect(aggregate[0]).toBe('ok:a');
     // The failed child is represented as the marked error object, not dropped.
     expect(aggregate[1]).toMatchObject({ archon_failed: true, status: 'failed' });
+  });
+
+  it('all_done: a child that fails with an unknown outcome stops itself; the parent completes', async () => {
+    await writeWorkflow('fan-child-cond', fanChildCond);
+    await writeWorkflow(
+      'fan-alldone',
+      `
+name: fan-alldone
+description: all_done over a child whose outcome is unknown
+nodes:
+  - id: plan
+    bash: |
+      printf '%s' '["a","boom"]'
+  - id: work
+    workflow: fan-child-cond
+    depends_on: [plan]
+    fan_out:
+      items: "$plan.output"
+      max_parallel: 2
+      join: all_done
+`
+    );
+    // The child's failing node records its failure as an unknown outcome.
+    const realRecord = nodeEventWrite.recordNodeState;
+    const spy = spyOn(nodeEventWrite, 'recordNodeState').mockImplementation(
+      (sinks, record, continuation) =>
+        realRecord(
+          sinks,
+          !('cache' in record) && record.lifecycle.status === 'failed' && record.node.id === 'run'
+            ? { ...record, lifecycle: { ...record.lifecycle, failureKind: 'outcome_unknown' } }
+            : record,
+          continuation
+        )
+    );
+    try {
+      const store = new InMemoryStore();
+      const failing: Pick<IWorkflowStore, 'failWorkflowRun'> = store;
+      const fail = spyOn(failing, 'failWorkflowRun');
+      const deps = makeDeps(store);
+      const parent = await discover('fan-alldone');
+      const result = await executeWorkflow(deps, makePlatform(), 'conv-plat', cwd, parent, 'goal', {
+        conversationId: 'conv-db',
+      });
+      expect(result.success).toBe(true);
+      const runs = [...store.runs.values()];
+      expect(runs.find(r => r.workflow_name === 'fan-alldone')?.status).toBe('completed');
+      const children = runs.filter(r => r.workflow_name === 'fan-child-cond');
+      expect(children.map(r => r.status).sort()).toEqual(['completed', 'failed']);
+      // The engine failed the child with the stop reason attention lists it by (this test
+      // store keeps no stop reason; the store conformance suite proves the stores do).
+      const failed = children.find(r => r.status === 'failed');
+      expect(
+        fail.mock.calls.filter(([id]) => id === failed?.id).map(([, , o]) => o?.exitReason)
+      ).toEqual(['outcome_unknown']);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('bounds concurrency to max_parallel (sliding window over the children)', async () => {

@@ -30,9 +30,9 @@ export type AttentionWatchLevel = z.infer<typeof attentionWatchLevelSchema>;
  *
  * `needs` says only what someone must do:
  * - `answer`: an item that takes an answer.
- * - `look`: an item nothing can describe; a usage-limit wait that replaces an item that
- *   needed someone; a run that failed, completed with a failed outcome, or lost its owner;
- *   and a stream that lost coverage or ended.
+ * - `look`: an item nothing can describe; a usage-limit wait, which the operator may end
+ *   sooner by changing the credential or the limit; a run that failed, completed with a
+ *   failed outcome, or lost its owner; and a stream that lost coverage or ended.
  * - `nothing`: everything else, including the close of an item (`resolved`, `unmatched`),
  *   which leaves nothing to do.
  *
@@ -58,20 +58,25 @@ export function attentionWatchReader(
         switch (line.item.kind) {
           case 'attention':
           case 'awaiting_response':
-            shown.add(line.item.runId);
+            shown.add(line.item.ref);
             return { needs: 'answer' };
           case 'unreadable':
-            shown.add(line.item.runId);
-            return { needs: 'look' };
+          case 'owner_lost':
+          case 'overdue_wait':
+          case 'stopped':
+          case 'refused_start':
+          case 'preparation_lost':
+          case 'unreadable_start':
           case 'usage_limit':
-            return { needs: shown.delete(line.item.runId) ? 'look' : 'nothing' };
+            shown.add(line.item.ref);
+            return { needs: 'look' };
         }
         return line.item satisfies never;
       case 'resolved':
       case 'unmatched':
         return {
           needs: 'nothing',
-          closesShown: shown.delete(line.runId) || options.resumed === true,
+          closesShown: shown.delete(line.ref) || options.resumed === true,
         };
       case 'terminal':
         // A run that ran to the end and judged its work unsuccessful needs a look too.
