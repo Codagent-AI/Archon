@@ -4306,7 +4306,11 @@ export interface paths {
     /** Validate a workflow definition without saving */
     post: {
       parameters: {
-        query?: never;
+        query?: {
+          cwd?: string;
+          source?: 'project' | 'global';
+          name?: string;
+        };
         header?: never;
         path?: never;
         cookie?: never;
@@ -4417,6 +4421,7 @@ export interface paths {
         query?: {
           cwd?: string;
           source?: 'project' | 'global';
+          renameFrom?: string;
         };
         header?: never;
         path: {
@@ -4436,7 +4441,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['GetWorkflowResponse'];
+            'application/json': components['schemas']['SaveWorkflowResponse'];
           };
         };
         /** @description Bad request */
@@ -13628,6 +13633,10 @@ export interface components {
       };
       filename: string;
       source: components['schemas']['WorkflowSource'];
+    };
+    SaveWorkflowResponse: components['schemas']['GetWorkflowResponse'] & {
+      /** @enum {boolean} */
+      renamedInPlace?: true;
     };
     SaveWorkflowBody: {
       definition: {

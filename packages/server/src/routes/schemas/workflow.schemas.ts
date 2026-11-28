@@ -119,6 +119,13 @@ const definitionBodySchema = z.object({ definition: z.record(z.string(), z.unkno
 /** PUT /api/workflows/:name request body. */
 export const saveWorkflowBodySchema = definitionBodySchema.openapi('SaveWorkflowBody');
 
+export const saveWorkflowResponseSchema = getWorkflowResponseSchema
+  .extend({
+    /** A packaged rename updated the original workflow file and needs no follow-up delete. */
+    renamedInPlace: z.literal(true).optional(),
+  })
+  .openapi('SaveWorkflowResponse');
+
 /** POST /api/workflows/validate request body. */
 export const validateWorkflowBodySchema = definitionBodySchema.openapi('ValidateWorkflowBody');
 

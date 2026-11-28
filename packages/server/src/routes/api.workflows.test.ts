@@ -2258,7 +2258,13 @@ test('CHECK-18 CHECK-20 CHECK-21 INTEG-5 packaged file reads and saves validate 
   const definition = {
     name: 'flow',
     description: 'First',
-    nodes: [{ id: 'resolve', prompt: 'Check', output_format: 'check' }],
+    nodes: [
+      {
+        id: 'resolve',
+        loop: { prompt: 'Check', until_field: 'ok', max_iterations: 3 },
+        output_format: 'check',
+      },
+    ],
   };
   mockParseWorkflow.mockImplementation(realParseWorkflow);
   try {
@@ -2288,7 +2294,21 @@ test('CHECK-18 CHECK-20 CHECK-21 INTEG-5 packaged file reads and saves validate 
       authored: definition,
       workflow: { nodes: [{ output_format: schema }] },
     });
-    const saved = await request('PUT', url, { ...definition, description: 'Saved' });
+    const draft = { ...definition, description: 'Saved' };
+    const validateUrl = `/api/workflows/validate?name=flow&source=project&cwd=${encodeURIComponent(root)}`;
+    const validated = await request('POST', validateUrl, draft);
+    expect(validated.status).toBe(200);
+    expect(await validated.json()).toEqual({ valid: true });
+    const wrongField = await request('POST', validateUrl, {
+      ...draft,
+      nodes: [{ ...draft.nodes[0], loop: { ...draft.nodes[0].loop, until_field: 'missing' } }],
+    });
+    expect(wrongField.status).toBe(200);
+    expect(await wrongField.json()).toMatchObject({
+      valid: false,
+      errors: [expect.stringContaining('output_format properties')],
+    });
+    const saved = await request('PUT', url, draft);
     expect(saved.status).toBe(200);
     expect(await saved.json()).toMatchObject({ workflow: { nodes: [{ output_format: schema }] } });
     const before = await readFile(file, 'utf8');
@@ -2304,6 +2324,11 @@ test('CHECK-18 CHECK-20 CHECK-21 INTEG-5 packaged file reads and saves validate 
     const declaration = join(pack, '.pack', 'pack.yaml');
     await mkdir(dirname(declaration), { recursive: true });
     await writeFile(declaration, 'settings: [');
+    const invalidValidation = await request('POST', validateUrl, draft);
+    expect(await invalidValidation.json()).toMatchObject({
+      valid: false,
+      errors: [expect.stringContaining('.pack/pack.yaml')],
+    });
     const invalidPack = await request('PUT', url, { ...definition, description: 'Cannot save' });
     expect(invalidPack.status).toBe(400);
     expect(await invalidPack.text()).toContain('.pack/pack.yaml');
@@ -2317,6 +2342,76 @@ test('CHECK-18 CHECK-20 CHECK-21 INTEG-5 packaged file reads and saves validate 
     expect(await unpackaged.text()).toContain('named schemas need a packaged workflow');
   } finally {
     mockParseWorkflow.mockImplementation(stubParseWorkflow);
+    await removeTempTree(root);
+  }
+});
+
+test('CHECK-21 validates and renames a home pack workflow in its original folder', async () => {
+  const { mkdtemp } = await import('fs/promises');
+  const root = await mkdtemp(join(tmpdir(), 'archon-server-rename-pack-'));
+  const home = spyOn(archonPaths, 'getHomeWorkflowsPath').mockReturnValue(root);
+  const pack = join(root, 'pack');
+  const file = join(pack, 'flow', 'flow.yaml');
+  const schemaFile = join(pack, '.shared', 'schemas', 'result.yaml');
+  const schema = { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] };
+  const definition = {
+    name: 'flow',
+    description: 'Fixture',
+    nodes: [{ id: 'check', prompt: 'Check', output_format: 'result' }],
+  };
+  mockParseWorkflow.mockImplementation(realParseWorkflow);
+  try {
+    await mkdir(dirname(file), { recursive: true });
+    await mkdir(dirname(schemaFile), { recursive: true });
+    await writeFile(file, JSON.stringify(definition));
+    await writeFile(schemaFile, JSON.stringify(schema));
+    await writeFile(join(dirname(file), 'notes.md'), 'Keep workflow-local files');
+
+    const app = createTestApp();
+    registerApiRoutes(app, {} as WebAdapter, {} as ConversationLockManager);
+    const request = (method: string, url: string, data: unknown) =>
+      app.request(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ definition: data }),
+      });
+    const renamed = { ...definition, name: 'renamed' };
+    const validation = await request(
+      'POST',
+      '/api/workflows/validate?source=global&name=flow',
+      renamed
+    );
+    expect(await validation.json()).toEqual({ valid: true });
+
+    const collision = join(root, 'renamed.yaml');
+    await writeFile(collision, JSON.stringify(renamed));
+    const url = '/api/workflows/renamed?source=global&renameFrom=flow';
+    const rejected = await request('PUT', url, renamed);
+    expect(rejected.status).toBe(400);
+    expect(await rejected.text()).toContain('Workflow already exists');
+    expect(parseYaml(await readFile(file, 'utf8'))).toEqual(definition);
+    await rm(collision);
+
+    const saved = await request('PUT', url, renamed);
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({
+      filename: 'pack/flow/flow.yaml',
+      renamedInPlace: true,
+      workflow: { name: 'renamed', nodes: [{ output_format: schema }] },
+    });
+    expect(parseYaml(await readFile(file, 'utf8'))).toEqual(renamed);
+    expect(await readFile(join(dirname(file), 'notes.md'), 'utf8')).toBe(
+      'Keep workflow-local files'
+    );
+    mockListCodebases.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+    expect((await app.request('/api/workflows/flow')).status).toBe(404);
+    expect(await (await app.request('/api/workflows/renamed')).json()).toMatchObject({
+      authored: renamed,
+      source: 'global',
+    });
+  } finally {
+    mockParseWorkflow.mockImplementation(stubParseWorkflow);
+    home.mockRestore();
     await removeTempTree(root);
   }
 });
@@ -2374,6 +2469,20 @@ test('CHECK-21 INTEG-5 confines an unreadable schema directory to its pack workf
       expect(detail).toContain('Cannot read schema folder');
       expect(detail).toContain('aaa-broken');
     }
+    mockListCodebases.mockResolvedValueOnce([{ default_cwd: root }]);
+    const validation = await app.request(
+      `/api/workflows/validate?name=broken&cwd=${encodeURIComponent(root)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ definition: definition('broken') }),
+      }
+    );
+    expect(validation.status).toBe(200);
+    expect(await validation.json()).toMatchObject({
+      valid: false,
+      errors: [expect.stringContaining(badSchemas)],
+    });
     await write(
       join(root, 'archon-plugin.json'),
       JSON.stringify({

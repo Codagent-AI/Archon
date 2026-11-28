@@ -8,8 +8,14 @@
  */
 import type { components } from '@/lib/api.generated';
 
-/** The wire-format DAG node as emitted by the engine's Zod transform. */
-export type WireDagNode = components['schemas']['DagNode'];
+type ResolvedDagNode = components['schemas']['DagNode'];
 
-/** The wire-format workflow definition (name, description, meta, nodes). */
-export type WireWorkflowDefinition = components['schemas']['WorkflowDefinition'];
+/** The authored node can name a pack schema that the engine resolves before parsing. */
+export type WireDagNode = Omit<ResolvedDagNode, 'output_format'> & {
+  output_format?: ResolvedDagNode['output_format'] | string;
+};
+
+/** The authored workflow definition carried by the builder. */
+export type WireWorkflowDefinition = Omit<components['schemas']['WorkflowDefinition'], 'nodes'> & {
+  nodes: WireDagNode[];
+};

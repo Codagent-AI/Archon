@@ -96,7 +96,7 @@ export function useBuilderActions({
 }: BuilderActionsInput): BuilderActions {
   const doSave = useCallback(async (): Promise<void> => {
     if (currentWorkflow === null || cwd === undefined || name === undefined) return;
-    // Force the in-YAML name to match the route name so filename and `name:` stay in sync.
+    // Keep the authored name aligned with the builder route.
     const draft: BuilderWorkflowDefinition = { ...toWorkflowDefinition(currentWorkflow), name };
 
     const blocking = blockingErrors(runValidation(currentWorkflow));
@@ -112,17 +112,15 @@ export function useBuilderActions({
 
     setBusy(true);
     try {
-      const validation = await validateWorkflow(draft);
+      const target = { cwd, source: saveTargetFor(effectiveSource) };
+      const validation = await validateWorkflow(draft, isCreateMode ? {} : { ...target, name });
       if (!validation.valid) {
         setServerIssues(validationFailureToIssues(validation.errors));
         return;
       }
       // The server validated this exact draft against the workflow wire schema.
       const definition = draft as WireWorkflowDefinition;
-      const saved = await saveWorkflow(name, definition, {
-        cwd,
-        source: saveTargetFor(effectiveSource),
-      });
+      const saved = await saveWorkflow(name, definition, target);
       setServerIssues([]);
       setDirty(false);
       setSourceOverride(saved.source);
@@ -188,20 +186,23 @@ export function useBuilderActions({
         ...toWorkflowDefinition(currentWorkflow),
         name: to,
       };
-      const validation = await validateWorkflow(draft);
+      const target = { cwd, source: saveTargetFor(effectiveSource) };
+      const validation = await validateWorkflow(draft, { ...target, name });
       if (!validation.valid) {
         setServerIssues(validationFailureToIssues(validation.errors));
         return;
       }
       // The server validated this exact draft against the workflow wire schema.
       const definition = draft as WireWorkflowDefinition;
-      // New-then-old: the new file is authoritative even if the old delete fails.
-      await saveWorkflow(to, definition, { cwd, source: saveTargetFor(effectiveSource) });
+      const saved = await saveWorkflow(to, definition, { ...target, renameFrom: name });
       let notices: Issue[] = [];
-      try {
-        await deleteWorkflow(name, { cwd, source: saveTargetFor(effectiveSource) });
-      } catch (delErr) {
-        notices = [renameDeleteFailed(name, to, delErr)];
+      if (!saved.renamedInPlace) {
+        // Flat workflows still create the new file first so a failed delete can be retried.
+        try {
+          await deleteWorkflow(name, target);
+        } catch (delErr) {
+          notices = [renameDeleteFailed(name, to, delErr)];
+        }
       }
       invalidate(K.workflows(cwd));
       invalidate(K.workflow(cwd, name));
