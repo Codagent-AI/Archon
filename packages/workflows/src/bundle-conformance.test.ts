@@ -24,6 +24,13 @@ const records = await writeFakeBundle(
   {
     'fake/.shared/message.ts': "export const message = 'shared';\n",
     'fake/.shared/policy.md': '# Policy\n',
+    'fake/.shared/commands/check.md': 'Run the shared check.\r\n',
+    'fake/.shared/schemas/result.yaml':
+      'type: object\nproperties:\n  ok: { type: boolean }\nrequired: [ok]\n',
+    'fake/shared/fake-shared.yaml':
+      'name: fake-shared\ndescription: Shared files.\nnodes:\n  - id: check\n    command: check\n    output_format: result\n',
+    'fake/caller/fake-caller.yaml':
+      'name: fake-caller\ndescription: Includes a shared command.\nnodes:\n  - id: shared\n    include: fake-shared\n',
     'fake/.pack/pack.yaml': 'inputs:\n  mode:\n    default: a\n',
     'fake/flow/fake-flow.yaml':
       'name: fake-flow\ndescription: Flow fixture.\nnodes:\n  - id: work\n    command: work\n',
@@ -56,7 +63,7 @@ async function files(root: string, prefix = ''): Promise<Record<string, string>>
   return result;
 }
 
-test('source and binary captures contain exactly the same bundled files and bytes', async () => {
+test('CHECK-22 INTEG-6 source and binary captures contain exactly the same bundled files and bytes', async () => {
   const project = join(root, 'project');
   await mkdir(project);
   const source = await captureWorkflowSource({
@@ -77,7 +84,61 @@ test('source and binary captures contain exactly the same bundled files and byte
     expect(paths.some(path => path.endsWith('/commands/work.md'))).toBe(true);
     expect(paths.some(path => path.endsWith('/scripts/helper.ts'))).toBe(true);
     expect(paths.some(path => path.endsWith('/.shared/policy.md'))).toBe(true);
+    expect(paths.some(path => path.endsWith('/.shared/commands/check.md'))).toBe(true);
+    expect(paths.some(path => path.endsWith('/.shared/schemas/result.yaml'))).toBe(true);
     expect(paths.some(path => path.includes('/fixtures/'))).toBe(false);
+  } finally {
+    binary = false;
+  }
+});
+
+test('CHECK-22 INTEG-6 source and binary discovery compile the same shared command and schema', async () => {
+  const { discoverWorkflows } = await import('./workflow-discovery');
+  const { deriveBundledAncestry } = await import('./telemetry-shape');
+  const { validateWorkflowResources } = await import('./validator');
+  const { loadCommandPrompt } = await import('./load-command-prompt');
+  const { providerRegistry } = await import('@archon/providers');
+  const discover = async () => {
+    const { workflows, errors } = await discoverWorkflows(null, { providers: providerRegistry });
+    expect(errors).toEqual([]);
+    const caller = workflows.find(item => item.workflow.name === 'fake-caller')!.workflow;
+    const block = workflows.find(item => item.workflow.name === 'fake-shared')!.workflow;
+    expect(caller.nodes[0]).toMatchObject({
+      id: 'shared__check',
+      source: { kind: 'inline', prompt: 'Run the shared check.\n' },
+      output_format: { properties: { ok: { type: 'boolean' } } },
+    });
+    const command = block.nodes[0];
+    if (command?.kind !== 'agent' || command.source.kind !== 'command')
+      throw new Error('Expected a packaged command');
+    expect(
+      await loadCommandPrompt(
+        {
+          loadConfig: async () => ({
+            assistant: 'claude',
+            assistants: { claude: {}, codex: {} },
+            commands: {},
+          }),
+        },
+        root,
+        command.source.name
+      )
+    ).toEqual({ success: true, content: 'Run the shared check.\n' });
+    const issues = await validateWorkflowResources(block, root, providerRegistry, {
+      workflowSource: 'bundled',
+    });
+    expect(issues.filter(issue => issue.field === 'command')).toEqual([]);
+    return caller;
+  };
+  const source = await discover();
+  binary = true;
+  try {
+    const embedded = await discover();
+    expect(embedded.nodes).toEqual(source.nodes);
+    expect(deriveBundledAncestry(providerRegistry, embedded)).toEqual({
+      derivedFrom: 'fake-caller',
+      derivedSimilarity: 'identical',
+    });
   } finally {
     binary = false;
   }

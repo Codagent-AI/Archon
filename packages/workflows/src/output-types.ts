@@ -29,6 +29,10 @@ import {
   type ParsedWorkflowFile,
   type WorkflowParseContext,
 } from './workflow-discovery/load-dir';
+import { PACK_DECLARATION_PATH, PACK_SHARED_DIRECTORY } from './packaged-workflow';
+import { PLUGIN_MANIFEST_FILE } from '@archon/plugin-manifest';
+import { sourcePackFolder } from './workflow-source/source-pack';
+import { loadPackParseContext, type PackParseContext } from './pack-schemas';
 import { isYamlFile, readScopePacks } from './workflow-discovery/pack-layout';
 
 /** Where a pack's generated types live, relative to the pack directory. */
@@ -291,12 +295,48 @@ async function selectFile(
     const file = entry.filePath === undefined ? undefined : await existingRealPath(entry.filePath);
     if (file === filePath) return { target, workflows: [entry.workflow] };
   }
+  const packPath = dirname(dirname(filePath));
+  let packContext: PackParseContext | undefined;
+  const { packs } = await readScopePacks(workflowsRoot);
+  const insidePack = packs.find(pack => pack.path === packPath);
+  if (insidePack !== undefined) {
+    const loaded = await loadPackWorkflows(
+      { ...context, pack: insidePack.name, source: 'project', label: insidePack.name },
+      packPath
+    );
+    const error = loaded.errors.find(
+      error =>
+        error.filename === basename(filePath) ||
+        error.filename === `${insidePack.name}/${basename(dirname(filePath))}`
+    );
+    throw new Error(
+      `Workflow file '${filePath}' does not load: ${error?.error ?? 'file was not loaded by pack discovery'}`
+    );
+  }
+  const relativePath = relative(workflowsRoot, filePath);
+  if (isAbsolute(relativePath) || relativePath.split(sep)[0] === '..') {
+    const marker = (
+      await Promise.all(
+        [PACK_DECLARATION_PATH, PACK_SHARED_DIRECTORY, PLUGIN_MANIFEST_FILE].map(path =>
+          existingRealPath(join(packPath, path))
+        )
+      )
+    ).some(path => path !== undefined);
+    if (marker) {
+      const source = await sourcePackFolder(packPath);
+      ({ context: packContext } = await loadPackParseContext(packPath, {
+        key: source?.name ?? basename(packPath),
+        source: 'project',
+      }));
+    }
+  }
   const content = await readFile(filePath, 'utf-8');
   const parsed = parseWorkflow(
     content,
     basename(filePath),
     context.providers,
-    context.configuredEnvNames
+    context.configuredEnvNames,
+    packContext
   );
   if (!parsed.workflow)
     throw new Error(`Workflow file '${filePath}' does not load: ${parsed.error.error}`);

@@ -10,7 +10,11 @@ import {
   type PackWorkflowLocation,
 } from '@archon/workflows/pack-layout';
 import { parseWorkflow, parseYaml } from '@archon/workflows/loader';
-import { BUNDLED_WORKFLOWS } from '@archon/workflows/defaults';
+import { BUNDLED_WORKFLOWS, BUNDLED_WORKFLOW_OWNERS } from '@archon/workflows/defaults';
+import { parseBundledWorkflow } from '@archon/workflows/workflow-discovery/scopes';
+import { loadPackParseContext, type PackParseContext } from '@archon/workflows/pack-schemas';
+import { PackSettingsError } from '@archon/workflows/pack-settings';
+import type { WorkflowSource } from '@archon/workflows/schemas/workflow';
 import {
   AmbiguousSourcePackError,
   type SourcePackFolder,
@@ -30,6 +34,7 @@ export interface RawWorkflowFile extends WorkflowFile {
   absolutePath: string;
   /** True for `<pack>/<workflow>/<file>.yaml`; false for a flat `<name>.yaml`. */
   packaged: boolean;
+  packContext?: PackParseContext;
 }
 
 function isNotFound(error: unknown): boolean {
@@ -75,7 +80,8 @@ export class PackagedWorkflowFolderError extends Error {}
 /** The one YAML file of a packaged workflow folder, read and parsed; null when it vanished. */
 async function readPackagedFile(
   pack: string,
-  { folder, path, filename }: PackWorkflowLocation
+  { folder, path, filename }: PackWorkflowLocation,
+  packContext: PackParseContext | PackSettingsError
 ): Promise<RawWorkflowFile | null> {
   const absolutePath = join(path, filename);
   let content: string;
@@ -89,7 +95,14 @@ async function readPackagedFile(
     absolutePath,
     filename: `${pack}/${folder}/${filename}`,
     packaged: true,
-    parsed: parseWorkflow(content, filename, providerRegistry),
+    ...(packContext instanceof PackSettingsError ? {} : { packContext }),
+    parsed:
+      packContext instanceof PackSettingsError
+        ? {
+            workflow: null,
+            error: { filename, error: packContext.message, errorType: 'validation_error' },
+          }
+        : parseWorkflow(content, filename, providerRegistry, undefined, packContext),
     content,
   };
 }
@@ -129,10 +142,18 @@ async function collectPackMatches(
   pack: string,
   packPath: string,
   name: string,
-  matches: PackagedMatches
+  matches: PackagedMatches,
+  source: WorkflowSource
 ): Promise<void> {
   const listing = await readPackWorkflowFolders(packPath, pack);
   if ('error' in listing) throw loadErrorToError(listing.error);
+  let context: PackParseContext | PackSettingsError;
+  try {
+    ({ context } = await loadPackParseContext(packPath, { key: pack, source }));
+  } catch (error) {
+    if (!(error instanceof PackSettingsError)) throw error;
+    context = error;
+  }
   for (const entry of listing.folders) {
     if (entry.kind === 'empty') continue;
     if (entry.kind === 'error') {
@@ -140,7 +161,7 @@ async function collectPackMatches(
       if (folderError !== undefined) matches.folderErrors.push(folderError);
       continue;
     }
-    const file = await readPackagedFile(pack, entry);
+    const file = await readPackagedFile(pack, entry, context);
     if (file !== null && answersToName(file, entry.folder, name)) matches.files.push(file);
   }
 }
@@ -154,14 +175,15 @@ async function collectPackMatches(
  */
 export async function findPackagedWorkflowAt(
   workflowsRoot: string,
-  name: string
+  name: string,
+  source: WorkflowSource = 'project'
 ): Promise<RawWorkflowFile | null> {
   const { packs, errors } = await readScopePacks(workflowsRoot);
   const unreadable = errors.find(error => error.errorType === 'read_error');
   if (unreadable !== undefined) throw loadErrorToError(unreadable);
 
   const matches: PackagedMatches = { files: [], folderErrors: [] };
-  for (const pack of packs) await collectPackMatches(pack.name, pack.path, name, matches);
+  for (const pack of packs) await collectPackMatches(pack.name, pack.path, name, matches, source);
   return singleMatch(matches, name);
 }
 
@@ -205,7 +227,7 @@ export async function findProjectWorkflowAt(
   const pack = await projectPackFolder(projectRoot);
   if (pack === null) return found;
   const matches: PackagedMatches = { files: [], folderErrors: [] };
-  await collectPackMatches(pack.name, pack.dir, name, matches);
+  await collectPackMatches(pack.name, pack.dir, name, matches, 'project');
   if (found !== null && matches.files.length > 0) {
     throw new Error(
       `Multiple workflows declare the name '${name}': ${found.absolutePath} and ${matches.files[0].absolutePath}`
@@ -216,11 +238,12 @@ export async function findProjectWorkflowAt(
 
 export async function findWorkflowAt(
   workflowsRoot: string,
-  name: string
+  name: string,
+  source: WorkflowSource = 'project'
 ): Promise<RawWorkflowFile | null> {
   return (
     (await findFlatWorkflowAt(workflowsRoot, name)) ??
-    (await findPackagedWorkflowAt(workflowsRoot, name))
+    (await findPackagedWorkflowAt(workflowsRoot, name, source))
   );
 }
 
@@ -232,7 +255,12 @@ export function findBundledWorkflow(name: string): WorkflowFile | null {
   const direct = BUNDLED_WORKFLOWS[name];
   if (direct !== undefined) {
     const filename = `${name}.yaml`;
-    const parsed = parseWorkflow(direct, filename, providerRegistry);
+    const parsed = parseBundledWorkflow(
+      { providers: providerRegistry },
+      direct,
+      filename,
+      BUNDLED_WORKFLOW_OWNERS[name]
+    );
     if (parsed.error !== null || parsed.workflow?.name === name) {
       return { filename, parsed, content: direct };
     }
@@ -242,7 +270,12 @@ export function findBundledWorkflow(name: string): WorkflowFile | null {
   for (const [filenameStem, content] of Object.entries(BUNDLED_WORKFLOWS)) {
     if (filenameStem === name) continue;
     const filename = `${filenameStem}.yaml`;
-    const parsed = parseWorkflow(content, filename, providerRegistry);
+    const parsed = parseBundledWorkflow(
+      { providers: providerRegistry },
+      content,
+      filename,
+      BUNDLED_WORKFLOW_OWNERS[filenameStem]
+    );
     if (parsed.workflow?.name !== name) continue;
     if (match !== null) throw new Error(`Multiple bundled workflows declare the name '${name}'`);
     match = { filename, parsed, content };

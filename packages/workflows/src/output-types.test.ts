@@ -7,7 +7,7 @@ import { providerRegistry } from '@archon/providers';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, readFile, realpath, symlink, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { trackTempRoots } from '@archon/paths/test-utils';
 import { generateOutputTypes, type OutputTypesOptions } from './output-types';
 
@@ -314,4 +314,52 @@ export const OUTPUT_ENUMS = {
       'No node declares an output_format'
     );
   });
+});
+
+test('CHECK-16 CHECK-21 INTEG-5 pack and single-file types resolve named schemas and report the target error', async () => {
+  const schema = 'type: object\nproperties:\n  ok: { type: boolean }\nrequired: [ok]\n';
+  const workflow = `name: result
+description: Result fixture.
+nodes:
+  - id: result
+    bash: echo '{"ok":true}'
+    output_format: check
+`;
+  const target = await writePackWorkflow('alpha', 'alpha-flow', workflow);
+  const inline = await writePackWorkflow(
+    'beta',
+    'beta-flow',
+    workflow.replace(
+      'output_format: check',
+      `output_format:\n      ${schema.trimEnd().replaceAll('\n', '\n      ')}`
+    )
+  );
+  const schemas = join(dirname(dirname(target)), '.shared', 'schemas');
+  await mkdir(schemas, { recursive: true });
+  await writeFile(join(schemas, 'check.yaml'), schema);
+  await writeFile(join(schemas, 'unused.yaml'), 'type: [');
+  const generated = async (target: string, out: string) => {
+    const result = await generate({ target, out });
+    return (await readFile(result.path, 'utf8'))
+      .split('\n')
+      .filter(line => !line.startsWith('//'))
+      .join('\n');
+  };
+  const expected = await generated(inline, 'inline.ts');
+  expect(await generated(target, 'named.ts')).toBe(expected);
+  expect(await generated('alpha', 'pack.ts')).toBe(expected);
+
+  const external = join(cwd, 'external');
+  const externalFile = join(external, 'flow', 'workflow.yaml');
+  await mkdir(dirname(externalFile), { recursive: true });
+  await mkdir(join(external, '.shared', 'schemas'), { recursive: true });
+  await writeFile(join(external, '.shared', 'schemas', 'check.yaml'), schema);
+  await writeFile(externalFile, workflow);
+  expect(await generated(externalFile, 'outside.ts')).toBe(expected);
+
+  await writePackWorkflow('other', 'alpha-flow', workflow.replace('check', '../bad/name'));
+  await writeFile(target, workflow.replace('check', 'missing'));
+  await expect(generate({ target, out: 'bad.ts' })).rejects.toThrow(
+    'alpha/.shared/schemas/missing.yaml'
+  );
 });

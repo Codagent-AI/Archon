@@ -210,7 +210,7 @@ interface WorkflowTarget {
 function findTargetWorkflow(target: WorkflowTarget, name: string): Promise<RawWorkflowFile | null> {
   return target.projectRoot !== undefined && !isBundledWorkflowsRoot(target.dir)
     ? findProjectWorkflowAt(target.projectRoot, name)
-    : findWorkflowAt(target.dir, name);
+    : findWorkflowAt(target.dir, name, target.source);
 }
 
 async function resolveWorkflowTarget(
@@ -349,7 +349,7 @@ function workflowLookups(name: string, workingDir: string | undefined): Workflow
         event: 'workflow.fetch_home_failed',
         message: 'Failed to read home-scoped workflow',
       },
-      find: () => findWorkflowAt(getHomeWorkflowsPath(), name),
+      find: () => findWorkflowAt(getHomeWorkflowsPath(), name, 'global'),
     },
     {
       source: 'bundled',
@@ -365,7 +365,7 @@ function workflowLookups(name: string, workingDir: string | undefined): Workflow
         event: 'workflow.fetch_default_failed',
         message: 'Failed to read default workflow',
       },
-      find: () => findPackagedWorkflowAt(getBundledWorkflowsPath(), name),
+      find: () => findPackagedWorkflowAt(getBundledWorkflowsPath(), name, 'bundled'),
     });
   }
   return lookups;
@@ -436,7 +436,13 @@ async function saveWorkflowFile(
     return apiError(c, 400, 'Failed to serialize workflow definition');
   }
 
-  const parsed = parseWorkflow(yamlContent, `${name}.yaml`, providerRegistry);
+  const parsed = parseWorkflow(
+    yamlContent,
+    `${name}.yaml`,
+    providerRegistry,
+    undefined,
+    existing?.packContext
+  );
   if (parsed.error) {
     return apiError(c, 400, 'Workflow definition is invalid', parsed.error.error);
   }
