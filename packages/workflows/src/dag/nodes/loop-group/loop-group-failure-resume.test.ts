@@ -9,7 +9,7 @@ import { createFileWorkflowStore } from '../../../file-store/store';
 import { executeDagWorkflow } from '../../../dag-executor';
 import { hydrateResumableRun } from '../../../run-resume';
 import { readNodeRecordEvent } from '../../../node-record-reader';
-import { dagNodeSchema } from '../../../schemas';
+import { dagNodeSchema, isWorkflowWaitContext } from '../../../schemas';
 import {
   createMockDeps,
   createMockPlatform,
@@ -413,4 +413,75 @@ test('a body node killed mid-round gets its scratch back on the re-run, which re
     expect(dirs).toHaveLength(4);
     expect(dirs[2]).toBe(killedScratch);
     expect(existsSync(killedScratch)).toBe(false);
+  }));
+
+test('a round an attention answer authorized past max_iterations re-runs when it fails and resumes', () =>
+  inTempRoot(async root => {
+    const storeRoot = join(root, 'store');
+    const store = await createFileWorkflowStore({ root: storeRoot });
+    const created = await store.createWorkflowRun({ workflow_name: 'rounds', user_message: '' });
+    const run = await store.claimPendingWorkflowRun(created.id, root);
+    if (!run) throw new Error('Claim failed');
+    const workflow = {
+      name: 'rounds',
+      nodes: [
+        withCheck(
+          { max_iterations: 1, on_exhausted: 'complete' },
+          // Round two's check fails once; the terminal wait follows it in every round.
+          {
+            bash: 'n=$(cat counter); if [ "$n" = 2 ] && [ ! -f failed ]; then touch failed; exit 1; fi; echo "checked-$n"',
+          }
+        ),
+      ].map(node => {
+        const parsed = node as { loop_group: { nodes: unknown[] } };
+        parsed.loop_group.nodes.push({
+          id: 'pause',
+          depends_on: ['check'],
+          wait: { attention: 'Continue?' },
+        });
+        return dagNodeSchema.parse(node);
+      }),
+    };
+    const options = dagOptions({
+      deps: createMockDeps(store),
+      cwd: root,
+      workflowRun: run,
+      workflow,
+    });
+    const counter = async () => (await readFile(join(root, 'counter'), 'utf8')).trim();
+    const resume = async () => {
+      const candidate = await store.getWorkflowRun(run.id);
+      if (!candidate) throw new Error('Missing run');
+      const resumed = await hydrateResumableRun({ store }, candidate);
+      if (!resumed) throw new Error('Missing resume');
+      await executeDagWorkflow({ ...options, ...resumed, workflowRun: resumed.preCreatedRun });
+    };
+
+    await executeDagWorkflow(options);
+    expect((await store.getWorkflowRun(run.id))?.status).toBe('paused');
+    const wait = (await store.getWorkflowRun(run.id))?.metadata.wait;
+    if (!isWorkflowWaitContext(wait) || wait.kind !== 'attention' || !wait.pauseId)
+      throw new Error('Missing attention wait');
+    await store.answerAttentionWait(run.id, {
+      pauseId: wait.pauseId,
+      answer: { text: 'continue' },
+      answeredVia: 'web',
+      answeredAt: new Date().toISOString(),
+    });
+    // The answer authorizes round two, whose check fails.
+    await resume();
+    expect(await counter()).toBe('2');
+    expect((await store.getWorkflowRun(run.id))?.status).toBe('failed');
+
+    // Resuming the failure re-runs round two, which stays authorized, rather than exhausting
+    // the group at max_iterations with round one's output.
+    await resume();
+    expect(await counter()).toBe('3');
+    const events = await store.listWorkflowEvents(run.id);
+    expect(
+      events
+        .filter(e => e.step_name === 'rounds' && e.event_type === 'loop_iteration_started')
+        .map(e => e.data.iteration)
+    ).toEqual([1, 2, 2]);
+    expect((await store.getWorkflowRun(run.id))?.status).toBe('paused');
   }));
