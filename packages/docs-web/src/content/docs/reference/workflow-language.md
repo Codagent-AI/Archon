@@ -37,6 +37,11 @@ Workflows live in `.archon/workflows/` relative to the working directory:
 .archon/
 ├── workflows/
 │   └── my-pack/                 # Author-chosen pack name
+│       ├── .shared/
+│       │   ├── commands/
+│       │   │   └── review.md
+│       │   └── schemas/
+│       │       └── review-result.yaml
 │       └── release/             # Author-chosen workflow folder
 │           ├── release.yaml
 │           ├── commands/
@@ -45,9 +50,9 @@ Workflows live in `.archon/workflows/` relative to the working directory:
 │               └── publish.ts
 ```
 
-The two directories form a fixed package boundary: `.archon/workflows/<pack>/<workflow>/`. A packaged workflow contains exactly one YAML definition; a bare `command:` reference resolves only from its own `commands/` directory, and a named `script:` reference from its own `scripts/` directory, then from the pack's [shared scripts](/guides/script-nodes/#share-a-script-between-workflows-of-a-pack) in `<pack>/.shared/scripts/`. Neither falls back to another pack or scope. Included workflows retain their own resource folder, so two workflows may reuse names such as `review.md` without collisions.
+The two directories form a fixed package boundary: `.archon/workflows/<pack>/<workflow>/`. A packaged workflow contains exactly one YAML definition. A `command:` or `loop.command:` first resolves from the workflow's own `commands/` directory, then from the pack's flat `.shared/commands/` directory if the workflow's file is absent. An empty or unreadable file reports an error at its own path. Named scripts resolve from the workflow's own `scripts/` directory, then from the pack's [shared scripts](/guides/script-nodes/#share-a-script-between-workflows-of-a-pack) in `.shared/scripts/`. Both lookups stay within the pack. Included workflows retain their own resource folder, so two workflows may reuse names such as `review.md` without collisions.
 
-Scripts from different workflows in one pack can import modules from `<pack>/.shared/`. That directory is reserved for modules, `.md` documents, the pack's `metric-views.json` and [`item-metrics.json`](/guides/metrics/#item-metrics-a-pack-declares), and its shared scripts in `.shared/scripts/`; it holds no workflow definitions. A node reads a document the pack ships through [`$PACK_DIR`](/reference/variables/#pack_dir-the-workflows-own-pack), for example `$PACK_DIR/.shared/policy/triage.md`. Bun and Python use the same pack-relative layout in source checkouts and binary builds. See [Share code within a pack](/guides/script-nodes/#share-code-within-a-pack) for import examples.
+Scripts from different workflows in one pack can import modules from `<pack>/.shared/`. That directory is reserved for modules, `.md` documents, the pack's `metric-views.json` and [`item-metrics.json`](/guides/metrics/#item-metrics-a-pack-declares), and the pack’s shared scripts, commands, and output schemas. Put named output schemas directly in `.shared/schemas/`. The Web UI's workflow builder cannot open a workflow that names a shared schema yet; edit its YAML file instead. A node reads a document the pack ships through [`$PACK_DIR`](/reference/variables/#pack_dir-the-workflows-own-pack), for example `$PACK_DIR/.shared/policy/triage.md`. Bun and Python use the same pack-relative layout in source checkouts and binary builds. See [Share code within a pack](/guides/script-nodes/#share-code-within-a-pack) for import examples.
 
 The same tree works under `~/.archon/workflows/` for home-scoped workflows. Existing flat `.archon/workflows/foo.yaml`, one-level grouped YAML, shared `.archon/commands/`, and shared `.archon/scripts/` remain supported for compatibility.
 
@@ -124,7 +129,7 @@ A node without `depends_on` starts in the first layer. A node starts when every 
 |-------|------|---------|-------------|
 | `provider` | string | inherited | Per-node provider override (any registered provider, e.g. `'claude'`, `'codex'`) |
 | `model` | string | inherited | Per-node model override |
-| `output_format` | object | unset | JSON Schema for structured output. SDK-enforced on Claude/Codex/OpenCode; best-effort on Pi (answered through a `structured_output` tool call, with JSON extracted from the reply as the fallback) and Copilot (schema appended to prompt, JSON extracted + repaired). The parsed output is validated against the schema (every provider); a node that declares `output_format` but returns no schema-valid output **fails** rather than degrading silently. Also valid on `bash:`/`script:` nodes, where the node's own stdout is the payload being certified. See [Result contracts](#result-contracts). |
+| `output_format` | object or schema name | unset | JSON Schema for structured output. SDK-enforced on Claude/Codex/OpenCode; best-effort on Pi (answered through a `structured_output` tool call, with JSON extracted from the reply as the fallback) and Copilot (schema appended to prompt, JSON extracted + repaired). The parsed output is validated against the schema (every provider); a node that declares `output_format` but returns no schema-valid output **fails** rather than degrading silently. Also valid on `bash:`/`script:` nodes, where the node's own stdout is the payload being certified. See [Result contracts](#result-contracts). |
 | `allowed_tools` | string[] | unset | Allow list for the provider's tool filter. Claude and Pi filter built-in tools; Copilot filters every session tool, MCP tools included. See [Tool Restrictions](#allowed_tools-and-denied_tools-for-tool-restrictions). Supported on Claude, Pi and Copilot |
 | `denied_tools` | string[] | unset | Tools to remove from the provider's tool filter, including any `allowed_tools` names. See [Tool Restrictions](#allowed_tools-and-denied_tools-for-tool-restrictions). Supported on Claude, Pi and Copilot |
 | `hooks` | object | unset | Per-node SDK hook callbacks. Claude only. See [Hooks](/guides/hooks/) |
@@ -649,6 +654,12 @@ Assignments suppress word splitting and glob expansion in both regimes. `export 
 :::
 
 ### `output_format` for Structured JSON
+
+In a packaged workflow, `output_format: review-result` loads the schema mapping from
+`<pack>/.shared/schemas/review-result.yaml`. A named schema follows the same validation,
+provider behavior, and type generation as an inline mapping. Use a flat resource name and
+the `.yaml` extension on disk. Pack discovery reports a warning for an invalid schema file
+that no workflow names. A run captures both shared schemas and shared commands with its source.
 
 Use `output_format` to enforce JSON output from an AI node. For Claude, the schema is passed via the SDK's `outputFormat` option and `structured_output` is used directly. For Codex, the schema is sent as the turn's `outputSchema` and the agent's final JSON message is used. Both ensure clean JSON for `when:` conditions and `$nodeId.output` substitution:
 
@@ -2407,6 +2418,43 @@ body must read the variable.
 `workflow:` sub-runs deliver the same `INPUTS_<UPPER_SNAKE>` variables, from inputs persisted
 in the child's run metadata.
 
+### Resuming a caller's session from a block
+
+Declare a session input in the included workflow and name it in `context.resume`:
+
+```yaml
+inputs:
+  reviewer:
+    session: true
+nodes:
+  - id: follow-up
+    prompt: Address the remaining review findings.
+    context: { resume: $INPUTS.reviewer }
+```
+
+The caller passes a source it declares in scope:
+
+```yaml
+nodes:
+  - id: review
+    prompt: Review the change.
+  - id: fix
+    include: review-follow-up
+    depends_on: [review]
+    with: { reviewer: review }
+```
+
+A source may be a node id or an include id. An include id uses that block's `returns:` node,
+or its first sink if it has no `returns:`. A block can forward its own session input to a nested
+block with `with: { reviewer: $INPUTS.reviewer }`. In a `loop_group` body, a source follows the
+same scope and ancestry rules as an inline `context.resume`. The engine checks the resolved
+upstream node produces a session and checks known providers for compatibility and fork support.
+A block that declares a session input but never resumes it or passes it on loads with a warning.
+
+Session inputs can cross static includes. An `include:` with `fan_out:` refuses session inputs
+at its boundary. A nested static include inside a fan-out block can still resume a source from
+its own instance.
+
 ### Limits of `include:`
 
 - **No deep access.** A parent can read `$includeId.output` (the terminal) but not the
@@ -2458,7 +2506,7 @@ nodes:
     depends_on: [synthesize]
 ```
 
-- **`inputs:`**: a map of input name → `{ required?, default?, description?, result_of?, at? }`. `required: true`
+- **`inputs:`**: a map of input name → `{ required?, default?, description?, result_of?, at?, session? }`. `required: true`
   and `default:` are mutually exclusive (a required input has no default; declaring both drops
   the key at load with a warning). `result_of: <workflow>` fills an unsupplied input with what
   the latest completed run of that workflow on the run's item returned (in a pack, a bare name
@@ -2899,6 +2947,18 @@ left-hand form is a `workflow:`/direct-run feature: those callers resolve `$INPU
 evaluation time, while an included block is inlined into the caller's own run and has no
 input scope left to resolve against.
 :::
+
+### Session input declarations
+
+`session: true` declares a required session reference. It cannot be combined with `default:`,
+`required: false`, `result_of:`, or `at:`. `session: false` declares an ordinary input.
+A session input is available only in `context.resume` and in a static include's `with:` argument
+for another session input. It cannot be read from prompts, conditions, command or script bodies,
+other value positions, or the environment.
+
+A workflow with a session input runs only through a static include. Run, dry-run, child workflow,
+trigger, and fixture entry points refuse it on its own. To test the block, target a workflow
+that includes it. Workflow validation still checks the block's resources.
 
 ### Running a workflow that declares inputs
 

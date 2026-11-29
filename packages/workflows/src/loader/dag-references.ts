@@ -36,7 +36,6 @@ import {
   type IncludeCommandContent,
   type LoopWithCompiledCommand,
 } from '../compiled-command';
-import { parsePackagedResourceReference } from '../packaged-workflow';
 import { z } from 'zod';
 
 // OUTPUT_REF_SOURCE (output-ref.ts) is the one shape of a `$nodeId.output` reference, shared
@@ -230,6 +229,7 @@ export interface DagScope {
   readonly nodesById: ReadonlyMap<string, DagNode | IncludeDirective>;
   readonly enclosingNodes: ReadonlyMap<string, DagNode | IncludeDirective> | undefined;
   readonly includeAliases: ReadonlyMap<string, string> | undefined;
+  readonly sessionInputs: ReadonlySet<string> | undefined;
   readonly eligibleResumeSources: ReadonlyMap<string, DagNode | IncludeDirective> | undefined;
   readonly loopBodyIds: ReadonlySet<string> | undefined;
   readonly commandContents: ReadonlyMap<string, IncludeCommandContent> | undefined;
@@ -323,24 +323,15 @@ function commandBodySource(node: DagNode, scope: DagScope): TemplateReferenceSou
   } else {
     return undefined;
   }
-  const body = scope.commandContents?.get(name);
-  if (typeof body !== 'string' || body.trim().length === 0) return undefined;
+  const command = scope.commandContents?.get(name);
+  const found = typeof command === 'object' && command?.kind === 'found' ? command : undefined;
+  const body = typeof command === 'string' ? command : found?.content;
+  if (body === undefined || body.trim().length === 0) return undefined;
   return {
-    field: `${field} ${commandFileLabel(name)}`,
+    field: `${field} ${found?.path ?? `${name}.md`}`,
     text: resolveIncludeOutputAliases(node, body),
     surface: 'prompt',
   };
-}
-
-/**
- * The command file as its author knows it. A packaged command's name is an internal
- * qualified id; its file is `commands/<name>.md` beside the owning workflow's YAML.
- */
-function commandFileLabel(name: string): string {
-  const packaged = parsePackagedResourceReference(name);
-  if (packaged === null) return `${name}.md`;
-  const { pack, workflow } = packaged.owner;
-  return `${pack}/${workflow}/commands/${packaged.name}.md`;
 }
 
 function checkTemplateReferences(node: DagNode | IncludeDirective, scope: DagScope): string | null {
