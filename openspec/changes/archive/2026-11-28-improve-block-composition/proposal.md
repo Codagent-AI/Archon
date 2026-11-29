@@ -145,7 +145,8 @@ Risks:
   pack root. Their command lookup stays repo, then home, then bundled.
 - Web UI workflow builder support for the new features. The builder cannot yet open, save or rename
   a workflow that names a shared schema; it reports that named schemas need a packaged workflow.
-  Workflows that use none of the new features behave in the builder as before. Full builder
+  Workflows that use none of the new features behave in the builder as before. The console's
+  workflow list still offers a block with a session input, and its launch is refused. Full Web UI
   support is a future enhancement.
 - Contributing the change to upstream Archon. That follows separately, after this change.
 - Changing how named resume continues a session. Upstream forks the source's own session, and the

@@ -119,6 +119,9 @@ Current state that shapes the design:
   behave in the builder exactly as before, and nothing in the builder rewrites a shared reference.
   Opening, saving and renaming such workflows in the builder is a future enhancement. The CLI,
   discovery, the run views and run launches are unaffected; only the builder loads a single file.
+  The console's workflow list also still offers a block with a session input as launchable; its
+  launch is refused with the include-only error. Leaving such blocks out of that list is part of the
+  same future enhancement. The chat orchestrator's workflow list already leaves them out.
 - Refactoring the Codagent pack.
 - Contributing the change upstream. That follows separately.
 
