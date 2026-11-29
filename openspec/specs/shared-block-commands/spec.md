@@ -1,7 +1,8 @@
 # shared-block-commands Specification
 
 ## Purpose
-TBD - created by archiving change improve-block-composition. Update Purpose after archive.
+Let the workflows of a pack share command prompts from the pack's `.shared/commands/` folder, so a
+prompt that several blocks use is written once.
 
 ## Requirements
 

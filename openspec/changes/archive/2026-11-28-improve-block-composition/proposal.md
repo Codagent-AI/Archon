@@ -143,6 +143,10 @@ Risks:
   `!include` tag, and passing a schema object through `with:`.
 - Named schemas and the shared-command fallback for legacy (non-packaged) workflows, which have no
   pack root. Their command lookup stays repo, then home, then bundled.
+- Web UI workflow builder support for the new features. The builder cannot yet open, save or rename
+  a workflow that names a shared schema; it reports that named schemas need a packaged workflow.
+  Workflows that use none of the new features behave in the builder as before. Full builder
+  support is a future enhancement.
 - Contributing the change to upstream Archon. That follows separately, after this change.
 - Changing how named resume continues a session. Upstream forks the source's own session, and the
   fork continues the chain its dependencies left (upstream issues #6470 and #6471). A block's resume
@@ -166,8 +170,6 @@ Risks:
     `workflow-source/bundled-scope.ts`);
   - `archon workflow types` locating the enclosing pack of a single workflow file
     (`output-types.ts`).
-- `@archon/server`: the workflow file routes (`routes/workflow-files.ts`, `routes/api.workflows.ts`)
-  pass pack context when they parse a packaged workflow.
 - Documentation: the workflow-language reference (its File Location and Node Fields sections, and
   the include and inputs sections) and the workflow-language constitution's case law.
 - Workflow authors: three new composition tools, with no change for existing workflows. The

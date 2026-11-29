@@ -89,7 +89,8 @@ Current state that shapes the design:
   capture (`run-source.ts:229`), so it reads captured `.shared/` files.
 - **Server parse paths.** `server/src/routes/workflow-files.ts` (~49, 92, 235, 245) and
   `routes/api.workflows.ts` PUT (~439) call `parseWorkflow` with no pack context.
-  `POST /api/workflows/validate` (~564) parses pasted YAML that belongs to no file.
+  `POST /api/workflows/validate` (~564) parses pasted YAML that belongs to no file. These paths
+  serve only the Web UI's workflow builder, and this change leaves them as they are (see Non-Goals).
 
 ## Goals / Non-Goals
 
@@ -98,8 +99,8 @@ Current state that shapes the design:
   a composed workflow produces is the graph a hand-inlined file would produce.
 - Give each new behavior one owner: one place that resolves session inputs, one that resolves schema
   names, one packaged-command resolver.
-- Close the drift found on these paths: the three command resolvers, the bundled and server parse
-  paths that lack pack context, and the per-file-only provider check.
+- Close the drift found on these paths: the three command resolvers, the bundled parse paths that
+  lack pack context, and the per-file-only provider check.
 - Depend on nothing fork-only. A block's resumed session is whatever the engine gives the same resume
   written inline, so the change does not depend on how named resume continues a session.
 
@@ -112,6 +113,12 @@ Current state that shapes the design:
 - Changing how named resume continues a session. Upstream forks the source's own session; the
   fork continues the chain its dependencies left (upstream issues #6470 and #6471). This change
   reuses whichever behavior the engine has.
+- Web UI workflow builder support for the new features. The builder's server routes keep parsing
+  with no pack context, so the builder cannot open a workflow that names a shared schema; it
+  reports that named schemas need a packaged workflow. Workflows that use none of the new features
+  behave in the builder exactly as before, and nothing in the builder rewrites a shared reference.
+  Opening, saving and renaming such workflows in the builder is a future enhancement. The CLI,
+  discovery, the run views and run launches are unaffected; only the builder loads a single file.
 - Refactoring the Codagent pack.
 - Contributing the change upstream. That follows separately.
 
@@ -267,6 +274,12 @@ Every pack source feeds `parsePackSchemas`:
 - captured bundled runs: these load through `loadPackWorkflows` from the capture, so they need no
   extra code.
 
+A pack bundled with Archon is part of the install, so the unreadable-folder and unreadable-file
+rules above apply to project and home packs. In a source install, Archon reads every shipped pack
+file when it starts (`defaults/bundled-data.ts`). An unreadable shipped schema stops startup with an
+error naming the file, as any other unreadable shipped file already does. A binary embeds its files,
+so they cannot become unreadable.
+
 Whether a broken entry is unused is known only after every workflow of the pack has been parsed.
 `resolveNamedSchemas` reports the names it resolved. `loadPackWorkflows` and the two bundled loaders
 (`loadEmbeddedWorkflows`, `loadLiveBundle`) then add a warning for each broken entry no workflow
@@ -300,14 +313,7 @@ checks in `loader/dag-references.ts`, `parseReturns`, structured-output validati
   building its `PackParseContext` from the embedded or live files. Use it in `telemetry-shape.ts:125`
   and `validator/workflow-targets.ts:24`, which today call `parseWorkflow` with no pack even though
   `BUNDLED_WORKFLOW_OWNERS[key]` names it.
-- In the server, `routes/workflow-files.ts` builds a `PackParseContext` for a workflow file inside a
-  pack, through the same `loadPackDeclaration` and `loadPackSchemas` discovery uses, and carries it on
-  `RawWorkflowFile` so the `api.workflows.ts` PUT reuses it. `findBundledWorkflow` parses through
-  `parseBundledWorkflow`. Add `@archon/workflows` package exports for `loadPackSchemas`,
-  `PackParseContext` and `parseBundledWorkflow`. A pack that cannot be read gets the status the route
-  gives an unreadable packaged folder today, and a load error in saved content gets the status it
-  gives a parse error today. `POST /api/workflows/validate` parses YAML that belongs to no file, so it
-  stays unpackaged, and a named schema there gets the packaged-workflow error.
+- The server's workflow builder routes are out of scope (see Non-Goals) and stay unchanged.
 - In `output-types.ts` `selectFile`, a file under the discovery root that discovery did not return
   failed to load there. Load its containing pack directly (`selectPack` on that folder) and report
   that file's own error, rather than matching discovery errors by file name, which two packs can

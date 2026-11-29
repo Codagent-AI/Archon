@@ -64,7 +64,7 @@ name SHALL NOT satisfy the name.
 A schema file in `.shared/schemas/` that is invalid, but that no workflow names, SHALL NOT fail any
 workflow. When the pack is discovered, each of its workflows SHALL carry a load warning that names
 the file, as it carries warnings about the pack's `.pack/pack.yaml`. Loading a single workflow file,
-as the Web UI and `archon workflow types` on one file do, SHALL NOT report it.
+as `archon workflow types` on one file does, SHALL NOT report it.
 
 #### Scenario: A broken schema file that no workflow names
 - **WHEN** `.shared/schemas/old.yaml` is invalid YAML and no workflow names `old`
@@ -74,7 +74,8 @@ as the Web UI and `archon workflow types` on one file do, SHALL NOT report it.
 When a pack's `.shared/schemas/` folder exists but cannot be read, every workflow of the pack SHALL
 fail to load with a read error that names the folder and its cause. When one schema file cannot be
 read, a workflow that names it SHALL fail to load with an error that names the file and its cause.
-A pack with no `.shared/schemas/` folder SHALL load as it does today.
+A pack with no `.shared/schemas/` folder SHALL load as it does today. These rules apply to project
+and home packs.
 
 #### Scenario: The schema folder cannot be read
 - **WHEN** a pack's `.shared/schemas/` folder exists but reading it fails with a permission error
@@ -83,6 +84,16 @@ A pack with no `.shared/schemas/` folder SHALL load as it does today.
 #### Scenario: A named schema file cannot be read
 - **WHEN** a node names `check` and `.shared/schemas/check.yaml` cannot be read
 - **THEN** the workflow fails to load with an error naming that file and the cause
+
+### Requirement: An unreadable shipped schema stops a source install
+A pack bundled with Archon is part of the install. In a source install, an unreadable shipped
+schema folder or file SHALL stop Archon from starting with an error naming it, as any other
+unreadable shipped file does.
+
+#### Scenario: A shipped schema file cannot be read
+- **WHEN** a schema file in a pack bundled with Archon cannot be read in a source install
+- **THEN** Archon fails to start with an error naming that file, as it does for any other unreadable
+  shipped file
 
 ### Requirement: Named schemas require a pack
 A workflow that is not part of a pack SHALL NOT resolve a schema name. Naming one SHALL be a load
@@ -94,9 +105,10 @@ error saying that named schemas need a packaged workflow.
 
 ### Requirement: Every way of loading a workflow resolves names the same way
 A named schema SHALL resolve identically wherever a packaged workflow is loaded: pack discovery,
-bundled packs in both source and binary builds, `archon validate workflows`, the Web UI's workflow
-file reads and saves, and `archon workflow types` given a single workflow file inside a pack. A run SHALL use the schema files as they were when
-the run's source was captured, including when the run is resumed after the files change.
+bundled packs in both source and binary builds, `archon validate workflows`, and
+`archon workflow types` given a single workflow file inside a pack. A run SHALL use the schema files
+as they were when the run's source was captured, including when the run is resumed after the files
+change.
 
 #### Scenario: A bundled pack in the binary build
 - **WHEN** a bundled pack's workflow names a shared schema and runs from the compiled binary
@@ -112,10 +124,16 @@ the run's source was captured, including when the run is resumed after the files
   workflow fails pack discovery
 - **THEN** the command reports the discovery error for that workflow
 
-#### Scenario: The Web UI saves a packaged workflow
-- **WHEN** an operator saves a packaged workflow that names a shared schema through the Web UI
-- **THEN** the save validates the name against that pack's `.shared/schemas/`
-
 #### Scenario: A schema file changes during a run
 - **WHEN** a run starts, `.shared/schemas/check.yaml` is then edited, and the run is resumed
 - **THEN** the resumed run uses the schema as it was when the run started
+
+### Requirement: The Web UI builder does not resolve schema names yet
+The Web UI's workflow builder SHALL keep parsing a workflow with no pack context. A workflow that
+names a shared schema SHALL fail to open there with the packaged-workflow error, so the builder never
+rewrites it. Workflows that name no shared schema SHALL behave in the builder as before.
+
+#### Scenario: The Web UI builder opens a workflow that names a schema
+- **WHEN** an operator opens a packaged workflow that names a shared schema in the Web UI's workflow
+  builder
+- **THEN** the builder reports the packaged-workflow error and does not open the workflow for editing

@@ -123,8 +123,7 @@ are under `packages/workflows/src/` unless stated otherwise.
   - a legacy (non-pack) workflow that names a schema;
   - for `archon workflow types`, a single file under the discovery root whose workflow fails
     discovery, and a single file outside the root inside an unambiguous pack.
-- Action: discover, validate, and generate types for each. Save the named-schema workflow through the
-  server's workflow file route (`packages/server/src/routes/workflow-files.ts`).
+- Action: discover, validate, and generate types for each.
 - Assertions:
   - The named and inline workflows have equal `output_format` mappings.
   - They get the same strict field-reference errors for an unknown field.
@@ -137,9 +136,7 @@ are under `packages/workflows/src/` unless stated otherwise.
   - The legacy workflow fails with the packaged-workflow error.
   - `archon workflow types` reports the discovery error for the failing file, and resolves the schema
     for the file outside the root.
-  - The server save accepts the named schema, exactly as discovery does.
-- Execution: `loader.test.ts`, `output-types.test.ts` (`writePackWorkflow`), a discovery test, and
-  the server's workflow-files route tests.
+- Execution: `loader.test.ts`, `output-types.test.ts` (`writePackWorkflow`), and a discovery test.
 
 ### INTEG-6: Bundled packs resolve shared schemas and commands identically from source and binary
 - Covers: shared-output-schemas (every loading path agrees, binary scenario) and

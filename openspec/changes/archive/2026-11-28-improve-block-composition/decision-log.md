@@ -140,3 +140,25 @@
 - Rationale: The command scan already knows exactly which file supplied the invalid reference. Only that file can be edited to correct the reference.
 - What breaks if wrong: A pack author could edit an unused shared file when the local command shadows it, or look for a nonexistent local file when the bad reference is in the shared fallback.
 - Saved evidence: `evidence/fix-pr-reproduction.log` reproduces the CI assertion. `evidence/fix-pr-targeted.log` records the resolved-file cases and the command fallback and diagnostic regressions.
+
+## DECIDE-14: Operator review: Web UI builder support is out of scope
+
+- Step: Operator review of round 1.
+- Question: Should this pull request carry the Web UI builder's support for workflows that use the new features (DECIDE-7, DECIDE-8, DECIDE-9)?
+- Requirement: Keep the pull request small and low risk. Make no unnecessary rename or editor changes; at most the minimum needed so the editor does not break.
+- Decision: Remove all server and Web UI changes and the server-only `@archon/workflows` package exports. The builder's routes keep parsing with no pack context. Full builder support is out of scope and a future enhancement.
+- Alternatives: Keep pack-aware reads only, so the builder opens such workflows but cannot save them. That still needs the read-path changes and a guard against the builder writing a resolved schema back inline.
+- Rationale: Only the builder loads a single workflow through these routes. Workflows that use none of the new features behave in the builder exactly as on `dev`. A workflow that names a shared schema fails to open there with the packaged-workflow error, so the builder never saves it and cannot rewrite its references. Discovery, run views and run launches do not use these routes.
+- What breaks if wrong: An operator who edits packaged workflows in the builder cannot open one that names a shared schema until builder support lands.
+- Saved evidence: The server and Web UI files are identical to `dev`, apart from the regenerated API types, which add only the new `session` input field.
+
+## DECIDE-15: An unreadable shipped schema follows the install-integrity rule
+
+- Step: Operator review of round 1 (orange finding on shipped schemas).
+- Question: Should an unreadable schema in a pack bundled with Archon fail only its workflows, instead of stopping startup?
+- Requirement: shared-output-schemas, "An unreadable schema folder or file fails clearly".
+- Decision: No code change. A source install reads every shipped pack file at startup (`defaults/bundled-data.ts`), and on `dev` any unreadable shipped file already stops startup with an error naming it. Schemas follow the same rule. The spec now says the per-workflow rule applies to project and home packs, and states the rule for shipped packs.
+- Alternatives: Make the bundle inventory report per-file read outcomes for schemas only. That would make schemas the one exception to the install-integrity rule and change inventory code the build and capture share.
+- Rationale: A shipped pack is part of the install. A binary embeds it, so it cannot become unreadable there. A damaged source install should fail loudly and name the file, as it does today.
+- What breaks if wrong: A damaged source install with an unreadable shipped schema fails to start instead of failing only that pack's workflows. No shipped pack uses shared schemas today.
+- Saved evidence: Reproduced from source with `archon workflow list`. An unreadable `.shared/schemas/probe.yaml` in the shipped `sdlc` pack exits 1 with `EACCES` naming the file. An unreadable `.shared/probe.md` exits the same way on this branch and on `dev`.

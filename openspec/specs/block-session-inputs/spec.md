@@ -1,7 +1,8 @@
 # block-session-inputs Specification
 
 ## Purpose
-TBD - created by archiving change improve-block-composition. Update Purpose after archive.
+Let an included workflow block continue an agent session its caller names, so a block can run steps
+in the caller's conversation without copying them inline.
 
 ## Requirements
 
