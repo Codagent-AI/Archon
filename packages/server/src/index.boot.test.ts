@@ -616,6 +616,28 @@ describe('server platform composition', () => {
     }
   });
 
+  test.each([
+    { name: 'HOST unset binds loopback', host: undefined, expected: '127.0.0.1' },
+    { name: 'HOST wins over the default', host: '0.0.0.0', expected: '0.0.0.0' },
+    { name: 'HOST wins when set to a name', host: 'localhost', expected: 'localhost' },
+  ])('bind address: $name', async ({ host, expected }) => {
+    if (host === undefined) delete process.env.HOST;
+    else process.env.HOST = host;
+    process.env.ARCHON_ALLOW_INTERNAL_ON_PUBLIC_BIND = '1';
+    const serveSpy = spyOn(Bun, 'serve').mockImplementation((() => ({
+      port: 12345,
+    })) as unknown as typeof Bun.serve);
+    try {
+      const { startServer } = await import('./index');
+      await startServer({ port: 12345 });
+      expect(serveSpy.mock.calls.at(-1)?.[0]).toMatchObject({ hostname: expected });
+    } finally {
+      serveSpy.mockRestore();
+      process.env.HOST = '127.0.0.1';
+      delete process.env.ARCHON_ALLOW_INTERNAL_ON_PUBLIC_BIND;
+    }
+  });
+
   test('server publishes the bound port to credential-helper children', async () => {
     process.env.ARCHON_PORT = '3090';
     process.env.PORT = '3000';

@@ -6,6 +6,7 @@ import { createHash } from 'crypto';
 import { createServer } from 'node:net';
 import { isWorktreePath } from '@archon/git';
 import { createLogger } from '@archon/paths';
+import { isApiGateEnabled } from './web-auth-gate';
 
 /** Lazy-initialized logger (deferred so test mocks can intercept createLogger) */
 let cachedLog: ReturnType<typeof createLogger> | undefined;
@@ -20,6 +21,32 @@ const BASE_PORT = 3090;
 const MIN_OFFSET = 100;
 /** Number of distinct worktree offsets (100–999 → ports 3190–4089). */
 const OFFSET_SPAN = 900;
+
+/** Loopback bind: reachable from this machine only. */
+export const LOOPBACK_HOST = '127.0.0.1';
+/** All-interfaces bind: reachable from every network the machine is on. */
+export const ALL_INTERFACES_HOST = '0.0.0.0';
+
+export type BindHostSource = 'HOST' | 'api_gated' | 'loopback_default';
+
+/**
+ * Choose the address the server binds to. The one rule, shared by the server
+ * and the port probe, given the same environment (the dev launcher does not load
+ * `~/.archon/.env`, so a `HOST` or login set only there was already invisible to it):
+ *   - `HOST`, when set, always wins.
+ *   - Otherwise all interfaces when the login gates the API (`isApiGateEnabled`),
+ *     since then the network can only reach a login page.
+ *   - Otherwise loopback. With no login, anyone who can reach the port could
+ *     answer or approve runs. This also covers web auth on but not gating the API.
+ */
+export function resolveBindHost(env: NodeJS.ProcessEnv = process.env): {
+  hostname: string;
+  source: BindHostSource;
+} {
+  if (env.HOST) return { hostname: env.HOST, source: 'HOST' };
+  if (isApiGateEnabled(env)) return { hostname: ALL_INTERFACES_HOST, source: 'api_gated' };
+  return { hostname: LOOPBACK_HOST, source: 'loopback_default' };
+}
 
 /** Internal handoff from the root dev launcher to the server process. */
 export const DEV_SERVER_PORT_ENV = 'ARCHON_DEV_SERVER_PORT';
@@ -44,7 +71,7 @@ export function calculatePortOffset(path: string): number {
  * reflects what `Bun.serve` will actually be allowed to do — a port held by
  * another user, or blocked by a local policy, reads as unavailable here for the
  * same reason it would fail at startup. `hostname` mirrors the server's own
- * `process.env.HOST || '0.0.0.0'`, because availability is per-interface: a
+ * `resolveBindHost`, because availability is per-interface: a
  * process bound to 127.0.0.1 does not block 0.0.0.0 on every platform.
  *
  * Exported for testing.
@@ -92,10 +119,8 @@ export async function getPort(): Promise<number> {
   }
 
   const cwd = process.cwd();
-  const hostname = process.env.HOST || '0.0.0.0';
-
   if (await isWorktreePath(cwd)) {
-    return resolveWorktreePort(calculatePortOffset(cwd), hostname, cwd);
+    return resolveWorktreePort(calculatePortOffset(cwd), resolveBindHost().hostname, cwd);
   }
 
   // The base port is NOT probed. Unlike a worktree port, 3090 is a value other
