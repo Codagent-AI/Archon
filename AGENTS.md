@@ -200,3 +200,10 @@ Do not expand this file with copied reference material. Use the owning source:
 - Workflow authoring: [`packages/docs-web/src/content/docs/reference/workflow-language.md`](packages/docs-web/src/content/docs/reference/workflow-language.md) and workflow schemas
 - Database behavior: [`packages/docs-web/src/content/docs/reference/database.md`](packages/docs-web/src/content/docs/reference/database.md), migrations, and adapter tests
 - Available commands and generated-file checks: root and package `package.json` scripts
+
+## Fork-only changes
+
+This repository is the Codagent-AI fork of Archon. Its `dev` is upstream's `dev` plus fork-only changes. The Agent Workflows docs list each fork-only change in [`docs/archon-fork.md`](https://github.com/Codagent-AI/agent-workflows/blob/main/docs/archon-fork.md): what it does, whether the Codagent pack needs it, and where it stands upstream.
+
+- Update that page whenever a fork-only change is added or removed. A change is removed when it is dropped, or when an upstream merge replaces it with upstream's own version. Open the update as a pull request in Codagent-AI/agent-workflows.
+- Leave repository tooling and upstream merges that add nothing fork-only off the page.
