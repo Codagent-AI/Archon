@@ -2449,6 +2449,7 @@ or its first sink if it has no `returns:`. A block can forward its own session i
 block with `with: { reviewer: $INPUTS.reviewer }`. In a `loop_group` body, a source follows the
 same scope and ancestry rules as an inline `context.resume`. The engine checks the resolved
 upstream node produces a session and checks known providers for compatibility and fork support.
+A block that declares a session input but never resumes it or passes it on loads with a warning.
 
 Session inputs can cross static includes. An `include:` with `fan_out:` refuses session inputs
 at its boundary. A nested static include inside a fan-out block can still resume a source from

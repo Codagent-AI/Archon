@@ -15,6 +15,7 @@ import {
   attachComposedBindings,
   readComposedBindings,
   readComposedMeta,
+  setSessionArgument,
 } from '../compiled-command';
 import { IncludeExpansionError } from './expansion-error';
 
@@ -127,7 +128,7 @@ export function applyInputsMacro(
   // names an input is substituted there as well. Left as `$INPUTS.<name>`, the body's
   // copy cannot be evaluated and every body node is skipped on the first iteration.
   const substituteResumeAndBoundaries = (target: DagNode): void => {
-    substituteResume(target, resumeInputs, missing);
+    substituteResume(target, resumeInputs, missing, includeNode.id);
     for (const boundary of readComposedMeta(target)?.boundaries ?? []) {
       if (boundary.when !== undefined) boundary.when = substituteWhen(boundary.when);
     }
@@ -224,14 +225,21 @@ export function applyInputsMacro(
 function substituteResume(
   node: DagNode,
   inputs: ReadonlyMap<string, string>,
-  missing: Set<string>
+  missing: Set<string>,
+  includeId: string
 ): void {
   if (!isNodeContextResume(node.context)) return;
   const name = parseWholeInputsRef(node.context.resume);
   if (name === undefined) return;
   const source = inputs.get(name);
-  if (source === undefined) missing.add(name);
-  else node.context = { resume: source };
+  if (source === undefined) {
+    missing.add(name);
+    return;
+  }
+  node.context = { resume: source };
+  if (parseWholeInputsRef(source) === undefined) {
+    setSessionArgument(node, { include: includeId, input: name });
+  }
 }
 
 /**

@@ -74,6 +74,19 @@ test('CHECK-2 accepts declared external resume sources and rejects other input n
   }
 });
 
+test('warns about a session input that no node resumes and no include passes on', () => {
+  const unused =
+    "Workflow 'block': session input 'implementor' is never resumed: no node's context.resume names $INPUTS.implementor and no include passes it on, but every caller must still pass it";
+  expect(parse([source]).warnings).toContain(unused);
+  for (const nodes of [
+    [resume],
+    [loop('round', [resume])],
+    [include('relay', 'block', '$INPUTS.implementor', [])],
+  ]) {
+    expect(parse(nodes).warnings).not.toContain(unused);
+  }
+});
+
 test('CHECK-3 rejects session references in workflow value positions', () => {
   const ref = '$INPUTS.implementor';
   for (const node of [
@@ -369,29 +382,46 @@ test('CHECK-9 validates resolved session producers and ancestry, including loop 
     [{ id: 'setup', runtime: 'bun', script: 'export {}' }],
     { returns: 'setup' }
   );
+  const relay = wf('relay', [include('inner', 'block', '$INPUTS.implementor', [])], { inputs });
+  const codex = wf('codex-block', [{ ...resume, provider: 'codex' }], { inputs });
   const scenarios = [
     {
       nodes: [source, include('use', 'block', 'audit', [])],
-      error: /use__fix.*audit.*not an upstream/,
+      error:
+        "Node 'use' session input 'implementor' (resumed by 'use__fix') source 'audit' is not an upstream dependency",
     },
     {
       nodes: [{ id: 'audit', bash: 'true' }, include('use', 'block', 'audit')],
-      error: /use__fix.*audit.*not a session-producing/,
+      error:
+        "Node 'use' session input 'implementor' (resumed by 'use__fix') source 'audit' is not a session-producing command, prompt, or loop node",
     },
     {
       nodes: [{ id: 'audit', include: 'deterministic' }, include('use', 'block', 'audit')],
-      error: /use__fix.*audit.*audit__setup.*not a session-producing/,
+      error:
+        "Node 'use' session input 'implementor' (resumed by 'use__fix') source 'audit' (include returns 'audit__setup') is not a session-producing command, prompt, or loop node",
+    },
+    {
+      nodes: [{ id: 'audit', bash: 'true' }, include('use', 'relay', 'audit')],
+      error:
+        "Node 'use' session input 'implementor' (resumed by 'use__inner__fix') source 'audit' is not a session-producing command, prompt, or loop node",
+    },
+    {
+      nodes: [{ ...source, provider: 'claude' }, include('use', 'codex-block', 'audit')],
+      error:
+        "Node 'use' session input 'implementor' (resumed by 'use__fix') source 'audit' uses provider 'claude', but the consumer uses 'codex'",
     },
     {
       nodes: [source, loop('round', [include('use', 'block', 'audit', [])])],
-      error: /use__fix.*audit.*not an upstream/,
+      error:
+        "loop_group 'round' body: Node 'use' session input 'implementor' (resumed by 'use__fix') source 'audit' is not an upstream dependency of the loop_group",
     },
   ];
   for (const { nodes, error } of scenarios) {
     const caller = wf('caller', nodes);
     expect(
-      expandWorkflowIncludes(mapOf(caller, block, deterministic), providerRegistry).errors[0]?.error
-    ).toMatch(error);
+      expandWorkflowIncludes(mapOf(caller, block, deterministic, relay, codex), providerRegistry)
+        .errors[0]?.error
+    ).toBe(error);
   }
   const transitive = wf('caller', [
     source,

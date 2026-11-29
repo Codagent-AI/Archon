@@ -36,6 +36,7 @@ import type { IncludeCommandContent } from '../compiled-command';
 import { checkNodeReferences, priorRefIds, type DagScope } from './dag-references';
 
 import { parseWholeInputsRef } from '../output-ref';
+import { resumeSubject } from './session-inputs';
 
 /** What a nested `validateDagStructure` call inherits from the scopes around it. */
 export interface DagContext {
@@ -270,10 +271,10 @@ function checkResumeAncestry(node: DagNode | IncludeDirective, scope: DagScope):
   if (input !== undefined) return sessionResumeInputError(node.id, input, scope.sessionInputs);
   const source = nodesById.get(sourceId) ?? eligibleResumeSources?.get(sourceId);
   if (source === undefined && enclosingNodes?.has(sourceId)) {
-    return `Node '${node.id}' context.resume source '${sourceId}' is not an upstream dependency of the loop_group`;
+    return `${resumeSubject(node)} source '${sourceId}' is not an upstream dependency of the loop_group`;
   }
   if (source === undefined) {
-    return `Node '${node.id}' context.resume references unknown node '${sourceId}'`;
+    return `${resumeSubject(node)} references unknown node '${sourceId}'`;
   }
   // An include names the session of the node its workflow returns. Expansion rebinds the
   // reference to that node and validates the flattened graph again, so the node it
@@ -282,10 +283,10 @@ function checkResumeAncestry(node: DagNode | IncludeDirective, scope: DagScope):
     const alias = scope.includeAliases?.get(sourceId);
     const found =
       alias === undefined ? `'${sourceId}'` : `'${alias}' (include returns '${sourceId}')`;
-    return `Node '${node.id}' context.resume source ${found} is not a session-producing command, prompt, or loop node`;
+    return `${resumeSubject(node)} source ${found} is not a session-producing command, prompt, or loop node`;
   }
   if (nodesById.has(sourceId) && !scope.transitiveDepsOf(node.id).has(sourceId)) {
-    return `Node '${node.id}' context.resume source '${sourceId}' is not an upstream dependency`;
+    return `${resumeSubject(node)} source '${sourceId}' is not an upstream dependency`;
   }
   return null;
 }

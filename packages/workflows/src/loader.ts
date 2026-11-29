@@ -51,7 +51,7 @@ import {
 } from './loader/provider-checks';
 import { validateDagStructure } from './loader/dag-structure';
 import { sessionInputNames } from './workflow-inputs';
-import { sessionValueError } from './loader/session-inputs';
+import { sessionValueError, unusedSessionInputWarnings } from './loader/session-inputs';
 import { locateYamlError, parseYaml } from './loader/yaml';
 import { resolveNamedSchemas, type PackParseContext } from './pack-schemas';
 
@@ -168,27 +168,36 @@ function parseWorkflowDocument(
   configuredEnvNames: ReadonlySet<string> | undefined,
   pack: PackParseContext | undefined
 ): ParseResult {
-  const reject = (error: string): ParseResult => ({
+  const reject = (error: string, workflowName?: string): ParseResult => ({
     workflow: null,
-    error: { filename, error, errorType: 'validation_error' },
+    error: {
+      filename,
+      error,
+      errorType: 'validation_error',
+      ...(workflowName !== undefined ? { workflowName } : {}),
+    },
   });
 
   const header = parseWorkflowHeader(raw, filename);
   if (typeof header === 'string') return reject(header);
+  // Once the header parses, an error keeps the authored name, so an include, a run or a
+  // child run that names this workflow reports why it failed rather than "not found".
+  const rejectNamed = (error: string): ParseResult => reject(error, header.name);
 
   const schemaError = resolveNamedSchemas(header.nodes, pack);
-  if (schemaError !== null) return reject(schemaError);
+  if (schemaError !== null) return rejectNamed(schemaError);
   const parsedNodes = parseDagNodes(header.nodes, filename);
-  if (typeof parsedNodes === 'string') return reject(parsedNodes);
+  if (typeof parsedNodes === 'string') return rejectNamed(parsedNodes);
   const { nodes: dagNodes, warnings: parseWarnings } = parsedNodes;
 
   const inputs = parseInputs(raw.inputs, filename);
-  if ('error' in inputs) return reject(inputs.error);
+  if ('error' in inputs) return rejectNamed(inputs.error);
   const sessionInputs = sessionInputNames(inputs.value);
   const graphError =
     sessionValueError(dagNodes, sessionInputs) ?? nodeGraphError(dagNodes, filename, sessionInputs);
-  if (graphError !== null) return reject(graphError);
+  if (graphError !== null) return rejectNamed(graphError);
 
+  parseWarnings.push(...unusedSessionInputWarnings(header.name, dagNodes, sessionInputs));
   collectConditionalJoinWarnings(dagNodes, parseWarnings);
   collectLegacyPauseWarnings(dagNodes, header.nodes, parseWarnings);
   warnInteractiveDeprecated(raw, header.name, filename, parseWarnings);
@@ -202,7 +211,7 @@ function parseWorkflowDocument(
     parseWarnings,
     inputs.value
   );
-  if (typeof fields === 'string') return reject(fields);
+  if (typeof fields === 'string') return rejectNamed(fields);
 
   collectUnknownWorkflowKeys(raw, header.name, parseWarnings);
 
@@ -212,7 +221,7 @@ function parseWorkflowDocument(
   parseWarnings.push(...words.warnings);
   const workflow = words.workflow;
   const contractError = workflowContractError(workflow, configuredEnvNames, parseWarnings);
-  if (contractError !== null) return reject(contractError);
+  if (contractError !== null) return rejectNamed(contractError);
 
   return {
     workflow,

@@ -11,6 +11,7 @@ import {
 } from '../schemas';
 import { getLog } from './log';
 import { parseWholeInputsRef } from '../output-ref';
+import { resumeSubject } from './session-inputs';
 
 // Provider identity is validated at load time, both at the workflow level and per node.
 // Model strings are NOT validated — they pass through to the SDK at run time, which is the
@@ -103,7 +104,7 @@ function sessionConsumerError(
     sourceProvider !== undefined &&
     consumerProvider !== sourceProvider
   ) {
-    return `Node '${node.id}' context.resume source '${sourceEntry.node.id}' uses provider '${sourceProvider}', but the consumer uses '${consumerProvider}'`;
+    return `${resumeSubject(node)} source '${sourceEntry.node.id}' uses provider '${sourceProvider}', but the consumer uses '${consumerProvider}'`;
   }
 
   const knownProvider = consumerProvider ?? sourceProvider;
@@ -112,7 +113,7 @@ function sessionConsumerError(
     const caps = knownDescriptor.capabilities;
     if (!caps.sessionResume || caps.sessionFork !== true) {
       const source = sourceEntry === undefined ? '' : ` source '${sourceEntry.node.id}'`;
-      return `Node '${node.id}' context.resume${source} requires immutable session forks, but provider '${knownProvider}' does not support sessionFork`;
+      return `${resumeSubject(node)}${source} requires immutable session forks, but provider '${knownProvider}' does not support sessionFork`;
     }
   }
   return null;

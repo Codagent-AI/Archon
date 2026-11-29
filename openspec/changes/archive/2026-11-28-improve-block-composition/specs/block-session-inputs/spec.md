@@ -37,6 +37,15 @@ Naming a non-session input in `context.resume` SHALL be a load error.
 - **WHEN** a block node has `context: { resume: $INPUTS.mode }` and `mode` is not a session input
 - **THEN** the block fails to load with an error saying `mode` is not a session input
 
+### Requirement: An unused session input is warned about
+A block that declares a session input no node resumes, and that no include passes on to another
+session input, SHALL load with a warning naming that input. The input stays required.
+
+#### Scenario: No node resumes the session input
+- **WHEN** a block declares session input `implementor` and no node or include names
+  `$INPUTS.implementor`
+- **THEN** the block loads with a warning that `implementor` is never resumed
+
 ### Requirement: A session input is never read as a value
 A session input SHALL NOT be readable as a value anywhere. Naming it in a prompt, a `when:`
 (including an `include:` line's), a binding, any value inside a `with:`, a command file's body, a
