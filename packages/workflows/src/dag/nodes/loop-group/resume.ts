@@ -110,11 +110,10 @@ export function readLoopGroupResume(
   const answered =
     (isEscalatedWaitResume && loopOwnedWaitMeta?.kind === 'attention') ||
     (isLegacyInteractiveLoopResume && feedbackGiven);
-  // A round that already started keeps the authorization it had: an interrupted resume that
-  // re-runs it must not exhaust the group at max_iterations. A finished round moves on to
-  // round + 1, which still needs a fresh answer.
-  const rerunRound = interruptedRound?.done === false ? interruptedRound.iteration : 0;
-  const maxIterations = Math.max(node.loop_group.max_iterations, rerunRound);
+  // The limit is at least the round the run reached: an answer authorized that round, so a
+  // failed or killed round re-runs, and a finished one reports the limit it ran under.
+  // Round + 1 still starts above it and needs a fresh answer.
+  const maxIterations = Math.max(node.loop_group.max_iterations, interruptedRound?.iteration ?? 0);
   return {
     loopGateMeta,
     loopOwnedWaitMeta,
