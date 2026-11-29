@@ -202,6 +202,10 @@ COPY docker-entrypoint.sh /usr/local/bin/
 RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh \
     && chmod +x /usr/local/bin/docker-entrypoint.sh
 
+# Bind all interfaces inside the container so the published port reaches it.
+# Without HOST the server listens on loopback only, which Docker cannot forward to.
+ENV HOST=0.0.0.0
+
 # Default port (matches .env.example PORT=3000)
 EXPOSE 3000
 

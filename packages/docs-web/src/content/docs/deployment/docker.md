@@ -149,6 +149,7 @@ CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-xxxxx
 | Variable | Default in Docker | Purpose |
 |---|---|---|
 | `PORT` | `3000` | App port, published on the host. Local development defaults to 3090. |
+| `HOST` | `0.0.0.0` | Bind address inside the container. The image sets it so the published port reaches the app. Outside Docker the default is `127.0.0.1`. |
 | `DOMAIN` | none | Public hostname. Required for `--profile cloud`. |
 | `DATABASE_URL` | unset (SQLite) | PostgreSQL connection string. |
 | `POSTGRES_PORT` | `5432` | Host port for the PostgreSQL container, bound to `127.0.0.1`. |

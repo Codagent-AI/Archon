@@ -4,6 +4,7 @@ import {
   calculatePortOffset,
   getPort,
   isPortAvailable,
+  resolveBindHost,
   resolveWorktreePort,
 } from './port-allocation';
 
@@ -226,3 +227,50 @@ describe('resolveWorktreePort', () => {
 // 4. Multiple worktrees: Start in 2+ worktrees → different ports
 // 5. Colliding worktrees: occupy a worktree's hashed port, start it → "worktree_port_reallocated"
 // 6. Invalid PORT: `PORT=abc bun dev` → should exit with error message
+
+describe('resolveBindHost', () => {
+  it('binds loopback when HOST is unset and the login does not gate the API', () => {
+    expect(resolveBindHost({})).toEqual({
+      hostname: '127.0.0.1',
+      source: 'loopback_default',
+    });
+  });
+
+  it('binds all interfaces when HOST is unset and the login gates the API', () => {
+    expect(resolveBindHost({ DATABASE_URL: 'postgres://x', BETTER_AUTH_SECRET: 's' })).toEqual({
+      hostname: '0.0.0.0',
+      source: 'api_gated',
+    });
+  });
+
+  it('binds loopback when web auth is on but the API is not gated', () => {
+    expect(
+      resolveBindHost({
+        DATABASE_URL: 'postgres://x',
+        BETTER_AUTH_SECRET: 's',
+        ARCHON_WEB_AUTH_REQUIRED: 'false',
+      }).source
+    ).toBe('loopback_default');
+  });
+
+  it('lets HOST win, gated or not', () => {
+    expect(resolveBindHost({ HOST: '0.0.0.0' })).toEqual({
+      hostname: '0.0.0.0',
+      source: 'HOST',
+    });
+    expect(
+      resolveBindHost({
+        HOST: '127.0.0.1',
+        DATABASE_URL: 'postgres://x',
+        BETTER_AUTH_SECRET: 's',
+      })
+    ).toEqual({
+      hostname: '127.0.0.1',
+      source: 'HOST',
+    });
+  });
+
+  it('treats an empty HOST as unset', () => {
+    expect(resolveBindHost({ HOST: '' }).source).toBe('loopback_default');
+  });
+});

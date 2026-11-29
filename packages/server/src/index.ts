@@ -97,7 +97,8 @@ import {
 import { selectGitHubAuthMode } from '@archon/core/utils/github-auth-mode';
 import { closeAuth, isWebAuthEnabled, assertWebAuthAtBoot } from './auth';
 // From the pure config module: tests mock './auth', and the header name must stay real.
-import { webAuthHeaderName } from './auth/config';
+import { isApiGateEnabled, webAuthHeaderName } from './auth/config';
+import { resolveBindHost, type BindHostSource } from '@archon/core/utils/port-allocation';
 import {
   NO_PLATFORM_ADAPTERS,
   giteaEnv,
@@ -235,6 +236,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
   assertWebAuthAtBoot();
 
   const app = new OpenAPIHono({ defaultHook: validationErrorHook });
+  const bind = resolveBindHost();
+  const hostname = bind.hostname;
   const port = opts.port ?? (await getPort());
   const resourceStarts = await createResourceStarts();
   const api = registerServerRoutes(app, {
@@ -249,7 +252,6 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     commit: await readArchonCommit(),
   });
 
-  const hostname = process.env.HOST || '0.0.0.0';
   assertInternalEndpointBind(hostname, adapters.githubAppAuthProvider);
   warnWebAuthHeaderTrust(hostname);
 
@@ -263,7 +265,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
   if (server.port === undefined) throw new Error('Server is listening without a TCP port');
   // Children must use the bound socket, including explicit overrides and worktree ports.
   process.env.ARCHON_PORT = String(server.port);
-  getLog().info({ port: server.port, hostname }, 'server_listening');
+  getLog().info({ port: server.port, hostname, bindSource: bind.source }, 'server_listening');
+  logBindReachability(hostname, bind.source, server.port);
 
   // Telegram starts after the listener (skipped in CLI serve mode).
   const telegram = opts.skipPlatformAdapters ? null : await startTelegramAdapter(adapterContext);
@@ -574,6 +577,37 @@ async function createResourceStarts(): Promise<{
 
 const isLoopbackHost = (hostname: string): boolean =>
   hostname === '127.0.0.1' || hostname === 'localhost';
+
+/**
+ * Say, in one line, who can reach the server and why. The usual question is
+ * "why can't I open it from my phone": the answer is the bind address and what
+ * chose it.
+ */
+function logBindReachability(hostname: string, source: BindHostSource, port: number): void {
+  const reason =
+    source === 'HOST'
+      ? 'HOST is set'
+      : source === 'api_gated'
+        ? 'the login gates the API and HOST is not set'
+        : 'HOST is not set and the login does not gate the API';
+  if (isLoopbackHost(hostname)) {
+    getLog().info(
+      { hostname, port, bindSource: source },
+      `server_bind: ${hostname}:${String(port)} is reachable from this machine only (${reason}). ` +
+        'To reach it from other devices, set HOST=0.0.0.0. Without a login, anyone on that network can drive your runs; the login needs Postgres (DATABASE_URL and BETTER_AUTH_SECRET).'
+    );
+  } else if (!isApiGateEnabled()) {
+    getLog().warn(
+      { hostname, port, bindSource: source },
+      `server_bind: ${hostname}:${String(port)} is reachable from the network (${reason}) and the login does not gate the API, so anyone who can reach it can answer or approve runs.`
+    );
+  } else {
+    getLog().info(
+      { hostname, port, bindSource: source },
+      `server_bind: ${hostname}:${String(port)} is reachable from the network (${reason}); the login gates the API.`
+    );
+  }
+}
 
 /**
  * Security guardrail: /internal/git-credential hands out live installation
