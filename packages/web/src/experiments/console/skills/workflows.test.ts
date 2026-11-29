@@ -1,12 +1,5 @@
 import { describe, test, expect, afterEach } from 'bun:test';
-import {
-  getWorkflowGraph,
-  listWorkflows,
-  loadWorkflow,
-  saveWorkflow,
-  validateWorkflow,
-} from './workflows';
-import type { WireWorkflowDefinition } from '../builder/types';
+import { getWorkflowGraph, listWorkflows, loadWorkflow } from './workflows';
 
 describe('listWorkflows — declared inputs survive the wire mapping (#2554)', () => {
   const originalFetch = globalThis.fetch;
@@ -142,43 +135,4 @@ describe('loadWorkflow', () => {
 
     await expect(loadWorkflow('assist', '/repo')).rejects.toThrow('authored');
   });
-});
-
-test('validates and saves a renamed draft using the original workflow identity', async () => {
-  const originalFetch = globalThis.fetch;
-  const calls: { url: string; body: unknown }[] = [];
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    calls.push({ url: String(input), body: JSON.parse(String(init?.body)) });
-    return Response.json(
-      init?.method === 'POST'
-        ? { valid: true }
-        : { filename: 'pack/original/flow.yaml', source: 'project', renamedInPlace: true }
-    );
-  }) as typeof fetch;
-  try {
-    const definition: WireWorkflowDefinition = {
-      name: 'renamed',
-      description: 'Edited',
-      nodes: [{ id: 'check', prompt: 'Check', output_format: 'result' }],
-    };
-    const target = { cwd: '/repo', source: 'project' } as const;
-    expect(await validateWorkflow(definition, { ...target, name: 'original' })).toEqual({
-      valid: true,
-    });
-    expect(
-      await saveWorkflow('renamed', definition, { ...target, renameFrom: 'original' })
-    ).toMatchObject({ renamedInPlace: true, definition });
-    expect(calls).toEqual([
-      {
-        url: '/api/workflows/validate?cwd=%2Frepo&source=project&name=original',
-        body: { definition },
-      },
-      {
-        url: '/api/workflows/renamed?cwd=%2Frepo&source=project&renameFrom=original',
-        body: { definition },
-      },
-    ]);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
 });

@@ -22,7 +22,6 @@ import {
   blockingErrors,
   clientIssue,
   errorToIssues,
-  isReadOnlySource,
   isValidWorkflowName,
   planRename,
   renameReasonMessage,
@@ -97,7 +96,7 @@ export function useBuilderActions({
 }: BuilderActionsInput): BuilderActions {
   const doSave = useCallback(async (): Promise<void> => {
     if (currentWorkflow === null || cwd === undefined || name === undefined) return;
-    // Keep the authored name aligned with the builder route.
+    // Force the in-YAML name to match the route name so filename and `name:` stay in sync.
     const draft: BuilderWorkflowDefinition = { ...toWorkflowDefinition(currentWorkflow), name };
 
     const blocking = blockingErrors(runValidation(currentWorkflow));
@@ -113,15 +112,17 @@ export function useBuilderActions({
 
     setBusy(true);
     try {
-      const target = { cwd, source: saveTargetFor(effectiveSource) };
-      const validation = await validateWorkflow(draft, isCreateMode ? {} : { ...target, name });
+      const validation = await validateWorkflow(draft);
       if (!validation.valid) {
         setServerIssues(validationFailureToIssues(validation.errors));
         return;
       }
       // The server validated this exact draft against the workflow wire schema.
       const definition = draft as WireWorkflowDefinition;
-      const saved = await saveWorkflow(name, definition, target);
+      const saved = await saveWorkflow(name, definition, {
+        cwd,
+        source: saveTargetFor(effectiveSource),
+      });
       setServerIssues([]);
       setDirty(false);
       setSourceOverride(saved.source);
@@ -187,27 +188,20 @@ export function useBuilderActions({
         ...toWorkflowDefinition(currentWorkflow),
         name: to,
       };
-      const target = { cwd, source: saveTargetFor(effectiveSource) };
-      const copy = isReadOnlySource(effectiveSource);
-      const validation = await validateWorkflow(draft, copy ? {} : { ...target, name });
+      const validation = await validateWorkflow(draft);
       if (!validation.valid) {
         setServerIssues(validationFailureToIssues(validation.errors));
         return;
       }
       // The server validated this exact draft against the workflow wire schema.
       const definition = draft as WireWorkflowDefinition;
-      const saved = await saveWorkflow(to, definition, {
-        ...target,
-        ...(copy ? {} : { renameFrom: name }),
-      });
+      // New-then-old: the new file is authoritative even if the old delete fails.
+      await saveWorkflow(to, definition, { cwd, source: saveTargetFor(effectiveSource) });
       let notices: Issue[] = [];
-      if (!copy && !saved.renamedInPlace) {
-        // Flat workflows still create the new file first so a failed delete can be retried.
-        try {
-          await deleteWorkflow(name, target);
-        } catch (delErr) {
-          notices = [renameDeleteFailed(name, to, delErr)];
-        }
+      try {
+        await deleteWorkflow(name, { cwd, source: saveTargetFor(effectiveSource) });
+      } catch (delErr) {
+        notices = [renameDeleteFailed(name, to, delErr)];
       }
       invalidate(K.workflows(cwd));
       invalidate(K.workflow(cwd, name));

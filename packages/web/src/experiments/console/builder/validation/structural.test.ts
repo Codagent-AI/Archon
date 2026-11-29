@@ -139,31 +139,6 @@ describe('validateStructural', () => {
     }
   });
 
-  test.each([
-    ['done', []],
-    [' ', ['loop.until_field']],
-  ] as const)(
-    'leaves named schema properties to server validation for until_field %j',
-    (untilField, fields) => {
-      const issues = validateStructural(
-        wf([
-          {
-            id: 'loop',
-            variant: 'loop',
-            base: { output_format: 'review-result' },
-            data: {
-              prompt: 'Review',
-              max_iterations: 5,
-              fresh_context: false,
-              until_field: untilField,
-            },
-          },
-        ])
-      );
-      expect(issues.map(issue => issue.path.field)).toEqual([...fields]);
-    }
-  );
-
   test('a blank channel is flagged even when its sibling is valid', () => {
     // The at-least-one rule only fires when NO channel is declared, so these two
     // shapes are caught by the per-channel checks. Both are broken at runtime:

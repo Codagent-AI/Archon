@@ -47,7 +47,6 @@ import {
   validateWorkflowResponseSchema,
   getWorkflowResponseSchema,
   saveWorkflowBodySchema,
-  saveWorkflowResponseSchema,
   deleteWorkflowResponseSchema,
   commandListResponseSchema,
   workflowSourceSchema,
@@ -58,12 +57,6 @@ type WorkflowSource = z.infer<typeof workflowSourceSchema>;
 const cwdQuerySchema = z.object({ cwd: z.string().optional() });
 const workflowTargetQuerySchema = cwdQuerySchema.extend({
   source: z.enum(['project', 'global']).optional(),
-});
-const validateWorkflowQuerySchema = workflowTargetQuerySchema.extend({
-  name: z.string().refine(isValidWorkflowName, 'Invalid workflow name').optional(),
-});
-const saveWorkflowQuerySchema = workflowTargetQuerySchema.extend({
-  renameFrom: z.string().refine(isValidWorkflowName, 'Invalid workflow name').optional(),
 });
 
 const getWorkflowsRoute = createRoute({
@@ -88,7 +81,6 @@ const validateWorkflowRoute = createRoute({
   tags: ['Workflows'],
   summary: 'Validate a workflow definition without saving',
   request: {
-    query: validateWorkflowQuerySchema,
     body: {
       content: { 'application/json': { schema: validateWorkflowBodySchema } },
       required: true,
@@ -131,12 +123,12 @@ const saveWorkflowRoute = createRoute({
   summary: 'Save (create or update) a workflow',
   request: {
     params: z.object({ name: z.string() }),
-    query: saveWorkflowQuerySchema,
+    query: workflowTargetQuerySchema,
     body: { content: { 'application/json': { schema: saveWorkflowBodySchema } }, required: true },
   },
   responses: {
     200: {
-      content: { 'application/json': { schema: saveWorkflowResponseSchema } },
+      content: { 'application/json': { schema: getWorkflowResponseSchema } },
       description: 'Saved workflow',
     },
     400: jsonError('Bad request'),
@@ -218,7 +210,7 @@ interface WorkflowTarget {
 function findTargetWorkflow(target: WorkflowTarget, name: string): Promise<RawWorkflowFile | null> {
   return target.projectRoot !== undefined && !isBundledWorkflowsRoot(target.dir)
     ? findProjectWorkflowAt(target.projectRoot, name)
-    : findWorkflowAt(target.dir, name, target.source);
+    : findWorkflowAt(target.dir, name);
 }
 
 async function resolveWorkflowTarget(
@@ -357,7 +349,7 @@ function workflowLookups(name: string, workingDir: string | undefined): Workflow
         event: 'workflow.fetch_home_failed',
         message: 'Failed to read home-scoped workflow',
       },
-      find: () => findWorkflowAt(getHomeWorkflowsPath(), name, 'global'),
+      find: () => findWorkflowAt(getHomeWorkflowsPath(), name),
     },
     {
       source: 'bundled',
@@ -373,7 +365,7 @@ function workflowLookups(name: string, workingDir: string | undefined): Workflow
         event: 'workflow.fetch_default_failed',
         message: 'Failed to read default workflow',
       },
-      find: () => findPackagedWorkflowAt(getBundledWorkflowsPath(), name, 'bundled'),
+      find: () => findPackagedWorkflowAt(getBundledWorkflowsPath(), name),
     });
   }
   return lookups;
@@ -417,16 +409,11 @@ async function saveWorkflowFile(
   c: Context,
   name: string,
   target: WorkflowTarget,
-  definition: z.infer<typeof saveWorkflowBodySchema>['definition'],
-  existing: RawWorkflowFile | null,
-  renamedInPlace = false
+  definition: z.infer<typeof saveWorkflowBodySchema>['definition']
 ): Promise<Response> {
+  const existing = await findTargetWorkflow(target, name);
   if (existing?.packaged === true && isBundledWorkflowsRoot(target.dir)) {
     return apiError(c, 400, `Cannot overwrite bundled default workflow: ${name}`);
-  }
-  const packContext = existing?.packaged ? existing.packContext : undefined;
-  if (packContext instanceof Error) {
-    return apiError(c, 400, 'Workflow definition is invalid', packContext.message);
   }
   const filePath = existing?.absolutePath ?? join(target.dir, `${name}.yaml`);
 
@@ -449,13 +436,7 @@ async function saveWorkflowFile(
     return apiError(c, 400, 'Failed to serialize workflow definition');
   }
 
-  const parsed = parseWorkflow(
-    yamlContent,
-    `${name}.yaml`,
-    providerRegistry,
-    undefined,
-    packContext
-  );
+  const parsed = parseWorkflow(yamlContent, `${name}.yaml`, providerRegistry);
   if (parsed.error) {
     return apiError(c, 400, 'Workflow definition is invalid', parsed.error.error);
   }
@@ -468,28 +449,7 @@ async function saveWorkflowFile(
     workflow: parsed.workflow,
     filename: existing?.filename ?? `${name}.yaml`,
     source: target.source,
-    ...(renamedInPlace ? { renamedInPlace: true } : {}),
   });
-}
-
-async function saveWorkflow(
-  c: Context,
-  name: string,
-  target: WorkflowTarget,
-  definition: z.infer<typeof saveWorkflowBodySchema>['definition'],
-  renameFrom: string | undefined
-): Promise<Response> {
-  const existing = await findTargetWorkflow(target, name);
-  if (renameFrom === undefined) return saveWorkflowFile(c, name, target, definition, existing);
-  if (definition.name !== name) return apiError(c, 400, 'Rename must use the destination name');
-  if (existing !== null) return apiError(c, 400, `Workflow already exists: ${name}`);
-
-  const original = await findTargetWorkflow(target, renameFrom);
-  if (original === null) return apiError(c, 400, `Workflow not found: ${renameFrom}`);
-  // The folder owns the workflow's commands and scripts. Keep it with the renamed definition.
-  return original.packaged
-    ? saveWorkflowFile(c, name, target, definition, original, true)
-    : saveWorkflowFile(c, name, target, definition, null);
 }
 
 /**
@@ -590,7 +550,6 @@ export function registerWorkflowDefinitionRoutes(app: OpenAPIHono): void {
   // MUST be registered before GET /api/workflows/:name so "validate" is not treated as :name
   registerOpenApiRoute(validateWorkflowRoute, async c => {
     const { definition } = getValidatedBody(c, validateWorkflowBodySchema);
-    const query = getValidatedQuery(c, validateWorkflowQuerySchema);
 
     let yamlContent: string;
     try {
@@ -602,32 +561,13 @@ export function registerWorkflowDefinitionRoutes(app: OpenAPIHono): void {
     }
 
     try {
-      let file: RawWorkflowFile | null = null;
-      if (query.name !== undefined) {
-        const target = await resolveWorkflowTarget(query);
-        if ('error' in target) return apiError(c, 400, target.error);
-        file = await findTargetWorkflow(target, query.name);
-      }
-      const packContext = file?.packaged ? file.packContext : undefined;
-      if (packContext instanceof Error) {
-        return c.json({ valid: false, errors: [packContext.message] });
-      }
-      const result = parseWorkflow(
-        yamlContent,
-        file?.filename ?? 'validate-input.yaml',
-        providerRegistry,
-        undefined,
-        packContext
-      );
+      const result = parseWorkflow(yamlContent, 'validate-input.yaml', providerRegistry);
 
       if (result.error) {
         return c.json({ valid: false, errors: [result.error.error] });
       }
       return c.json({ valid: true });
     } catch (error) {
-      if (error instanceof PackagedWorkflowFolderError) {
-        return c.json({ valid: false, errors: [error.message] });
-      }
       const err = error instanceof Error ? error : new Error(String(error));
       getLog().error({ err }, 'workflow.validate_failed');
       return apiError(c, 500, 'Failed to validate workflow');
@@ -659,13 +599,12 @@ export function registerWorkflowDefinitionRoutes(app: OpenAPIHono): void {
       return apiError(c, 400, 'Invalid workflow name');
     }
 
-    const query = getValidatedQuery(c, saveWorkflowQuerySchema);
-    const target = await resolveWorkflowTarget(query);
+    const target = await resolveWorkflowTarget(getValidatedQuery(c, workflowTargetQuerySchema));
     if ('error' in target) return apiError(c, 400, target.error);
 
     const { definition } = getValidatedBody(c, saveWorkflowBodySchema);
     try {
-      return await saveWorkflow(c, name, target, definition, query.renameFrom);
+      return await saveWorkflowFile(c, name, target, definition);
     } catch (error) {
       if (error instanceof PackagedWorkflowFolderError) {
         return apiError(c, 500, 'Failed to save workflow', error.message);

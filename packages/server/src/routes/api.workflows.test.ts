@@ -11,7 +11,7 @@ import * as packLayout from '@archon/workflows/pack-layout';
 import { removeTempTree } from '@archon/paths/test-utils';
 import { validationErrorHook } from './openapi-defaults';
 import { makeTestWorkflow, makeTestWorkflowWithSource } from '@archon/workflows/test-utils';
-import { parseWorkflow, parseYaml } from '@archon/workflows/loader';
+import { parseYaml } from '@archon/workflows/loader';
 import { workflowLoadErrorSchema } from './schemas/workflow.schemas';
 
 /** Test app factory: includes defaultHook to format validation errors as { error: string }. */
@@ -35,20 +35,21 @@ const mockDiscoverWorkflows = mock(async (_cwd: string | null) => ({
   ],
 }));
 
-const realParseWorkflow = parseWorkflow;
-const stubParseWorkflow: typeof parseWorkflow = (content: string) => {
-  const raw = parseYaml(content);
-  const name =
-    raw !== null && typeof raw === 'object' && 'name' in raw && typeof raw.name === 'string'
-      ? raw.name
-      : 'test';
-  return {
-    workflow: makeTestWorkflow({ name, description: 'Test workflow' }),
-    error: null,
-    warnings: [],
-  };
-};
-const mockParseWorkflow = mock(stubParseWorkflow);
+// Default: returns a valid workflow. Use mockReturnValueOnce in tests that need a parse failure.
+const mockParseWorkflow = mock<typeof import('@archon/workflows/loader')['parseWorkflow']>(
+  (content: string, _filename: string) => {
+    const raw = parseYaml(content);
+    const name =
+      raw !== null && typeof raw === 'object' && 'name' in raw && typeof raw.name === 'string'
+        ? raw.name
+        : 'test';
+    return {
+      workflow: makeTestWorkflow({ name, description: 'Test workflow' }),
+      error: null,
+      warnings: [],
+    };
+  }
+);
 
 const mockLoadRepoConfig = mock(
   async (_repoPath: string) => ({}) as { recommendedWorkflows?: string[] }
@@ -2246,261 +2247,4 @@ describe('GET /api/commands', () => {
       }
     }
   );
-});
-
-test('CHECK-18 CHECK-20 CHECK-21 INTEG-5 packaged file reads and saves validate named schemas', async () => {
-  const { mkdtemp } = await import('fs/promises');
-  const root = await mkdtemp(join(tmpdir(), 'archon-server-pack-schema-'));
-  const pack = join(root, '.archon', 'workflows', 'pack');
-  const file = join(pack, 'flow', 'flow.yaml');
-  const schemas = join(pack, '.shared', 'schemas');
-  const schema = { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] };
-  const definition = {
-    name: 'flow',
-    description: 'First',
-    nodes: [
-      {
-        id: 'resolve',
-        loop: { prompt: 'Check', until_field: 'ok', max_iterations: 3 },
-        output_format: 'check',
-      },
-    ],
-  };
-  mockParseWorkflow.mockImplementation(realParseWorkflow);
-  try {
-    await mkdir(dirname(file), { recursive: true });
-    await mkdir(schemas, { recursive: true });
-    await writeFile(file, JSON.stringify(definition));
-    await writeFile(join(schemas, 'check.yaml'), JSON.stringify(schema));
-    await writeFile(join(schemas, 'unused.yaml'), 'type: [');
-    const app = createTestApp();
-    registerApiRoutes(app, {} as WebAdapter, {} as ConversationLockManager);
-    const url = `/api/workflows/flow?cwd=${encodeURIComponent(root)}`;
-    const request = async (method: string, target: string, data?: unknown) => {
-      mockListCodebases.mockImplementationOnce(async () => [{ default_cwd: root }]);
-      return app.request(target, {
-        method,
-        ...(data === undefined
-          ? {}
-          : {
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ definition: data }),
-            }),
-      });
-    };
-    const read = await request('GET', url);
-    expect(read.status).toBe(200);
-    expect(await read.json()).toMatchObject({
-      authored: definition,
-      workflow: { nodes: [{ output_format: schema }] },
-    });
-    const draft = { ...definition, description: 'Saved' };
-    const validateUrl = `/api/workflows/validate?name=flow&source=project&cwd=${encodeURIComponent(root)}`;
-    const validated = await request('POST', validateUrl, draft);
-    expect(validated.status).toBe(200);
-    expect(await validated.json()).toEqual({ valid: true });
-    const wrongField = await request('POST', validateUrl, {
-      ...draft,
-      nodes: [{ ...draft.nodes[0], loop: { ...draft.nodes[0].loop, until_field: 'missing' } }],
-    });
-    expect(wrongField.status).toBe(200);
-    expect(await wrongField.json()).toMatchObject({
-      valid: false,
-      errors: [expect.stringContaining('output_format properties')],
-    });
-    const saved = await request('PUT', url, draft);
-    expect(saved.status).toBe(200);
-    expect(await saved.json()).toMatchObject({ workflow: { nodes: [{ output_format: schema }] } });
-    const before = await readFile(file, 'utf8');
-    expect(parseYaml(before)).toMatchObject({ nodes: [{ output_format: 'check' }] });
-    const missing = await request('PUT', url, {
-      ...definition,
-      nodes: [{ ...definition.nodes[0], output_format: 'missing' }],
-    });
-    expect(missing.status).toBe(400);
-    expect(await missing.text()).toContain('.shared/schemas/missing.yaml');
-    expect(await readFile(file, 'utf8')).toBe(before);
-
-    const declaration = join(pack, '.pack', 'pack.yaml');
-    await mkdir(dirname(declaration), { recursive: true });
-    await writeFile(declaration, 'settings: [');
-    const invalidValidation = await request('POST', validateUrl, draft);
-    expect(await invalidValidation.json()).toMatchObject({
-      valid: false,
-      errors: [expect.stringContaining('.pack/pack.yaml')],
-    });
-    const invalidPack = await request('PUT', url, { ...definition, description: 'Cannot save' });
-    expect(invalidPack.status).toBe(400);
-    expect(await invalidPack.text()).toContain('.pack/pack.yaml');
-    expect(await readFile(file, 'utf8')).toBe(before);
-
-    const unpackaged = await app.request('/api/workflows/validate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ definition }),
-    });
-    expect(await unpackaged.text()).toContain('named schemas need a packaged workflow');
-  } finally {
-    mockParseWorkflow.mockImplementation(stubParseWorkflow);
-    await removeTempTree(root);
-  }
-});
-
-test('CHECK-21 validates and renames a home pack workflow in its original folder', async () => {
-  const { mkdtemp } = await import('fs/promises');
-  const root = await mkdtemp(join(tmpdir(), 'archon-server-rename-pack-'));
-  const home = spyOn(archonPaths, 'getHomeWorkflowsPath').mockReturnValue(root);
-  const pack = join(root, 'pack');
-  const file = join(pack, 'flow', 'flow.yaml');
-  const schemaFile = join(pack, '.shared', 'schemas', 'result.yaml');
-  const schema = { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] };
-  const definition = {
-    name: 'flow',
-    description: 'Fixture',
-    nodes: [{ id: 'check', prompt: 'Check', output_format: 'result' }],
-  };
-  mockParseWorkflow.mockImplementation(realParseWorkflow);
-  try {
-    await mkdir(dirname(file), { recursive: true });
-    await mkdir(dirname(schemaFile), { recursive: true });
-    await writeFile(file, JSON.stringify(definition));
-    await writeFile(schemaFile, JSON.stringify(schema));
-    await writeFile(join(dirname(file), 'notes.md'), 'Keep workflow-local files');
-
-    const app = createTestApp();
-    registerApiRoutes(app, {} as WebAdapter, {} as ConversationLockManager);
-    const request = (method: string, url: string, data: unknown) =>
-      app.request(url, {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ definition: data }),
-      });
-    const renamed = { ...definition, name: 'renamed' };
-    const validation = await request(
-      'POST',
-      '/api/workflows/validate?source=global&name=flow',
-      renamed
-    );
-    expect(await validation.json()).toEqual({ valid: true });
-
-    const collision = join(root, 'renamed.yaml');
-    await writeFile(collision, JSON.stringify(renamed));
-    const url = '/api/workflows/renamed?source=global&renameFrom=flow';
-    const rejected = await request('PUT', url, renamed);
-    expect(rejected.status).toBe(400);
-    expect(await rejected.text()).toContain('Workflow already exists');
-    expect(parseYaml(await readFile(file, 'utf8'))).toEqual(definition);
-    await rm(collision);
-
-    const saved = await request('PUT', url, renamed);
-    expect(saved.status).toBe(200);
-    expect(await saved.json()).toMatchObject({
-      filename: 'pack/flow/flow.yaml',
-      renamedInPlace: true,
-      workflow: { name: 'renamed', nodes: [{ output_format: schema }] },
-    });
-    expect(parseYaml(await readFile(file, 'utf8'))).toEqual(renamed);
-    expect(await readFile(join(dirname(file), 'notes.md'), 'utf8')).toBe(
-      'Keep workflow-local files'
-    );
-    mockListCodebases.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
-    expect((await app.request('/api/workflows/flow')).status).toBe(404);
-    expect(await (await app.request('/api/workflows/renamed')).json()).toMatchObject({
-      authored: renamed,
-      source: 'global',
-    });
-  } finally {
-    mockParseWorkflow.mockImplementation(stubParseWorkflow);
-    home.mockRestore();
-    await removeTempTree(root);
-  }
-});
-
-test('CHECK-21 INTEG-5 confines an unreadable schema directory to its pack workflows', async () => {
-  const { mkdtemp } = await import('fs/promises');
-  const root = await mkdtemp(join(tmpdir(), 'archon-server-unreadable-schema-'));
-  const workflows = join(root, '.archon', 'workflows');
-  const global = join(root, 'global');
-  const home = spyOn(archonPaths, 'getHomeWorkflowsPath').mockReturnValue(global);
-  const definition = (name: string) => ({
-    name,
-    description: 'Fixture',
-    nodes: [{ id: 'node', prompt: 'Check' }],
-  });
-  async function write(path: string, content: string) {
-    await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, content);
-  }
-  const badSchemas = join(workflows, 'aaa-broken', '.shared', 'schemas');
-  try {
-    await write(badSchemas, 'regular file');
-    await write(
-      join(workflows, 'aaa-broken', 'folder', 'definition.yaml'),
-      JSON.stringify(definition('broken'))
-    );
-    await write(
-      join(workflows, 'healthy', 'folder', 'healthy.yaml'),
-      JSON.stringify(definition('healthy'))
-    );
-    await write(join(global, 'home.yaml'), JSON.stringify(definition('home')));
-    const app = createTestApp();
-    registerApiRoutes(app, {} as WebAdapter, {} as ConversationLockManager);
-    const request = (name: string, method = 'GET') => {
-      mockListCodebases.mockImplementationOnce(async () => [{ default_cwd: root }]);
-      return app.request(`/api/workflows/${name}?cwd=${encodeURIComponent(root)}`, {
-        method,
-        ...(method === 'PUT'
-          ? {
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ definition: { ...definition(name), description: 'Changed' } }),
-            }
-          : {}),
-      });
-    };
-    expect((await request('healthy')).status).toBe(200);
-    expect((await request('healthy', 'PUT')).status).toBe(200);
-    expect((await request('healthy', 'DELETE')).status).toBe(200);
-    expect(await (await request('home')).json()).toMatchObject({ source: 'global' });
-    expect(await (await request('archon-review')).json()).toMatchObject({ source: 'bundled' });
-    for (const method of ['GET', 'PUT', 'DELETE']) {
-      const response = await request('broken', method);
-      expect(response.status).toBe(500);
-      const detail = JSON.stringify(await response.json());
-      expect(detail).toContain('Cannot read schema folder');
-      expect(detail).toContain('aaa-broken');
-    }
-    mockListCodebases.mockResolvedValueOnce([{ default_cwd: root }]);
-    const validation = await app.request(
-      `/api/workflows/validate?name=broken&cwd=${encodeURIComponent(root)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ definition: definition('broken') }),
-      }
-    );
-    expect(validation.status).toBe(200);
-    expect(await validation.json()).toMatchObject({
-      valid: false,
-      errors: [expect.stringContaining(badSchemas)],
-    });
-    await write(
-      join(root, 'archon-plugin.json'),
-      JSON.stringify({
-        schemaVersion: 1,
-        kind: 'workflow-pack',
-        name: 'source-pack',
-        description: 'Fixture',
-        entrypoints: { flow: 'flow/flow.yaml' },
-      })
-    );
-    await write(join(root, 'flow', 'flow.yaml'), JSON.stringify(definition('source-flow')));
-    await write(join(root, '.shared', 'schemas'), 'regular file');
-    await write(join(workflows, 'flat.yaml'), JSON.stringify(definition('flat')));
-    expect((await request('flat')).status).toBe(200);
-    expect((await request('flat', 'PUT')).status).toBe(200);
-    expect((await request('flat', 'DELETE')).status).toBe(200);
-  } finally {
-    home.mockRestore();
-    await removeTempTree(root);
-  }
 });

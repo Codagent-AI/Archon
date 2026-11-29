@@ -103,8 +103,8 @@ export async function loadWorkflow(name: string, cwd: string): Promise<WorkflowL
 export async function saveWorkflow(
   name: string,
   definition: WireWorkflowDefinition,
-  opts: { cwd: string; source: WorkflowSaveSource; renameFrom?: string }
-): Promise<LoadedWorkflow & { renamedInPlace: boolean }> {
+  opts: { cwd: string; source: WorkflowSaveSource }
+): Promise<LoadedWorkflow> {
   const res = await requestJson('/api/workflows/{name}', 'put', {
     params: { name },
     query: opts,
@@ -112,12 +112,7 @@ export async function saveWorkflow(
   });
   // The file now holds exactly `definition` (the PUT response carries only the
   // normalized form), so that is the authored definition to report back.
-  return {
-    definition,
-    filename: res.filename,
-    source: res.source,
-    renamedInPlace: res.renamedInPlace === true,
-  };
+  return { definition, filename: res.filename, source: res.source };
 }
 
 /** Delete a user-defined workflow via DELETE `?cwd=&source=`. Bundled deletes 400 server-side. */
@@ -131,11 +126,10 @@ export async function deleteWorkflow(
 /**
  * Server-tier validation. Returns HTTP 200 even when invalid, so `requestJson`
  * will NOT throw — branch on `valid` and map `errors[]` into the issue panel.
- * An existing file supplies the pack context for a builder edit.
+ * NO `?cwd=` (validation is stateless).
  */
 export function validateWorkflow(
-  definition: BuilderWorkflowDefinition,
-  query: QueryParams<'/api/workflows/validate', 'post'> = {}
+  definition: BuilderWorkflowDefinition
 ): Promise<ValidateWorkflowResponse> {
-  return requestJson('/api/workflows/validate', 'post', { query, body: { definition } });
+  return requestJson('/api/workflows/validate', 'post', { body: { definition } });
 }

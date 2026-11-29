@@ -112,7 +112,7 @@ export function renameReasonMessage(
   }
 }
 
-/** Whether the builder can request a rename. */
+/** A planned rename decision. On success the caller PUTs the new name, then DELETEs the old. */
 export type RenamePlan =
   | { ok: true }
   | { ok: false; reason: 'collision' | 'invalid-name' | 'noop' };
@@ -120,7 +120,8 @@ export type RenamePlan =
 /**
  * Decide whether a rename from `from` → `to` can proceed. Blocks an invalid
  * target name, a no-op (`to === from`), and a collision (`to` already exists in
- * `existingNames`).
+ * `existingNames`). The caller executes new-then-old so a failed delete still
+ * leaves the authoritative new file on disk.
  */
 export function planRename(input: {
   from: string;

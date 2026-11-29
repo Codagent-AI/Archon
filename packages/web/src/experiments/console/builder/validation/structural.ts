@@ -4,7 +4,6 @@
  * without depending on a runtime schema.
  */
 import type {
-  BaseFields,
   BuilderNode,
   BuilderWorkflow,
   Issue,
@@ -76,12 +75,10 @@ function checkIds(nodes: BuilderNode[]): Issue[] {
 
 // Cross-package conformance is enforced by scripts/node-ref-parity.test.ts;
 // the web bundle cannot import the engine's dagNodeSchema.
-function checkUntilField(field: string, schema: BaseFields['output_format']): string[] {
+function checkUntilField(field: string, schema: Record<string, unknown> | undefined): string[] {
   if (schema === undefined) {
     return ['loop.until_field requires output_format; author the schema in YAML'];
   }
-  // Only the server has the pack catalog needed to check a named schema.
-  if (typeof schema === 'string') return [];
   const properties = schema.properties;
   if (
     properties === null ||
@@ -169,7 +166,7 @@ function checkLoopPromptSource(data: LoopNodeData, report: FieldReport): void {
  */
 function checkLoopChannels(
   data: LoopNodeData,
-  outputFormat: BaseFields['output_format'],
+  outputFormat: Record<string, unknown> | undefined,
   report: FieldReport
 ): void {
   // 1. A declared channel must be non-blank. Blank is broken at runtime, not
@@ -196,7 +193,7 @@ function checkLoopChannels(
 
 function checkLoop(
   data: LoopNodeData,
-  outputFormat: BaseFields['output_format'],
+  outputFormat: Record<string, unknown> | undefined,
   report: FieldReport
 ): void {
   checkLoopPromptSource(data, report);

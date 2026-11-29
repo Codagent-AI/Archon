@@ -22,8 +22,6 @@
     "./stale-resume": "./src/stale-resume.ts",
     "./executor": "./src/executor.ts",
     "./loader": "./src/loader.ts",
-    "./pack-schemas": "./src/pack-schemas.ts",
-    "./workflow-discovery/scopes": "./src/workflow-discovery/scopes.ts",
     "./deprecation": "./src/deprecation.ts",
     "./router": "./src/router.ts",
     "./workflow-path-lock": "./src/workflow-path-lock.ts",
