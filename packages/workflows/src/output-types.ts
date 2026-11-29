@@ -34,7 +34,7 @@ import { PACK_DECLARATION_PATH, PACK_SHARED_DIRECTORY } from './packaged-workflo
 import { PLUGIN_MANIFEST_FILE } from '@archon/plugin-manifest';
 import { sourcePackFolder } from './workflow-source/source-pack';
 import { loadPackParseContext, type PackParseContext } from './pack-schemas';
-import { isYamlFile, readScopePacks } from './workflow-discovery/pack-layout';
+import { isYamlFile, readScopePacks, type ScopePack } from './workflow-discovery/pack-layout';
 
 /** Where a pack's generated types live, relative to the pack directory. */
 export const PACK_OUTPUT_TYPES_FILE = join('.shared', 'outputs.generated.ts');
@@ -297,8 +297,7 @@ async function selectFile(
     if (file === filePath) return { target, workflows: [entry.workflow] };
   }
   const packPath = dirname(dirname(filePath));
-  const { packs } = await readScopePacks(workflowsRoot);
-  const insidePack = packs.find(pack => pack.path === packPath);
+  const insidePack = await scopePackAt(workflowsRoot, packPath);
   if (insidePack !== undefined) {
     const loaded = await loadPackWorkflowAt(
       { ...context, pack: insidePack.name, source: 'project', label: insidePack.name },
@@ -326,12 +325,26 @@ async function selectFile(
   return { target, workflows: [parsed.workflow] };
 }
 
+/**
+ * The discovered pack whose folder is `packPath`, a real path. Discovery follows symlinked
+ * roots and packs without resolving them, so each pack path is resolved before comparing.
+ */
+async function scopePackAt(
+  workflowsRoot: string,
+  packPath: string
+): Promise<ScopePack | undefined> {
+  for (const pack of (await readScopePacks(workflowsRoot)).packs) {
+    if ((await existingRealPath(pack.path)) === packPath) return pack;
+  }
+  return undefined;
+}
+
 async function externalPackContext(
   workflowsRoot: string,
   filePath: string,
   packPath: string
 ): Promise<PackParseContext | undefined> {
-  const path = relative(workflowsRoot, filePath);
+  const path = relative((await existingRealPath(workflowsRoot)) ?? workflowsRoot, filePath);
   if (!isAbsolute(path) && path.split(sep)[0] !== '..') return undefined;
   const markers = await Promise.all(
     [PACK_DECLARATION_PATH, PACK_SHARED_DIRECTORY, PLUGIN_MANIFEST_FILE].map(marker =>

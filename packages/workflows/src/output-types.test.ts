@@ -386,3 +386,21 @@ nodes:
     );
   }
 });
+
+test('CHECK-21 INTEG-5 single-file types report the discovery error of a workflow in a symlinked pack', async () => {
+  const source = join(cwd, 'linked-source', 'flow');
+  await mkdir(source, { recursive: true });
+  await writeFile(
+    join(source, 'flow.yaml'),
+    'name: flow\ndescription: d\nnodes:\n  - id: check\n    prompt: Check.\n    output_format: missing\n'
+  );
+  await mkdir(join(cwd, '.archon', 'workflows'), { recursive: true });
+  await symlink(join(cwd, 'linked-source'), join(cwd, '.archon', 'workflows', 'linked'), 'dir');
+
+  await expect(
+    generate({
+      target: join(cwd, '.archon', 'workflows', 'linked', 'flow', 'flow.yaml'),
+      out: 'bad.ts',
+    })
+  ).rejects.toThrow('linked/.shared/schemas/missing.yaml');
+});
