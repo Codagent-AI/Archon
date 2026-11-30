@@ -107,3 +107,98 @@ test('auto-resume notifies the operator when parent hydration fails', async () =
     resolve.mockRestore();
   }
 });
+
+function stubParentResume(run: ReturnType<typeof makeWorkflowRun>) {
+  const workflow = resolveWorkflow({
+    name: run.workflow_name,
+    description: 'Parent',
+    nodes: [{ id: 'work', kind: 'agent', source: { kind: 'command', name: 'work' } }],
+  });
+  return {
+    resolve: spyOn(source, 'resolveContinuationWorkflow').mockResolvedValue({
+      workflow,
+      roots: liveSourceRoots('/project'),
+      workflows: [],
+      errors: [],
+    }),
+    hydrate: spyOn(resume, 'hydrateResumableRun').mockResolvedValue({
+      preCreatedRun: run,
+      priorCompletedNodes: new Map(),
+      resumeCause: 'continue_after_wait',
+      claimedByHand: false,
+      priorFailedNodes: new Map(),
+      priorUsage: {},
+      priorNodeSessions: [],
+    }),
+    execute: spyOn(executor, 'executeWorkflow'),
+  };
+}
+
+test('auto-resume publishes the parent live owner before claiming it and keeps it until execution ends', async () => {
+  const run = makeWorkflowRun('parent', { status: 'paused', working_path: '/project' });
+  const events: string[] = [];
+  const deps = createMockDeps();
+  deps.holdRunOwner = mock(async (runId: string) => {
+    events.push(`hold ${runId}`);
+    return async () => {
+      events.push('release');
+    };
+  });
+  const { resolve, hydrate, execute } = stubParentResume(run);
+  hydrate.mockImplementation(async () => {
+    events.push('hydrate');
+    return {
+      preCreatedRun: run,
+      priorCompletedNodes: new Map(),
+      resumeCause: 'continue_after_wait',
+      claimedByHand: false,
+      priorFailedNodes: new Map(),
+      priorUsage: {},
+      priorNodeSessions: [],
+    };
+  });
+  execute.mockImplementation(async () => {
+    events.push('execute');
+    return { success: true, paused: true, workflowRunId: run.id };
+  });
+  try {
+    await continueBlockedRun(
+      deps,
+      createMockPlatform(),
+      'conversation',
+      run,
+      mock(async () => {}),
+      { childRunId: 'child', childStatus: 'completed' }
+    );
+    // The paused to running flip happens in hydrate: a reader of `running` must find the owner.
+    expect(events).toEqual([`hold ${run.id}`, 'hydrate', 'execute', 'release']);
+  } finally {
+    execute.mockRestore();
+    hydrate.mockRestore();
+    resolve.mockRestore();
+  }
+});
+
+test('auto-resume stands down when another process owns the parent, and releases after a failed claim', async () => {
+  const run = makeWorkflowRun('parent', { status: 'paused', working_path: '/project' });
+  const deps = createMockDeps();
+  const release = mock(async () => {});
+  deps.holdRunOwner = mock(async () => null);
+  const { resolve, hydrate, execute } = stubParentResume(run);
+  try {
+    expect(
+      await continueBlockedRun(deps, createMockPlatform(), 'conversation', run, async () => {}, {})
+    ).toBeUndefined();
+    expect(hydrate).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+
+    deps.holdRunOwner = mock(async () => release);
+    hydrate.mockRejectedValue(new Error('database unavailable'));
+    await continueBlockedRun(deps, createMockPlatform(), 'conversation', run, async () => {}, {});
+    expect(release).toHaveBeenCalledTimes(1);
+  } finally {
+    execute.mockRestore();
+    hydrate.mockRestore();
+    resolve.mockRestore();
+  }
+});

@@ -203,6 +203,61 @@ export async function continueBlockedRun(
     return undefined;
   }
 
+  // The parent runs in this process from the moment it reads `running`, so its endpoint
+  // opens first: a waiter that sees it `running` must find an owner to attach to.
+  let release: (() => Promise<void>) | undefined;
+  try {
+    const hold = await deps.holdRunOwner?.(parentRunId);
+    if (hold === null) {
+      // Another process answers for the parent, so it is already resuming.
+      getLog().info(
+        { parentRunId, childRunId: trigger.childRunId },
+        'workflow.parent_auto_resume_lost_race'
+      );
+      return undefined;
+    }
+    release = hold;
+  } catch (err) {
+    getLog().error({ err: err as Error, parentRunId }, 'workflow.parent_resume_owner_failed');
+    await notifyStuck('publishing its live owner failed');
+    return undefined;
+  }
+  try {
+    return await resumeHeldParent(
+      deps,
+      platform,
+      conversationId,
+      parent,
+      parentCwd,
+      parentWorkflow,
+      notifyStuck,
+      trigger,
+      resolveChildIsolation,
+      onExecutionClaimed
+    );
+  } finally {
+    await release?.().catch((err: unknown) => {
+      getLog().error(
+        { err: err as Error, parentRunId },
+        'workflow.parent_resume_owner_close_failed'
+      );
+    });
+  }
+}
+
+async function resumeHeldParent(
+  deps: WorkflowDeps,
+  platform: IWorkflowPlatform,
+  conversationId: string,
+  parent: WorkflowRun,
+  parentCwd: string,
+  parentWorkflow: ResolvedWorkflow,
+  notifyStuck: (reason: string) => Promise<void>,
+  trigger: { childRunId?: string; childStatus?: WorkflowRunStatus },
+  resolveChildIsolation: ChildIsolationResolver | undefined,
+  onExecutionClaimed: ExecuteWorkflowOptions['onExecutionClaimed']
+): Promise<WorkflowExecutionResult | undefined> {
+  const parentRunId = parent.id;
   const hydrated = await prepareParentResume(deps, parent, notifyStuck, trigger.childRunId);
   if (!hydrated) return undefined;
 

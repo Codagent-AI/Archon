@@ -26,6 +26,7 @@ import {
   withRunLiveOwner,
   type RunLiveOwnerWatchEvent,
 } from './run-live-owner';
+import { holdRunLiveOwner } from './run-live-owner-hold';
 
 /**
  * How long an in-process live-owner transition may take to become observable.
@@ -122,6 +123,33 @@ describe('run live owner', () => {
       await owner.close();
     }
     expect(isRunOwnedByThisProcess(runId)).toBe(false);
+  });
+
+  test('holds an endpoint for a continuation, shares one this process owns, and yields to another process', async () => {
+    const runId = `hold-${crypto.randomUUID()}`;
+    const release = await holdRunLiveOwner(runId);
+    expect(release).not.toBeNull();
+    expect(isRunOwnedByThisProcess(runId)).toBe(true);
+    expect(await canConnectToRunLiveOwner(runLiveOwnerPath(runId))).toBe(true);
+    // This process already owns it: the caller gets a no-op and the endpoint stays open.
+    const shared = await holdRunLiveOwner(runId);
+    await shared?.();
+    expect(isRunOwnedByThisProcess(runId)).toBe(true);
+    await release?.();
+    expect(isRunOwnedByThisProcess(runId)).toBe(false);
+    expect(await canConnectToRunLiveOwner(runLiveOwnerPath(runId))).toBe(false);
+
+    // An endpoint another process answers on is not this process's to continue.
+    const foreignId = `hold-foreign-${crypto.randomUUID()}`;
+    const path = runLiveOwnerPath(foreignId);
+    const server = createServer();
+    await new Promise<void>(resolve => server.listen(path, resolve));
+    try {
+      expect(await holdRunLiveOwner(foreignId)).toBeNull();
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      rmSync(path, { force: true });
+    }
   });
 
   // The store resumes a running run only under a held lease for it (`requireOwnerlessLease`).
