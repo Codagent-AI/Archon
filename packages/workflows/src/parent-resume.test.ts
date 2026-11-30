@@ -179,18 +179,18 @@ test('auto-resume publishes the parent live owner before claiming it and keeps i
   }
 });
 
-test('auto-resume stands down when another process owns the parent, and releases after a failed claim', async () => {
+test('auto-resume still claims the parent when another process holds its endpoint, and releases after a failed claim', async () => {
   const run = makeWorkflowRun('parent', { status: 'paused', working_path: '/project' });
   const deps = createMockDeps();
   const release = mock(async () => {});
   deps.holdRunOwner = mock(async () => null);
   const { resolve, hydrate, execute } = stubParentResume(run);
+  execute.mockResolvedValue({ success: true, paused: true, workflowRunId: run.id });
   try {
-    expect(
-      await continueBlockedRun(deps, createMockPlatform(), 'conversation', run, async () => {}, {})
-    ).toBeUndefined();
-    expect(hydrate).not.toHaveBeenCalled();
-    expect(execute).not.toHaveBeenCalled();
+    // A null hold must not skip the claim: the claim is the arbiter between resumers.
+    await continueBlockedRun(deps, createMockPlatform(), 'conversation', run, async () => {}, {});
+    expect(hydrate).toHaveBeenCalledTimes(1);
+    expect(execute).toHaveBeenCalledTimes(1);
 
     deps.holdRunOwner = mock(async () => release);
     hydrate.mockRejectedValue(new Error('database unavailable'));

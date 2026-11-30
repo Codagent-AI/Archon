@@ -209,14 +209,15 @@ export async function continueBlockedRun(
   try {
     const hold = await deps.holdRunOwner?.(parentRunId);
     if (hold === null) {
-      // Another process answers for the parent, so it is already resuming.
-      getLog().info(
+      // Another process still answers for the parent, most likely the owner that paused it
+      // and has not closed yet. The resume claim is the arbiter, so go on to it: standing
+      // down here could leave a released parent paused for good.
+      getLog().warn(
         { parentRunId, childRunId: trigger.childRunId },
-        'workflow.parent_auto_resume_lost_race'
+        'workflow.parent_auto_resume_owner_unavailable'
       );
-      return undefined;
     }
-    release = hold;
+    release = hold ?? undefined;
   } catch (err) {
     getLog().error({ err: err as Error, parentRunId }, 'workflow.parent_resume_owner_failed');
     await notifyStuck('publishing its live owner failed');

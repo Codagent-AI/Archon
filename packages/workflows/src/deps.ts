@@ -309,9 +309,9 @@ export interface WorkflowDeps {
    * Optional: publish this process as the live owner of `runId` before it continues that
    * paused parent in-process after a sub-run finished, so a reader that finds the parent
    * `running` can reach its owner. Resolves to a release to call once the continuation
-   * ends (a no-op when this process already owns the run), or null when another process
-   * answers for the run, in which case the continuation stands down. Absent, the run
-   * publishes no endpoint of its own.
+   * ends, or null when another process still answers for the run; the continuation then
+   * goes on without an endpoint and the resume claim decides. Absent, the run publishes no
+   * endpoint of its own.
    */
   holdRunOwner?: (runId: string) => Promise<(() => Promise<void>) | null>;
   /**
