@@ -26,7 +26,7 @@ import {
   withRunLiveOwner,
   type RunLiveOwnerWatchEvent,
 } from './run-live-owner';
-import { holdRunLiveOwner } from './run-live-owner-hold';
+import { HOLD_RETRY_INTERVAL_MS, holdRunLiveOwner } from './run-live-owner-hold';
 
 /**
  * How long an in-process live-owner transition may take to become observable.
@@ -144,15 +144,55 @@ describe('run live owner', () => {
     expect(await canConnectToRunLiveOwner(path)).toBe(false);
   });
 
-  test('leaves an endpoint this process opened elsewhere to its own lifetime', async () => {
+  test('a continuation inside the run own owner keeps that owner and does not wait', async () => {
     const runId = `hold-owned-${crypto.randomUUID()}`;
     const owner = await startRunLiveOwner(runId);
     try {
-      await (await holdRunLiveOwner(runId))?.();
+      const started = Date.now();
+      const release = await holdRunLiveOwner(runId, { insideOwner: true });
+      expect(release).not.toBeNull();
+      await release?.();
+      expect(Date.now() - started).toBeLessThan(HOLD_RETRY_INTERVAL_MS);
       expect(isRunOwnedByThisProcess(runId)).toBe(true);
     } finally {
       await owner.close();
     }
+  });
+
+  test('a finishing sub-run waits out an in-process owner that closes, then publishes its own endpoint', async () => {
+    const runId = `hold-outside-${crypto.randomUUID()}`;
+    const path = runLiveOwnerPath(runId);
+    const outside = await startRunLiveOwner(runId);
+    const closeLater = Bun.sleep(250).then(() => outside.close());
+    const release = await holdRunLiveOwner(runId);
+    await closeLater;
+    expect(release).not.toBeNull();
+    // The outside owner is gone, and the parent is still reachable.
+    expect(await canConnectToRunLiveOwner(path)).toBe(true);
+    await release?.();
+    expect(await canConnectToRunLiveOwner(path)).toBe(false);
+
+    // An outside owner that never closes is given up on: the caller goes on to the claim.
+    const stuck = await startRunLiveOwner(`hold-stuck-outside-${crypto.randomUUID()}`);
+    try {
+      expect(await holdRunLiveOwner(stuck.lease.runId)).toBeNull();
+    } finally {
+      await stuck.close();
+    }
+  });
+
+  test('a new hold waits for the previous release to finish closing, and its endpoint outlasts it', async () => {
+    const runId = `hold-closing-own-${crypto.randomUUID()}`;
+    const path = runLiveOwnerPath(runId);
+    const first = await holdRunLiveOwner(runId);
+    const closingFirst = first?.();
+    const second = await holdRunLiveOwner(runId);
+    await closingFirst;
+    expect(second).not.toBeNull();
+    expect(isRunOwnedByThisProcess(runId)).toBe(true);
+    expect(await canConnectToRunLiveOwner(path)).toBe(true);
+    await second?.();
+    expect(await canConnectToRunLiveOwner(path)).toBe(false);
   });
 
   test('waits for another process to close its endpoint, then gives up with null', async () => {

@@ -207,7 +207,11 @@ export async function continueBlockedRun(
   // opens first: a waiter that sees it `running` must find an owner to attach to.
   let release: (() => Promise<void>) | undefined;
   try {
-    const hold = await deps.holdRunOwner?.(parentRunId);
+    // No child means the parent's own execution continues it (`continueReleasedFanOutParent`),
+    // under the endpoint that execution already holds.
+    const hold = await deps.holdRunOwner?.(parentRunId, {
+      insideOwner: trigger.childRunId === undefined,
+    });
     if (hold === null) {
       // Another process still answers for the parent, most likely the owner that paused it
       // and has not closed yet. The resume claim is the arbiter, so go on to it: standing

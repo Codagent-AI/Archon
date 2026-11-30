@@ -202,3 +202,29 @@ test('auto-resume still claims the parent when another process holds its endpoin
     resolve.mockRestore();
   }
 });
+
+test('auto-resume holds the parent owner as a sub-run continuation unless the parent continues itself', async () => {
+  const run = makeWorkflowRun('parent', { status: 'paused', working_path: '/project' });
+  const deps = createMockDeps();
+  const hold = mock(async (_runId: string, _options?: { insideOwner?: boolean }) => async () => {});
+  deps.holdRunOwner = hold;
+  const { resolve, hydrate, execute } = stubParentResume(run);
+  execute.mockResolvedValue({ success: true, paused: true, workflowRunId: run.id });
+  const platform = createMockPlatform();
+  try {
+    await continueBlockedRun(deps, platform, 'conversation', run, async () => {}, {
+      childRunId: 'child',
+      childStatus: 'completed',
+    });
+    // The parent's own execution, re-checking its released fan-out, runs under its owner.
+    await continueBlockedRun(deps, platform, 'conversation', run, async () => {}, {});
+    expect(hold.mock.calls).toEqual([
+      [run.id, { insideOwner: false }],
+      [run.id, { insideOwner: true }],
+    ]);
+  } finally {
+    execute.mockRestore();
+    hydrate.mockRestore();
+    resolve.mockRestore();
+  }
+});
