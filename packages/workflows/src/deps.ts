@@ -306,6 +306,20 @@ export interface RunEndedStarts {
 
 export interface WorkflowDeps {
   /**
+   * Optional: publish this process as the live owner of `runId` before it continues that
+   * paused parent in-process after a sub-run finished, so a reader that finds the parent
+   * `running` can reach its owner. Resolves to a release to call once the continuation
+   * ends, or null when another process still answers for the run; the continuation then
+   * goes on without an endpoint and the resume claim decides. `insideOwner` is set when the
+   * parent's own execution, which already holds its endpoint for its whole lifetime, is the
+   * one continuing it. Absent, the run publishes no
+   * endpoint of its own.
+   */
+  holdRunOwner?: (
+    runId: string,
+    options?: { insideOwner?: boolean }
+  ) => Promise<(() => Promise<void>) | null>;
+  /**
    * Releases a terminal run's recorded verification images; retains live writers and returns
    * non-fatal warnings. Container cleanup requires a supplied effect or a bound resource owner.
    */
