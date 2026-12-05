@@ -615,6 +615,13 @@ jobs:
           # so don't leave it in the worktree's git config.
           persist-credentials: false
 
+      # Fork-only: the fork does not carry upstream's release tags, but each upstream merge
+      # brings the vintage fixtures and upgrade baselines cut from them. Without the `+`, a
+      # fork tag that reuses an upstream name for another commit fails here instead of
+      # replacing it.
+      - name: Fetch upstream release tags
+        run: git fetch --no-tags https://github.com/coleam00/Archon.git 'refs/tags/v*:refs/tags/v*'
+
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
