@@ -11,6 +11,7 @@ import { parseWorkflow } from './loader';
 import { resolveDeclaredInputs } from './workflow-inputs';
 import { readComposedBindings, readComposedMeta } from './compiled-command';
 import { inputEnvVars } from './dag/references';
+import { commandBodies } from './test-utils';
 import { createDryRunStubScaffold } from './dry-run-test-utils';
 import { isIncludeDirective, isLoopGroupNode } from './schemas';
 import type { DagNode } from './schemas';
@@ -134,7 +135,7 @@ test('CHECK-4 rejects session references inside command and loop command files',
     const { errors } = expandWorkflowIncludes(
       mapOf(block, caller),
       providerRegistry,
-      new Map([['check', 'Read $INPUTS.implementor']])
+      commandBodies([['check', 'Read $INPUTS.implementor']])
     );
     expect(errors.find(error => error.filename === 'caller')?.error).toContain(
       "node 'read' command 'check' reads session input 'implementor'"
@@ -152,7 +153,7 @@ test("CHECK-4 a command node's own with: binding shadows a session input of the 
   const { workflows, errors } = expandWorkflowIncludes(
     mapOf(block, caller),
     providerRegistry,
-    new Map([['check', 'Read $INPUTS.implementor']])
+    commandBodies([['check', 'Read $INPUTS.implementor']])
   );
   expect(errors).toEqual([]);
   const read = workflows.get('caller')!.nodes.find(node => node.id.endsWith('read'))!;
@@ -200,7 +201,11 @@ test('CHECK-5 rejects code input reads before accepting a configured name or pac
         source: 'project',
         settings: { implementor: { type: 'string', default: 'fallback' } },
       },
-      schemas: new Map(),
+      schemas: {
+        folder: 'pack/.shared/schemas',
+        schemaPath: name => `pack/.shared/schemas/${name}.yaml`,
+        entries: new Map(),
+      },
     }
   );
   expect(error?.error).toContain("'implementor' is a session input and cannot be read");

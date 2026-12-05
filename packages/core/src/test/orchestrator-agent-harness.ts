@@ -52,6 +52,8 @@ import {
   mockUpdateConversation,
   mockUpdateSession,
   mockUpdateWorkflowRun,
+  mockCancelWorkflowRun,
+  mockCancelResumableRunsForConversation,
 } from './orchestrator-agent-db-mocks';
 import { makeConfig, makeConversation, makeRun } from './orchestrator-agent-fixtures';
 import {
@@ -337,7 +339,6 @@ mock.module('@archon/workflows/run-source', () => ({
   }),
   // Bun merges module mocks: stub each capture export to avoid real I/O.
   prepareWorkflowSource: mockPrepareWorkflowSource,
-  recordSelectedWorkflow: mock(() => Promise.resolve()),
   disposeWorkflowSource: mock(() => Promise.resolve()),
   resolveContinuationWorkflow: mockResolveContinuationWorkflow,
   withCapturedSource: mock((body: Parameters<typeof withObservableCapturedSource>[1]) =>
@@ -392,6 +393,17 @@ const providerRegistry: ProviderRegistry = {
 // The vendor a chat turn's provider needs; per-test overrides pick another.
 export const mockChatVendor = mock((_model?: string): string | undefined => 'anthropic');
 export const mockIsRegisteredProvider = mock((_provider: string): boolean => true);
+// Vendor → env-var names, each in pi-ai's order: a read walks the list and a write
+// targets the first name, so the mock says what the generated map says.
+const mockPiEnvVars: Record<string, readonly string[]> = {
+  anthropic: ['ANTHROPIC_API_KEY'],
+  openai: ['OPENAI_API_KEY'],
+  'github-copilot': ['COPILOT_GITHUB_TOKEN'],
+  openrouter: ['OPENROUTER_API_KEY'],
+  google: ['GEMINI_API_KEY'],
+  huggingface: ['HF_TOKEN'],
+};
+
 mock.module('@archon/providers', () => ({
   providerRegistry,
   getRegistration: (provider: string) => {
@@ -418,16 +430,11 @@ mock.module('@archon/providers', () => ({
   getProviderCapabilities: mockGetProviderCapabilities,
   isRegisteredProvider: (provider: string) => mockIsRegisteredProvider(provider),
   getRegisteredProviders: mock(() => []),
-  // Vendor → env-var map consumed by credentials/delivery (#1955). A realistic
-  // subset of the generated map (the chat inject tests deliver through it).
-  PI_PROVIDER_ENV_VARS: {
-    anthropic: 'ANTHROPIC_API_KEY',
-    openai: 'OPENAI_API_KEY',
-    'github-copilot': 'COPILOT_GITHUB_TOKEN',
-    openrouter: 'OPENROUTER_API_KEY',
-    google: 'GEMINI_API_KEY',
-    huggingface: 'HF_TOKEN',
-  },
+  // Vendor → env-var names consumed by credentials/delivery (#1955). A realistic subset
+  // of the generated map (the chat inject tests deliver through it).
+  PI_PROVIDER_ENV_VARS: mockPiEnvVars,
+  piEnvVarNames: (vendor: string): readonly string[] => mockPiEnvVars[vendor] ?? [],
+  primaryPiEnvVar: (vendor: string): string | undefined => mockPiEnvVars[vendor]?.[0],
   PI_AMBIENT_VENDORS: ['amazon-bedrock', 'google-vertex'],
 }));
 
@@ -467,8 +474,9 @@ mock.module('../workflows/store-adapter', () => ({
       getWorkflowRun: mockGetWorkflowRunDb,
       findWorkflowRunsByIdPrefix: mockFindWorkflowRunsByIdPrefix,
       createWorkflowRun: mockCreateWorkflowRun,
-      updateWorkflowRun: async () => {},
+      updateWorkflowRun: mockUpdateWorkflowRun,
       failWorkflowRun: mockFailPreparedRun,
+      cancelWorkflowRun: mockCancelWorkflowRun,
     },
     sealRunConfig: (_layer: unknown, source: unknown) => ({
       version: 1,
@@ -498,6 +506,8 @@ mock.module('../db/workflows', () => ({
   getWorkflowRunForAttention: mockGetWorkflowRunDb,
   listResumableRunsByParentConversation: mockListResumableRunsByParentConversation,
   updateWorkflowRun: mockUpdateWorkflowRun,
+  cancelWorkflowRun: mockCancelWorkflowRun,
+  cancelResumableRunsForConversation: mockCancelResumableRunsForConversation,
   resolveApprovalGate: mockResolveApprovalGate,
   resolveAndCancelApprovalGate: mockResolveAndCancelApprovalGate,
   findWorkflowRunsByIdPrefix: mockFindWorkflowRunsByIdPrefix,
@@ -505,6 +515,8 @@ mock.module('../db/workflows', () => ({
   WorkflowNotResumableError: MockWorkflowNotResumableError,
 }));
 mock.module('../db/workflow-events', () => ({
+  listLatestEventTimes: mock(async () => new Map()),
+  listLatestAgentMessages: mock(async () => new Map()),
   createWorkflowEvent: mockCreateWorkflowEvent,
 }));
 mock.module('../config/config-loader', () => ({
@@ -727,6 +739,8 @@ export function resetDispatchMocks(): void {
   );
   mockUpdateWorkflowRun.mockClear();
   mockUpdateWorkflowRun.mockImplementation(() => Promise.resolve());
+  mockCancelWorkflowRun.mockClear();
+  mockCancelResumableRunsForConversation.mockClear();
   mockResolveApprovalGate.mockClear();
   mockResolveApprovalGate.mockImplementation(() => Promise.resolve({ resolved: true }));
   mockHandleCommand.mockReset();

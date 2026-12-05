@@ -50,10 +50,10 @@ import {
   unknownProviderError,
 } from './loader/provider-checks';
 import { validateDagStructure } from './loader/dag-structure';
-import { sessionInputNames } from './workflow-inputs';
-import { sessionValueError, unusedSessionInputWarnings } from './loader/session-inputs';
 import { locateYamlError, parseYaml } from './loader/yaml';
 import { resolveNamedSchemas, type PackParseContext } from './pack-schemas';
+import { sessionInputNames } from './workflow-inputs';
+import { sessionValueError, unusedSessionInputWarnings } from './loader/session-inputs';
 
 export { parseYaml } from './loader/yaml';
 
@@ -185,7 +185,19 @@ function parseWorkflowDocument(
   const rejectNamed = (error: string): ParseResult => reject(error, header.name);
 
   const schemaError = resolveNamedSchemas(header.nodes, pack);
-  if (schemaError !== null) return rejectNamed(schemaError);
+  if (schemaError !== null) {
+    // Named for its declared name too: a surface that refuses the workflow (the Web UI
+    // builder has no pack to resolve names in) finds it by that name.
+    return {
+      workflow: null,
+      error: {
+        filename,
+        workflowName: header.name,
+        error: schemaError,
+        errorType: 'validation_error',
+      },
+    };
+  }
   const parsedNodes = parseDagNodes(header.nodes, filename);
   if (typeof parsedNodes === 'string') return rejectNamed(parsedNodes);
   const { nodes: dagNodes, warnings: parseWarnings } = parsedNodes;
