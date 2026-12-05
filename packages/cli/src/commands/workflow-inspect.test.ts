@@ -1,4 +1,6 @@
 import { throughputEvents } from '../test-support/throughput-fixtures';
+import { usageEvents } from '../test-support/usage-fixtures';
+import { runUsageReportSchema } from '@archon/workflows/schemas/run-usage-report';
 import {
   mockCanonicalizeProjectPath,
   mockListDashboardRuns,
@@ -9,11 +11,17 @@ import {
   createTestWorkflowHost,
 } from '../test-support/workflow-command-harness';
 import { PROVIDER_EVENT_ROW_TYPES } from '@archon/workflows/store';
+import {
+  finishNodeExecution,
+  newNodeInvocation,
+  startNodeExecution,
+} from '@archon/workflows/node-execution';
+import { serializeNodeStateRecord } from '@archon/workflows/node-record-serialization';
 import { serializeRunUsage } from '@archon/workflows/schemas/run-usage';
 import { describe, it, expect, beforeEach, afterEach, spyOn, mock } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RUN_ARTIFACTS_ENGINE_SUBDIR } from '@archon/paths';
 import { removeTempTree } from '@archon/paths/test-utils';
@@ -22,6 +30,23 @@ import { workflowGetCommand, workflowStatusCommand } from './workflow-query';
 import { buildNodeSummaries, formatFanOutOutcome } from './workflow-node-summaries';
 import type { TerminalRecord } from '@archon/workflows/schemas/terminal-record';
 import { fanOutOutcome, type FanOutSlot } from '@archon/workflows/schemas/fan-out-outcome';
+import { EXECUTION_OWNER_METADATA_KEY } from '@archon/workflows/schemas/run-metadata';
+import { mockWorkflowRun } from '@archon/core/test/mocks/workflow-run';
+
+/** A running row whose stored execution owner is `owner`; the uid is this user's when known. */
+function recordedOwnerRun(id: string, owner: { host: string; pid: number }) {
+  const uid = process.getuid?.();
+  return {
+    id,
+    workflow_name: 'owned',
+    status: 'running' as const,
+    started_at: new Date(),
+    active_nodes: [],
+    metadata: {
+      [EXECUTION_OWNER_METADATA_KEY]: { ...owner, ...(uid === undefined ? {} : { uid }) },
+    },
+  };
+}
 
 const VERBOSE_EVENTS_FIXTURE: WorkflowEventRow[] = [
   {
@@ -485,6 +510,29 @@ describe('workflowStatusCommand', () => {
     expect(printed).not.toContain('/workflow ');
   });
 
+  it('names the item an active run is on, right after its name', async () => {
+    mockListDashboardRuns.mockResolvedValueOnce(
+      statusRuns([
+        {
+          id: 'run-item',
+          workflow_name: 'implement',
+          working_path: '/path/to/worktree',
+          status: 'running',
+          started_at: new Date(),
+          active_nodes: [],
+          item_key: 'acme/web#7',
+        },
+      ])
+    );
+
+    await workflowStatusCommand(createTestWorkflowHost(), '/test/path', { all: true });
+
+    const lines = consoleSpy.mock.calls.map((call: unknown[]) => String(call[0]));
+    const name = lines.findIndex((line: string) => /^\s*Name:\s+implement$/.test(line));
+    expect(name).toBeGreaterThanOrEqual(0);
+    expect(lines[name + 1]).toMatch(/^\s*Item:\s+acme\/web#7$/);
+  });
+
   it('prints the complete active run layout with fixed age and active nodes', async () => {
     const now = spyOn(Date, 'now').mockReturnValue(Date.parse('2026-10-23T12:00:00Z'));
     try {
@@ -509,12 +557,82 @@ describe('workflowStatusCommand', () => {
           '  Name:   implement\n' +
           '  Path:   /path/to/worktree\n' +
           '  Status: running\n' +
+          '  Owner:  unknown\n' +
           '  Age:    5m\n' +
           '  Active nodes: parallel-a, parallel-b\n\n'
       );
     } finally {
       now.mockRestore();
     }
+  });
+
+  it('carries what this process sees of each owner, and never lists unknown as lost', async () => {
+    mockListDashboardRuns.mockResolvedValueOnce(
+      statusRuns([
+        // A run with no recorded owner: unknown, which is not "gone".
+        { id: 'run-no-owner', workflow_name: 'a', status: 'running', started_at: new Date() },
+        // Recorded on another host: unknown there too, never unreachable here.
+        recordedOwnerRun('run-other-host', { host: 'not-this-host', pid: 424242 }),
+      ])
+    );
+
+    await workflowStatusCommand(createTestWorkflowHost(), '/test/path', {
+      all: true,
+      json: true,
+    });
+    const listed = JSON.parse(firstJsonPayload(stdoutSpy)) as {
+      runs: { id: string; owner: string | null }[];
+      ownerFilter: string | null;
+    };
+    expect(listed.runs.map(run => [run.id, run.owner])).toEqual([
+      ['run-no-owner', 'unknown'],
+      ['run-other-host', 'unknown'],
+    ]);
+    expect(listed.ownerFilter).toBeNull();
+
+    mockListDashboardRuns.mockResolvedValueOnce(
+      statusRuns([
+        { id: 'run-no-owner', workflow_name: 'a', status: 'running', started_at: new Date() },
+      ])
+    );
+    await workflowStatusCommand(createTestWorkflowHost(), '/test/path', {
+      all: true,
+      lost: true,
+    });
+    const printed = consoleSpy.mock.calls.flat().join(' ');
+    expect(printed).toContain('No active run has an unreachable owner.');
+  });
+
+  it('--lost keeps only runs reported unreachable, and names the moves', async () => {
+    // The owner check re-reads the row once an attach fails, so the store must know the run.
+    const orphan = recordedOwnerRun('run-orphan', { host: hostname(), pid: 424242 });
+    const live = {
+      id: 'run-live',
+      workflow_name: 'b',
+      status: 'running',
+      started_at: new Date(),
+      active_nodes: [],
+    };
+    const host = createTestWorkflowHost();
+    host.deps.store.getWorkflowRun = async id =>
+      id === orphan.id ? { ...mockWorkflowRun, ...orphan } : null;
+    mockListDashboardRuns.mockResolvedValueOnce(statusRuns([orphan, live]));
+
+    await workflowStatusCommand(host, '/test/path', { all: true, lost: true });
+    const printed = consoleSpy.mock.calls.flat().join('\n');
+    // A recovery read is only honest if it checks every active run: it pages from offset 0.
+    expect(mockListDashboardRuns).toHaveBeenNthCalledWith(1, {
+      status: ['running', 'paused'],
+      limit: 50,
+      offset: 0,
+    });
+    expect(printed).toContain('run-orphan');
+    expect(printed).toContain('Owner:  unreachable');
+    expect(printed).toContain('resume: archon workflow resume run-orphan');
+    expect(printed).toContain('abandon: archon workflow abandon run-orphan');
+    expect(printed).not.toContain('run-live');
+    // The read moved nothing: the row is exactly as the store gave it.
+    expect((await host.deps.store.getWorkflowRun('run-orphan'))?.status).toBe('running');
   });
 
   it('shows no outcome for an active run, even one an older binary wrote early', async () => {
@@ -886,6 +1004,229 @@ describe('workflowGetCommand', () => {
     stdoutSpy.mockRestore();
   });
 
+  it.each([
+    ['default', false, false],
+    ['verbose', true, false],
+    ['raw events', true, true],
+  ])('adds recorded coverage to JSON in the %s mode', async (_mode, verbose, rawEvents) => {
+    const { createInMemoryWorkflowStore, createInMemoryWorkflowHostStore } = await import(
+      '../test-support/workflow-store'
+    );
+    const store = createInMemoryWorkflowStore(createInMemoryWorkflowHostStore());
+    const run = await store.createWorkflowRun({
+      workflow_name: 'usage',
+      user_message: '',
+      metadata: { total_cost_usd: 0.5, total_tokens_in: 8, total_tokens_out: 4 },
+    });
+    await store.claimPendingWorkflowRun(run.id, '/tmp/usage-fixture');
+    for (const event of usageEvents(run.id)) await store.persistWorkflowEvent(event);
+    // The root's events are already read for the report, so usage must not batch-read it
+    // again, and any read it does make keeps the strict typing.
+    const usageReads: { ids: string[]; strict: boolean | undefined }[] = [];
+    const listEventsForRuns = store.listEventsForRuns.bind(store);
+    store.listEventsForRuns = async (ids, types, options) => {
+      usageReads.push({ ids: [...ids], strict: options?.strict });
+      return listEventsForRuns(ids, types, options);
+    };
+    await store.completeWorkflowRun(run.id, { duration_ms: 1 });
+    const host = createTestWorkflowHost();
+    host.deps.store = store;
+    stdoutSpy.mockClear();
+    expect(await workflowGetCommand(host, run.id, true, verbose, undefined, rawEvents)).toBe(0);
+    const body = JSON.parse(firstJsonPayload(stdoutSpy));
+    if (rawEvents) expect(Array.isArray(body.events)).toBe(true);
+    const usage = runUsageReportSchema.parse(body.usage);
+    expect(usage.totals).toEqual({ usd: 0.5, inputTokens: 8, outputTokens: 4 });
+    expect(usage.coverage.inputTokens).toEqual({
+      state: 'complete',
+      recordedNodes: 2,
+      expectedNodes: 2,
+      gaps: [],
+    });
+    expect(usage.coverage.usd).toEqual({
+      state: 'complete',
+      recordedNodes: 2,
+      expectedNodes: 2,
+      gaps: [],
+    });
+    expect(body.metadata.total_cost_usd).toBe(0.5);
+    expect(body.terminal_record).toBeDefined();
+    expect(usageReads.some(read => read.ids.includes(run.id))).toBe(false);
+    for (const read of usageReads) expect(read.strict).toBe(true);
+    for (const marker of ['PRIVATE_PROMPT', 'PRIVATE_SESSION', 'PRIVATE_OUTPUT'])
+      expect(JSON.stringify(body.usage)).not.toContain(marker);
+  });
+
+  it('reports a paid interactive loop suspension without inventing stored totals', async () => {
+    const { createInMemoryWorkflowStore, createInMemoryWorkflowHostStore } = await import(
+      '../test-support/workflow-store'
+    );
+    const store = createInMemoryWorkflowStore(createInMemoryWorkflowHostStore());
+    const run = await store.createWorkflowRun({ workflow_name: 'usage', user_message: '' });
+    await store.claimPendingWorkflowRun(run.id, '/tmp/usage-fixture');
+    const started = startNodeExecution({
+      runId: run.id,
+      path: 'refine',
+      node: {
+        id: 'refine',
+        kind: 'loop',
+        loop: { prompt: 'work', until: 'APPROVED', max_iterations: 2, fresh_context: false },
+      },
+      invocation: newNodeInvocation(),
+      provider: 'claude',
+    });
+    await store.persistWorkflowEvent(serializeNodeStateRecord(started));
+    const suspended = finishNodeExecution(
+      started,
+      { status: 'suspended', point: 'interactive_loop' },
+      { costUsd: 0.25, tokens: { input: 4, output: 2 } }
+    );
+    await store.pauseWorkflowRun(
+      run.id,
+      { nodeId: 'refine', message: 'Review', type: 'interactive_loop', iteration: 1 },
+      undefined,
+      serializeNodeStateRecord(suspended)
+    );
+    const host = createTestWorkflowHost();
+    host.deps.store = store;
+
+    expect(await workflowGetCommand(host, run.id, true)).toBe(0);
+    const body = JSON.parse(firstJsonPayload(stdoutSpy));
+    expect(body.status).toBe('paused');
+    const usage = runUsageReportSchema.parse(body.usage);
+    expect(usage.totals).toEqual({ usd: null, inputTokens: null, outputTokens: null });
+    for (const metric of ['usd', 'inputTokens', 'outputTokens'] as const) {
+      expect(usage.coverage[metric]).toEqual({
+        state: 'unknown',
+        recordedNodes: 1,
+        expectedNodes: 1,
+        gaps: [{ reason: 'total_unavailable' }],
+      });
+    }
+  });
+
+  it('adds usage to JSON for a running run with recorded AI history', async () => {
+    const { createInMemoryWorkflowStore, createInMemoryWorkflowHostStore } = await import(
+      '../test-support/workflow-store'
+    );
+    const store = createInMemoryWorkflowStore(createInMemoryWorkflowHostStore());
+    const run = await store.createWorkflowRun({
+      workflow_name: 'usage',
+      user_message: '',
+      metadata: { total_cost_usd: 0.5, total_tokens_in: 8, total_tokens_out: 4 },
+    });
+    await store.claimPendingWorkflowRun(run.id, '/tmp/usage-fixture');
+    for (const event of usageEvents(run.id)) await store.persistWorkflowEvent(event);
+    const host = createTestWorkflowHost();
+    host.deps.store = store;
+    stdoutSpy.mockClear();
+    expect(await workflowGetCommand(host, run.id, true)).toBe(0);
+    const usage = runUsageReportSchema.parse(JSON.parse(firstJsonPayload(stdoutSpy)).usage);
+    expect(usage.coverage.usd).toEqual({
+      state: 'complete',
+      recordedNodes: 2,
+      expectedNodes: 2,
+      gaps: [],
+    });
+  });
+
+  it('prints one usage line for a fully recorded run and a line per gap otherwise', async () => {
+    const { createInMemoryWorkflowStore, createInMemoryWorkflowHostStore } = await import(
+      '../test-support/workflow-store'
+    );
+    const store = createInMemoryWorkflowStore(createInMemoryWorkflowHostStore());
+    for (const mixed of [false, true]) {
+      const run = await store.createWorkflowRun({
+        workflow_name: 'usage',
+        user_message: '',
+        metadata: { total_cost_usd: mixed ? 0.25 : 0.5, total_tokens_in: 8, total_tokens_out: 4 },
+      });
+      await store.claimPendingWorkflowRun(run.id, '/tmp/usage-fixture');
+      for (const event of usageEvents(run.id, mixed)) await store.persistWorkflowEvent(event);
+      await store.completeWorkflowRun(run.id, { duration_ms: 1 });
+      const host = createTestWorkflowHost();
+      host.deps.store = store;
+      consoleSpy.mockClear();
+      expect(await workflowGetCommand(host, run.id)).toBe(0);
+      const usageLines = consoleSpy.mock.calls
+        .map(([chunk]: readonly unknown[]) => String(chunk))
+        .filter((line: string) => line.includes('Usage:') || /^    review:/.test(line));
+      expect(usageLines).toEqual(
+        mixed
+          ? [
+              '  Usage: cost $0.25 (partial; 1/2 AI nodes recorded), input tokens 8 (complete; 2/2 AI nodes recorded), output tokens 4 (complete; 2/2 AI nodes recorded).',
+              '    review: cost not recorded (unsupported)',
+            ]
+          : ['  Usage: cost $0.5, input tokens 8, output tokens 4, recorded by all 2/2 AI nodes.']
+      );
+    }
+  });
+
+  it('treats a planned node that has not started as pending, not a usage gap', async () => {
+    const { createInMemoryWorkflowStore, createInMemoryWorkflowHostStore } = await import(
+      '../test-support/workflow-store'
+    );
+    const store = createInMemoryWorkflowStore(createInMemoryWorkflowHostStore());
+    const run = await store.createWorkflowRun({
+      workflow_name: 'bash-layers',
+      user_message: '',
+      metadata: { terminal_graph: { node_ids: ['layer-one', 'publish'] } },
+    });
+    await store.claimPendingWorkflowRun(run.id, '/tmp/usage-fixture');
+    const started = startNodeExecution({
+      runId: run.id,
+      path: 'layer-one',
+      node: { id: 'layer-one', kind: 'exec', runtime: 'sh', script: 'true' },
+      invocation: newNodeInvocation(),
+    });
+    await store.persistWorkflowEvent(
+      serializeNodeStateRecord(finishNodeExecution(started, { status: 'completed' }, {}))
+    );
+    const host = createTestWorkflowHost();
+    host.deps.store = store;
+    stdoutSpy.mockClear();
+    expect(await workflowGetCommand(host, run.id, true)).toBe(0);
+    const usage = runUsageReportSchema.parse(JSON.parse(firstJsonPayload(stdoutSpy)).usage);
+    for (const metric of ['usd', 'inputTokens', 'outputTokens'] as const) {
+      expect(usage.coverage[metric]).toEqual({
+        state: 'not_applicable',
+        recordedNodes: 0,
+        expectedNodes: 0,
+        gaps: [],
+      });
+    }
+  });
+
+  it('prints no usage block for a persisted deterministic-only run', async () => {
+    const { createInMemoryWorkflowStore, createInMemoryWorkflowHostStore } = await import(
+      '../test-support/workflow-store'
+    );
+    const store = createInMemoryWorkflowStore(createInMemoryWorkflowHostStore());
+    const run = await store.createWorkflowRun({
+      workflow_name: 'bash-only',
+      user_message: '',
+    });
+    await store.claimPendingWorkflowRun(run.id, '/tmp/usage-fixture');
+    const started = startNodeExecution({
+      runId: run.id,
+      path: 'script',
+      node: { id: 'script', kind: 'exec', runtime: 'sh', script: 'true' },
+      invocation: newNodeInvocation(),
+    });
+    await store.persistWorkflowEvent(
+      serializeNodeStateRecord(finishNodeExecution(started, { status: 'completed' }, {}))
+    );
+    await store.completeWorkflowRun(run.id, { duration_ms: 1 });
+    const host = createTestWorkflowHost();
+    host.deps.store = store;
+    consoleSpy.mockClear();
+    expect(await workflowGetCommand(host, run.id)).toBe(0);
+    const text = consoleSpy.mock.calls
+      .map(([chunk]: readonly unknown[]) => String(chunk))
+      .join('\n');
+    expect(text).not.toContain('Usage:');
+  });
+
   it('reports creation age and JSON creation time after an actual store resume', async () => {
     const { createInMemoryWorkflowStore, createInMemoryWorkflowHostStore } = await import(
       '../test-support/workflow-store'
@@ -923,6 +1264,7 @@ describe('workflowGetCommand', () => {
         metadata: {},
         started_at: new Date(),
         checkout_baseline: null,
+        files_retired_at: null,
       });
       const events = throughputEvents('run-throughput');
       const read = eventsDb.listWorkflowEvents as ReturnType<typeof mock>;
@@ -1036,6 +1378,7 @@ describe('workflowGetCommand', () => {
         metadata: {},
         output_root: null,
         checkout_baseline: null,
+        files_retired_at: null,
         codebase_id: null,
       };
       const events: WorkflowEventRow[] = [
@@ -1101,6 +1444,7 @@ describe('workflowGetCommand', () => {
       metadata: { error: 'Node check failed' },
       output_root: null,
       checkout_baseline: null,
+      files_retired_at: null,
       codebase_id: null,
     };
     (workflowDb.getWorkflowRun as ReturnType<typeof mock>).mockResolvedValueOnce(run);
@@ -1227,6 +1571,7 @@ describe('workflowGetCommand', () => {
       (workflowDb.getWorkflowRun as ReturnType<typeof mock>).mockResolvedValueOnce({
         id: 'run-usage',
         checkout_baseline: null,
+        files_retired_at: null,
         workflow_name: 'plan',
         status: 'completed',
         working_path: '/tmp/wt',
@@ -1234,10 +1579,11 @@ describe('workflowGetCommand', () => {
         metadata,
       });
       expect(await workflowGetCommand(createTestWorkflowHost(), 'run-usage')).toBe(0);
-      expect(consoleSpy).toHaveBeenCalledWith('  Usage (recorded totals; completeness unknown):');
-      expect(consoleSpy).toHaveBeenCalledWith(`    Cost: ${cost}`);
-      expect(consoleSpy).toHaveBeenCalledWith(`    Input tokens: ${input}`);
-      expect(consoleSpy).toHaveBeenCalledWith(`    Output tokens: ${output}`);
+      const text = consoleSpy.mock.calls.flat().join('\n');
+      expect(text).toContain(`cost ${cost} (`);
+      expect(text).toContain(`input tokens ${input} (`);
+      expect(text).toContain(`output tokens ${output} (`);
+      expect(text).toContain('no run history was recorded');
     }
   );
 
@@ -1276,6 +1622,7 @@ describe('workflowGetCommand', () => {
     (workflowDb.getWorkflowRun as ReturnType<typeof mock>).mockResolvedValueOnce({
       id: 'run-pw',
       checkout_baseline: null,
+      files_retired_at: null,
       workflow_name: 'gated',
       working_path: '/repo',
       status: 'completed',
@@ -1309,6 +1656,7 @@ describe('workflowGetCommand', () => {
     (workflowDb.getWorkflowRun as ReturnType<typeof mock>).mockResolvedValueOnce({
       id: 'run-pw',
       checkout_baseline: null,
+      files_retired_at: null,
       workflow_name: 'gated',
       working_path: '/repo',
       status: 'completed',
@@ -1340,6 +1688,7 @@ describe('workflowGetCommand', () => {
     (workflowDb.getWorkflowRun as ReturnType<typeof mock>).mockResolvedValueOnce({
       id: 'run-skip-cause',
       checkout_baseline: null,
+      files_retired_at: null,
       workflow_name: 'deliver',
       working_path: '/repo',
       status: 'failed',
@@ -1377,6 +1726,7 @@ describe('workflowGetCommand', () => {
     (workflowDb.getWorkflowRun as ReturnType<typeof mock>).mockResolvedValueOnce({
       id: 'run-fanout-blocked',
       checkout_baseline: null,
+      files_retired_at: null,
       workflow_name: 'deliver',
       working_path: '/repo',
       status: 'failed',
@@ -1416,6 +1766,7 @@ describe('workflowGetCommand', () => {
     (workflowDb.getWorkflowRun as ReturnType<typeof mock>).mockResolvedValueOnce({
       id: 'run-timeout-skip',
       checkout_baseline: null,
+      files_retired_at: null,
       workflow_name: 'deliver',
       working_path: '/repo',
       status: 'completed',
@@ -1462,6 +1813,7 @@ describe('workflowGetCommand', () => {
     (workflowDb.getWorkflowRun as ReturnType<typeof mock>).mockResolvedValueOnce({
       id: 'run-xyz',
       checkout_baseline: null,
+      files_retired_at: null,
       workflow_name: 'implement',
       status: 'failed',
       working_path: '/tmp/wt',
@@ -1483,6 +1835,7 @@ describe('workflowGetCommand', () => {
     (workflowDb.getWorkflowRun as ReturnType<typeof mock>).mockResolvedValueOnce({
       id: 'run-interrupted',
       checkout_baseline: null,
+      files_retired_at: null,
       workflow_name: 'implement',
       status: 'failed',
       working_path: '/tmp/wt',
@@ -1506,6 +1859,7 @@ describe('workflowGetCommand', () => {
     (workflowDb.getWorkflowRun as ReturnType<typeof mock>).mockResolvedValueOnce({
       id: 'run-signalled',
       checkout_baseline: null,
+      files_retired_at: null,
       workflow_name: 'implement',
       status: 'failed',
       working_path: '/tmp/wt',
@@ -1526,6 +1880,7 @@ describe('workflowGetCommand', () => {
     (workflowDb.getWorkflowRun as ReturnType<typeof mock>).mockResolvedValueOnce({
       id: 'run-broken',
       checkout_baseline: null,
+      files_retired_at: null,
       workflow_name: 'implement',
       status: 'failed',
       working_path: '/tmp/wt',
@@ -1546,6 +1901,7 @@ describe('workflowGetCommand', () => {
     (workflowDb.getWorkflowRun as ReturnType<typeof mock>).mockResolvedValueOnce({
       id: 'run-abandoned',
       checkout_baseline: null,
+      files_retired_at: null,
       workflow_name: 'implement',
       status: 'cancelled',
       working_path: '/tmp/wt',
@@ -1566,6 +1922,7 @@ describe('workflowGetCommand', () => {
     (workflowDb.getWorkflowRun as ReturnType<typeof mock>).mockResolvedValueOnce({
       id: 'run-interrupted-json',
       checkout_baseline: null,
+      files_retired_at: null,
       workflow_name: 'implement',
       status: 'failed',
       working_path: '/tmp/wt',
@@ -1635,6 +1992,7 @@ describe('workflowGetCommand', () => {
     (workflowDb.getWorkflowRun as ReturnType<typeof mock>).mockResolvedValueOnce({
       id: 'run-contradictory',
       checkout_baseline: null,
+      files_retired_at: null,
       workflow_name: 'review',
       status: 'completed',
       outcome: 'failed',
@@ -1661,6 +2019,7 @@ describe('workflowGetCommand', () => {
     (workflowDb.getWorkflowRun as ReturnType<typeof mock>).mockResolvedValueOnce({
       id: 'run-json',
       checkout_baseline: null,
+      files_retired_at: null,
       workflow_name: 'implement',
       status: 'completed',
       working_path: '/tmp/wt',
@@ -1699,6 +2058,7 @@ describe('workflowGetCommand', () => {
         metadata: {},
         output_root: outputRoot,
         checkout_baseline: null,
+        files_retired_at: null,
         codebase_id: 'cb-1',
       });
 
@@ -1729,6 +2089,7 @@ describe('workflowGetCommand', () => {
         metadata: {},
         output_root: '/old-machine/.archon/workspaces/old/name',
         checkout_baseline: null,
+        files_retired_at: null,
         codebase_id: 'cb-relocated',
       });
       // Both readers in workflow get consult the codebase row; the resolver
@@ -1769,6 +2130,7 @@ describe('workflowGetCommand', () => {
       metadata: {},
       output_root: null,
       checkout_baseline: null,
+      files_retired_at: null,
       codebase_id: null,
     });
 
@@ -1805,6 +2167,7 @@ describe('workflowGetCommand', () => {
         metadata: {},
         output_root: decoyRoot,
         checkout_baseline: null,
+        files_retired_at: null,
         codebase_id: null,
       });
 
@@ -1854,6 +2217,7 @@ describe('workflowGetCommand', () => {
         // path.
         output_root: '/old-machine/.archon/workspaces/old/name',
         checkout_baseline: null,
+        files_retired_at: null,
         codebase_id: 'cb-relocated-artifact',
       });
       // Both readers in workflow get consult the codebase row; the resolver
@@ -1898,6 +2262,7 @@ describe('workflowGetCommand', () => {
         metadata: {},
         output_root: outputRoot,
         checkout_baseline: null,
+        files_retired_at: null,
         codebase_id: 'cb-1',
       });
 
@@ -1960,6 +2325,7 @@ describe('workflowGetCommand', () => {
         metadata: {},
         output_root: outputRoot,
         checkout_baseline: null,
+        files_retired_at: null,
         codebase_id: 'cb-1',
       });
 
@@ -2039,6 +2405,7 @@ describe('workflowGetCommand', () => {
         metadata: {},
         output_root: outputRoot,
         checkout_baseline: null,
+        files_retired_at: null,
         codebase_id: 'cb-1',
       });
 
@@ -2092,6 +2459,7 @@ describe('workflowGetCommand', () => {
           metadata: {},
           output_root: outputRoot,
           checkout_baseline: null,
+          files_retired_at: null,
           codebase_id: 'cb-1',
         });
 
@@ -2162,6 +2530,7 @@ describe('workflowGetCommand', () => {
     (workflowDb.getWorkflowRun as ReturnType<typeof mock>).mockResolvedValueOnce({
       id: 'run-choices',
       checkout_baseline: null,
+      files_retired_at: null,
       workflow_name: 'review',
       status: 'paused',
       working_path: '/tmp/wt',
@@ -2194,6 +2563,7 @@ describe('workflowGetCommand', () => {
     (workflowDb.getWorkflowRun as ReturnType<typeof mock>).mockResolvedValueOnce({
       id: 'run-legacy',
       checkout_baseline: null,
+      files_retired_at: null,
       workflow_name: 'review',
       status: 'paused',
       working_path: '/tmp/wt',
@@ -2214,6 +2584,7 @@ describe('workflowGetCommand', () => {
     (workflowDb.getWorkflowRun as ReturnType<typeof mock>).mockResolvedValueOnce({
       id: 'run-gate-human',
       checkout_baseline: null,
+      files_retired_at: null,
       workflow_name: 'validate',
       status: 'paused',
       working_path: '/tmp/wt',
@@ -2243,6 +2614,7 @@ describe('workflowGetCommand', () => {
       .mockResolvedValueOnce({
         id: 'run-wait-human',
         checkout_baseline: null,
+        files_retired_at: null,
         workflow_name: 'validate',
         status: 'paused',
         working_path: '/tmp/wt',
@@ -2261,6 +2633,7 @@ describe('workflowGetCommand', () => {
       .mockResolvedValueOnce({
         id: 'run-limit-human',
         checkout_baseline: null,
+        files_retired_at: null,
         workflow_name: 'deliver',
         status: 'paused',
         working_path: '/tmp/wt',
@@ -2279,6 +2652,7 @@ describe('workflowGetCommand', () => {
       .mockResolvedValueOnce({
         id: 'run-quota-human',
         checkout_baseline: null,
+        files_retired_at: null,
         workflow_name: 'deliver',
         status: 'failed',
         working_path: '/tmp/wt',
@@ -2315,6 +2689,7 @@ describe('workflowGetCommand', () => {
     (workflowDb.getWorkflowRun as ReturnType<typeof mock>).mockResolvedValueOnce({
       id: 'run-action-human',
       checkout_baseline: null,
+      files_retired_at: null,
       workflow_name: 'deliver',
       status: 'paused',
       working_path: '/tmp/wt',
@@ -2353,6 +2728,7 @@ describe('workflowGetCommand', () => {
     (workflowDb.getWorkflowRun as ReturnType<typeof mock>).mockResolvedValueOnce({
       id: 'run-v',
       checkout_baseline: null,
+      files_retired_at: null,
       workflow_name: 'implement',
       status: 'running',
       working_path: '/tmp/wt',
@@ -2449,6 +2825,7 @@ describe('workflowGetCommand', () => {
     const loopRun = {
       id: 'run-loop',
       checkout_baseline: null,
+      files_retired_at: null,
       workflow_name: 'deliver',
       status: 'running',
       working_path: '/tmp/wt',
@@ -2539,6 +2916,7 @@ describe('workflowGetCommand', () => {
     (workflowDb.getWorkflowRun as ReturnType<typeof mock>).mockResolvedValueOnce({
       id: 'run-v',
       checkout_baseline: null,
+      files_retired_at: null,
       workflow_name: 'implement',
       status: 'running',
       working_path: '/tmp/wt',
@@ -2567,6 +2945,7 @@ describe('workflowGetCommand', () => {
     (workflowDb.getWorkflowRun as ReturnType<typeof mock>).mockResolvedValueOnce({
       id: 'run-v',
       checkout_baseline: null,
+      files_retired_at: null,
       workflow_name: 'implement',
       status: 'running',
       working_path: '/tmp/wt',

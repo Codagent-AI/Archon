@@ -7,11 +7,11 @@ import { trackTempRoots } from '@archon/paths/test-utils';
 import * as dryRun from '@archon/workflows/dry-run';
 import { captureWorkflowCommand } from '../test-support/command';
 import { spyOnJsonStdout } from '../test-support/workflow-harness-output';
-import { workflowTestCommand } from './workflow-query';
+import { workflowTestCommand } from './workflow-list';
 
 const track = trackTempRoots();
 
-test('CHECK-28 E2E-1 exercises all three features through the public fixture command', async () => {
+test('CHECK-28 E2E-1 exercises a session-input block through the public fixture command', async () => {
   const root = track(await mkdtemp(join(tmpdir(), 'archon-composed-fixtures-')));
   const project = join(root, 'project');
   const pack = '.archon/workflows/pack';
@@ -37,16 +37,18 @@ nodes:
   - id: fix
     command: repair-push
     context: { resume: $INPUTS.implementor }
-    output_format: review-result
+    output_format:
+      type: object
+      properties:
+        ok: { type: boolean }
+      required: [ok]
 `,
-    [`${pack}/.shared/commands/repair-push.md`]: 'Shared repair instructions.',
-    [`${pack}/.shared/schemas/review-result.yaml`]:
-      'type: object\nproperties:\n  ok: { type: boolean }\nrequired: [ok]\n',
+    [`${pack}/review-cycle/commands/repair-push.md`]: 'Repair instructions.',
     [`${pack}/caller/fixtures/caller.stubs.yaml`]: `fixture:
   expect: completed
   reached: [audit, review__fix]
   resolved-text-contains:
-    review__fix: 'Shared repair instructions.'
+    review__fix: 'Repair instructions.'
 audit: audited
 review__fix: { ok: true }
 `,

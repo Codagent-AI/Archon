@@ -210,9 +210,9 @@ describe('workflow run writes', () => {
           `COALESCE(active_phase_started_at, started_at) < ${mockPostgresDialect.nowMinusDays(1)}`
         );
         expect(sql).toContain(
-          `COALESCE(completed_at, started_at) < ${mockPostgresDialect.nowMinusDays(1)}`
+          `COALESCE(completed_at, active_phase_started_at, started_at) < ${mockPostgresDialect.nowMinusDays(1)}`
         );
-        expect(sql).toContain(`AND started_at < ${mockPostgresDialect.nowMinusDays(1)}`);
+        expect(sql).toContain(`WHERE started_at < ${mockPostgresDialect.nowMinusDays(1)}`);
         expect(params).toEqual([7]);
       }
     });

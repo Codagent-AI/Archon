@@ -90,12 +90,15 @@ export function registerComposedSessionInputTests(
 
     let turn = 0;
     let interrupt = false;
-    mockSendQueryDag.mockImplementation(async function* (prompt, _cwd, session) {
+    // Like a real provider: a resume that does not fork keeps its session id, and a fresh
+    // or forked session gets a new one.
+    mockSendQueryDag.mockImplementation(async function* (prompt, _cwd, session, options) {
       if (interrupt && turn === 2) throw new Error('fixture interruption');
+      const n = ++turn;
       yield { type: 'agent_message_chunk', text: 'continue' };
       yield {
         type: 'result',
-        sessionId: `${prompt}-${++turn}`,
+        sessionId: session && options?.forkSession !== true ? session : `${prompt}-${n}`,
         ...(session ? { resumed: true } : {}),
       };
     });

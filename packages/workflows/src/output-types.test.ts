@@ -360,7 +360,46 @@ nodes:
   await writePackWorkflow('other', 'alpha-flow', workflow.replace('check', '../bad/name'));
   await writeFile(target, workflow.replace('check', 'missing'));
   await expect(generate({ target, out: 'bad.ts' })).rejects.toThrow(
-    'alpha/.shared/schemas/missing.yaml'
+    join('alpha', '.shared', 'schemas', 'missing.yaml')
+  );
+});
+
+test.skipIf(process.platform === 'win32')(
+  'single-file types keep the pack of a workflow folder linked in from elsewhere',
+  async () => {
+    const pack = join(cwd, '.archon', 'workflows', 'kit');
+    await mkdir(join(pack, '.shared', 'schemas'), { recursive: true });
+    await writeFile(
+      join(pack, '.shared', 'schemas', 'check.yaml'),
+      'type: object\nproperties:\n  ok: { type: boolean }\nrequired: [ok]\n'
+    );
+    const elsewhere = join(cwd, 'elsewhere', 'ext');
+    await mkdir(elsewhere, { recursive: true });
+    await writeFile(
+      join(elsewhere, 'ext.yaml'),
+      'name: ext\ndescription: d\nnodes:\n  - id: check\n    prompt: Check.\n    output_format: check\n'
+    );
+    await symlink(elsewhere, join(pack, 'ext'), 'dir');
+    const result = await generate({
+      target: join('.archon', 'workflows', 'kit', 'ext', 'ext.yaml'),
+      out: 'linked.ts',
+    });
+    expect(result).toMatchObject({ status: 'written', workflows: 1, nodes: 1 });
+  }
+);
+
+test('single-file types refuse a folder that pack discovery refuses, even beside a schema folder', async () => {
+  const external = join(cwd, 'external');
+  const folder = join(external, 'flow');
+  await mkdir(folder, { recursive: true });
+  await mkdir(join(external, '.shared', 'schemas'), { recursive: true });
+  await writeFile(join(external, '.shared', 'schemas', 'check.yaml'), 'type: object');
+  const workflow = (name: string) =>
+    `name: ${name}\ndescription: d\nnodes:\n  - id: check\n    prompt: Check.\n    output_format: check\n`;
+  await writeFile(join(folder, 'one.yaml'), workflow('one'));
+  await writeFile(join(folder, 'two.yaml'), workflow('two'));
+  await expect(generate({ target: join(folder, 'one.yaml'), out: 'bad.ts' })).rejects.toThrow(
+    'must contain exactly one .yaml or .yml file'
   );
 });
 
@@ -382,7 +421,7 @@ nodes:
   }
   for (const [index, name] of ['first', 'second'].entries()) {
     await expect(generate({ target: paths[index]!, out: 'bad.ts' })).rejects.toThrow(
-      `both/.shared/schemas/missing-${name}.yaml`
+      join('both', '.shared', 'schemas', `missing-${name}.yaml`)
     );
   }
 });
@@ -402,5 +441,5 @@ test('CHECK-21 INTEG-5 single-file types report the discovery error of a workflo
       target: join(cwd, '.archon', 'workflows', 'linked', 'flow', 'flow.yaml'),
       out: 'bad.ts',
     })
-  ).rejects.toThrow('linked/.shared/schemas/missing.yaml');
+  ).rejects.toThrow(join('linked', '.shared', 'schemas', 'missing.yaml'));
 });

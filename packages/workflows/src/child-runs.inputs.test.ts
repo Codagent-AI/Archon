@@ -17,6 +17,9 @@ import type { WorkflowDeps } from './deps';
 import type { IWorkflowStore } from './store';
 import { type WorkflowRun } from './schemas/workflow-run';
 import type { ResolvedWorkflow } from './schemas/workflow';
+import { skipFsyncInThisFile } from './file-store/test-utils';
+
+skipFsyncInThisFile();
 
 /** Inputs, returns and typed values cross the parent/child run boundary (#2470, #2637). */
 // ---------------------------------------------------------------------------
@@ -725,7 +728,7 @@ nodes:
   it('CHECK-23 INTEG-7 a paused run sends the captured shared prompt and schema to the provider', async () => {
     const { dirname } = await import('path');
     const { prepareWorkflowSource, resolveContinuationWorkflow } = await import('./run-source');
-    const pack = join(cwd, '.archon', 'workflows', 'capture-pack');
+    const pack = join(cwd, '.archon', 'workflows', 'command-pack');
     const command = join(pack, '.shared', 'commands', 'repair.md');
     const schemaPath = join(pack, '.shared', 'schemas', 'check.yaml');
     const schema = {

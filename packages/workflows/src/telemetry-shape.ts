@@ -11,14 +11,13 @@ import {
 } from '@archon/paths';
 import { basename } from 'node:path';
 import {
-  BUNDLED_COMMANDS,
   BUNDLED_WORKFLOWS,
   BUNDLED_WORKFLOW_OWNERS,
   BUNDLED_WORKFLOW_PATHS,
 } from './defaults/bundled-defaults';
 import { expandWorkflowIncludes } from './include-expander';
 import { collectFileBackedCommandNames } from './command-file';
-import { bundledPackagedCommand } from './packaged-command';
+import { resolveEmbeddedPackagedCommand } from './packaged-command';
 import { commandContent } from './workflow-discovery/command-scan';
 import type { IncludeCommandContent } from './compiled-command';
 import { parseBundledWorkflow } from './workflow-discovery/scopes';
@@ -116,7 +115,7 @@ interface BundledSignature {
 
 /**
  * The bundled workflows as shipped: parsed, pack-owned resources qualified, and includes
- * expanded against the shipped command bodies (`BUNDLED_COMMANDS`). A copy is compared
+ * expanded against the shipped command bodies, own and shared. A copy is compared
  * with what Archon ships, not with this install's command overrides: an override changes
  * the prompts the copy runs, so such a copy is truthfully `modified`. Built once per
  * registry, in memory. A bundled workflow that fails to parse with the supplied registry
@@ -162,12 +161,13 @@ function collectBundledCommands(
   for (const workflow of workflows) {
     for (const name of collectFileBackedCommandNames(workflow.nodes)) {
       if (commands.has(name)) continue;
+      // Every bundled command a build ships is packaged; a flat name resolves to nothing.
       const packaged = parsePackagedResourceReference(name);
       commands.set(
         name,
         packaged === null
-          ? (BUNDLED_COMMANDS[name] ?? null)
-          : commandContent(bundledPackagedCommand(packaged), packaged)
+          ? null
+          : commandContent(resolveEmbeddedPackagedCommand(packaged), packaged)
       );
     }
   }

@@ -1,5 +1,4 @@
 import type { WorkflowHost } from '@archon/core/workflows/host-store';
-import { resolveRunWorkflow } from '@archon/core/workflows/resolve-run-workflow';
 import { ResumeRefusedError } from '@archon/core/operations/workflow-operations';
 import { assertRerunNodeIds } from '@archon/workflows/rerun-nodes';
 import type { WorkflowRun } from '@archon/workflows/schemas/workflow-run';
@@ -24,6 +23,8 @@ async function assertRerunTargets(
       `Cannot check --rerun: workflow run '${run.id}' records no codebase or working path to load its workflow from.`
     );
   }
+  // Loaded only here: resume without --rerun reads no definition, so it must not load discovery.
+  const { resolveRunWorkflow } = await import('@archon/core/workflows/resolve-run-workflow');
   const resolved = await resolveRunWorkflow(host.deps, run, discoveryCwd, CLI_WORKFLOW_SURFACE);
   if (!resolved.ok) throw new Error(`Cannot check --rerun: ${resolved.message}`);
   assertRerunNodeIds(resolved.workflow, rerun);
