@@ -224,12 +224,12 @@ async function listenWithoutReplacingOwner(server: Server, path: string): Promis
     await listen(server, path);
     return;
   } catch (error) {
-    if (!isNodeError(error) || error.code !== 'EADDRINUSE' || process.platform === 'win32') {
-      throw error;
-    }
+    if (!isNodeError(error) || error.code !== 'EADDRINUSE') throw error;
   }
 
-  if (await canConnectToRunLiveOwner(path)) {
+  // A Windows named pipe disappears with the last process listening on it, so a pipe in use
+  // already proves a live owner.
+  if (process.platform === 'win32' || (await canConnectToRunLiveOwner(path))) {
     throw new RunLiveOwnerAlreadyOwnedError(path);
   }
 
