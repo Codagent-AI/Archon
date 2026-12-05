@@ -1,4 +1,5 @@
 import { execFileAsync } from '@archon/git';
+import { BUNDLED_IS_BINARY } from '@archon/paths/bundled-build';
 import type { DagNode } from '../schemas';
 import { isExecNode } from '../schemas';
 import type { ScriptRuntime } from '../script-discovery';
@@ -25,6 +26,8 @@ export function clearRuntimeCache(): void {
  * Results are memoized per runtime name to avoid repeated subprocess spawns.
  */
 export async function checkRuntimeAvailable(runtime: ScriptRuntime): Promise<boolean> {
+  // A compiled Archon runs bun scripts in its own Bun.
+  if (runtime === 'bun' && BUNDLED_IS_BINARY) return true;
   const cached = runtimeCache.get(runtime);
   if (cached !== undefined) return cached;
   try {

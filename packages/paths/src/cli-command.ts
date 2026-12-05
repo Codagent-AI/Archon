@@ -30,3 +30,11 @@ export function archonCliInvocation(): [string, ...string[]] {
 export function publishArchonCliCommand(env: NodeJS.ProcessEnv = process.env): void {
   env.ARCHON_CLI_COMMAND = JSON.stringify(archonCliInvocation());
 }
+
+/**
+ * The hidden first argument with which a compiled Archon runs one Bun script in itself:
+ * `archon --internal-run-bun-script <preload file> <script file | ->`. A compiled Archon
+ * carries Bun, so a script step needs no `bun` on PATH. The flag is argv, not environment,
+ * so nothing it sets reaches a process the script starts.
+ */
+export const EMBEDDED_BUN_SCRIPT_FLAG = '--internal-run-bun-script';
