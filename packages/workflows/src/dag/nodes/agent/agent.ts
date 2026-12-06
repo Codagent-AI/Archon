@@ -5,6 +5,7 @@ import { type NodeFailureKind } from '../../../schemas/node-execution';
 import { recordNodeState } from '../../../node-event-write';
 import type { SendQueryOptions, ProviderFailure } from '@archon/provider-contract';
 import type { AgentNode, EffortLevel } from '../../../schemas';
+import { isNodeContextResume } from '../../../schemas';
 import { createAttemptEventSequence } from '../../../provider-events';
 import { declaredOutputPathsFromSchema } from '../../../output-ref';
 import { STEP_IDLE_TIMEOUT_MS } from '../../../utils/idle-timeout';
@@ -14,11 +15,11 @@ import { getLog } from '../../log';
 import { loadNodeCommandPrompt, RunSourceUnreadableError } from '../../node-source';
 import {
   aiNodeEnvironment,
-  type NamedContinuation,
   type RunLayersContext,
   type SessionCheckpoint,
-  type SessionContinuation,
+  type SessionResumeIntent,
 } from '../../run-context';
+import type { ResumeFork } from '../../resume-lineage';
 import { substituteLoopBodyText } from '../../loop-scope';
 import { rejectedArtifactPointer } from '../../node-output';
 import { lastNodeCancelCheck, lastNodeActivityUpdate } from '../../run-control';
@@ -49,7 +50,7 @@ export async function executeAgentNode(
   iteration?: number,
   checkpointSession?: SessionCheckpoint,
   listings?: InvocationListings,
-  continuation: SessionContinuation = { kind: 'ordinary' },
+  sessionStart: SessionStart = { intent: 'ordinary' },
   /** `$REJECTION_REASON` for an approval gate's rework prompt; undefined elsewhere. */
   rejectionReason?: string
 ): Promise<NodeExecutionResult> {
@@ -60,7 +61,15 @@ export async function executeAgentNode(
   // '' for the top-level DAG → identical to node.id. The in-process emitter payloads
   // below stay raw (node.id) — live SSE/CLI consumers key off those. See #2090.
   const stepName = stepNamePrefix + node.id;
-  const session: AttemptSession = { resumeSessionId, continuation, checkpointSession };
+  const resumeIntent = sessionStart.intent;
+  const session: AttemptSession = {
+    resumeSessionId,
+    resumeIntent,
+    namedResumeSourceNodeId: isNodeContextResume(node.context) ? node.context.resume : undefined,
+    checkpointSession,
+    inPlace: sessionStart.inPlace === true,
+    checkpoint: sessionStart.checkpoint,
+  };
   const commandPrompt =
     node.source.kind === 'command'
       ? await loadNodeCommandPrompt(
@@ -77,7 +86,10 @@ export async function executeAgentNode(
     resolvedTier,
     resolvedEffort,
     resumeSessionId,
-    continuation,
+    resumeIntent,
+    namedResumeSourceNodeId: session.namedResumeSourceNodeId,
+    fork: sessionStart.fork,
+    inPlace: session.inPlace,
     iteration,
     nodeContext,
   });
@@ -159,7 +171,7 @@ export async function executeAgentNode(
     idleTimeoutMs: node.idle_timeout ?? STEP_IDLE_TIMEOUT_MS,
     nodeKey,
     nodeStartTime,
-    staleResumeRetry: continuation.kind !== 'named',
+    staleResumeRetry: session.namedResumeSourceNodeId === undefined,
     stallMessenger: createStallMessenger({
       store: deps.store,
       logDir,
@@ -193,6 +205,7 @@ export async function executeAgentNode(
   const duration = Date.now() - nodeStartTime;
   getLog().info({ nodeId: node.id, durationMs: duration }, 'dag_node_completed');
 
+  const { namedResumeSourceNodeId } = session;
   const completed = await recordNodeState(
     { store: deps.store, logDir },
     finishNodeExecution(
@@ -217,8 +230,8 @@ export async function executeAgentNode(
         diagnostics: {
           ...execution.diagnostics,
           ...(node.output_type !== undefined ? { outputType: node.output_type } : {}),
-          ...(continuation.kind === 'named'
-            ? { sessionForked: result.sessionId !== continuation.head.sessionId }
+          ...(namedResumeSourceNodeId !== undefined
+            ? { sessionForked: result.sessionId !== resumeSessionId }
             : {}),
           ...(state.backgroundTasksIncomplete.length > 0
             ? { backgroundTasksIncomplete: state.backgroundTasksIncomplete }
@@ -255,11 +268,29 @@ async function offerDeclaredTools(
   }
 }
 
+/** How an agent node starts its session: its intent, and for a named fork, the point it forks. */
+export interface SessionStart {
+  intent: SessionResumeIntent;
+  fork?: ResumeFork;
+  /**
+   * Fork-only. A named resume's attempt may continue its point's session in place; the
+   * provider still forks through `checkpoint` when the session has moved past it.
+   */
+  inPlace?: boolean;
+  /** Fork-only. The provider's marker for the last turn of the point a named resume starts from. */
+  checkpoint?: string;
+}
+
 /** The session the attempt resumes, and what it must prove about the session it ends on. */
 interface AttemptSession {
   resumeSessionId: string | undefined;
-  continuation: SessionContinuation;
+  resumeIntent: SessionResumeIntent;
+  /** The node named by `context: { resume }`, when this node resumes one. */
+  namedResumeSourceNodeId: string | undefined;
   checkpointSession: SessionCheckpoint | undefined;
+  /** Fork-only: see {@link SessionStart}. */
+  inPlace: boolean;
+  checkpoint: string | undefined;
 }
 
 type WorkloadResult =
@@ -289,9 +320,10 @@ function attemptQueryOptions(
   ctx: RunLayersContext,
   { nodeMcp, nodeSkills, execution }: AgentBinding,
   nodeOptions: SendQueryOptions | undefined,
-  { resumeSessionId, continuation }: AttemptSession,
+  { resumeSessionId, resumeIntent, inPlace, checkpoint }: AttemptSession,
   abortController: AbortController
 ): SendQueryOptions {
+  const shouldForkSession = resumeSessionId !== undefined && resumeIntent !== 'owner-continuation';
   const loadMcp = nodeMcp.kind === 'load' || nodeMcp.kind === 'missing';
   const declaredSkills = nodeSkills.names !== undefined;
   return {
@@ -307,23 +339,15 @@ function attemptQueryOptions(
         }
       : {}),
     abortSignal: abortController.signal,
-    ...sessionQueryOptions(resumeSessionId, continuation),
-  };
-}
-
-/** Whether the provider forks the resumed session, and the checkpoint it continues from. */
-function sessionQueryOptions(
-  resumeSessionId: string | undefined,
-  continuation: SessionContinuation
-): Pick<SendQueryOptions, 'forkSession' | 'sessionCheckpoint'> {
-  if (continuation.kind === 'ordinary') {
-    return resumeSessionId !== undefined ? { forkSession: true } : {};
-  }
-  if (continuation.kind === 'own') return { forkSession: false };
-  const { head, inPlace } = continuation;
-  return {
-    forkSession: !inPlace,
-    ...(head.checkpoint !== undefined ? { sessionCheckpoint: head.checkpoint } : {}),
+    ...(resumeIntent === 'owner-continuation'
+      ? { forkSession: false }
+      : shouldForkSession
+        ? { forkSession: !inPlace }
+        : {}),
+    // Fork-only: the provider continues or forks the session through exactly this turn.
+    ...(resumeIntent === 'source-fork' && checkpoint !== undefined
+      ? { sessionCheckpoint: checkpoint }
+      : {}),
   };
 }
 
@@ -334,26 +358,23 @@ async function runWorkload(
   session: AttemptSession
 ): Promise<WorkloadResult> {
   const { node, ctx } = pc;
-  const { continuation } = session;
-  // Each reask pass of a named session starts again from the same point.
   await runUntilStructuredOutputValid(
     pc,
     state,
     finalPrompt,
     session.resumeSessionId,
-    continuation.kind === 'named'
+    session.resumeIntent === 'source-fork'
   );
 
   const failed = await finishTurnOutput(pc, state);
   if (failed !== undefined) return failed;
 
-  if (continuation.kind === 'named') assertNamedSessionResumed(node.id, state, continuation);
+  if (session.namedResumeSourceNodeId !== undefined) {
+    assertNamedSessionResumed(node.id, state, session, session.namedResumeSourceNodeId);
+  }
 
   if (state.sessionId !== undefined) {
-    await session.checkpointSession?.({
-      sessionId: state.sessionId,
-      checkpoint: state.sessionCheckpoint,
-    });
+    await session.checkpointSession?.(state.sessionId, state.sessionCheckpoint);
   }
 
   // Artifact pointers are validated here, before any node_completed row exists, so a
@@ -463,9 +484,9 @@ function emptyOutputFailure(pc: AgentPassContext, state: AgentAttemptState): Wor
 function assertNamedSessionResumed(
   nodeId: string,
   state: AgentAttemptState,
-  continuation: NamedContinuation
+  { resumeIntent, resumeSessionId, inPlace }: AttemptSession,
+  sourceNodeId: string
 ): void {
-  const { sourceNodeId, head, inPlace } = continuation;
   const newSessionId = state.sessionId;
   if (state.resumed !== true) {
     throw new Error(
@@ -477,7 +498,14 @@ function assertNamedSessionResumed(
       `Node '${nodeId}' resumed '${sourceNodeId}' but the provider returned no branch session ID.`
     );
   }
-  if (!inPlace && newSessionId === head.sessionId) {
+  if (resumeIntent === 'owner-continuation' && newSessionId !== resumeSessionId) {
+    throw new Error(
+      `Node '${nodeId}' did not continue its private owner session: the provider replaced the session ID.`
+    );
+  }
+  // An attempt allowed to continue in place may keep the id (fork-only); the provider forks
+  // through its checkpoint when the session moved past it.
+  if (resumeIntent !== 'owner-continuation' && !inPlace && newSessionId === resumeSessionId) {
     throw new Error(
       `Node '${nodeId}' did not create an immutable fork of '${sourceNodeId}': the provider reused the source session ID.`
     );

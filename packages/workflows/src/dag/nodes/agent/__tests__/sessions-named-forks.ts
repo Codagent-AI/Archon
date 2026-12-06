@@ -166,27 +166,40 @@ export function registerNamedForkTests(fixture: ReturnType<typeof setupAddressab
   }
 
   /**
-   * A provider that reports checkpoints: a call without `forkSession` continues the thread it
-   * resumes, a fork starts a new thread, and every turn reports its own checkpoint.
+   * A provider that reports checkpoints, as Codex does: a call continues the thread it resumes
+   * only without `forkSession` and while its `sessionCheckpoint` is still the thread's latest
+   * turn; any other resume forks the thread into a new one. Every turn reports its checkpoint.
    */
-  function checkpointResult(
-    session: string | undefined,
-    forkSession: boolean | undefined,
-    counters: { threads: number; turns: number }
-  ) {
-    return {
-      type: 'result' as const,
-      sessionId: session === undefined || forkSession === true ? `T${++counters.threads}` : session,
-      sessionCheckpoint: `turn${++counters.turns}`,
-      ...(session !== undefined ? { resumed: true } : {}),
+  function checkpointingProvider() {
+    let threads = 0;
+    let turns = 0;
+    const latest = new Map<string, string>();
+    return (
+      session: string | undefined,
+      options: { forkSession?: boolean; sessionCheckpoint?: string } | undefined
+    ) => {
+      const inPlace =
+        session !== undefined &&
+        options?.forkSession !== true &&
+        (options?.sessionCheckpoint === undefined ||
+          latest.get(session) === options.sessionCheckpoint);
+      const sessionId = inPlace ? session : `T${String(++threads)}`;
+      const sessionCheckpoint = `turn${String(++turns)}`;
+      latest.set(sessionId, sessionCheckpoint);
+      return {
+        type: 'result' as const,
+        sessionId,
+        sessionCheckpoint,
+        ...(session !== undefined ? { resumed: true } : {}),
+      };
     };
   }
 
   it('continues a checkpointed chain in place from the latest node that continued the source', async () => {
-    const counters = { threads: 0, turns: 0 };
+    const provider = checkpointingProvider();
     mockSendQueryDag.mockImplementation(async function* (prompt, _cwd, session, options) {
       yield { type: 'agent_message_chunk', text: prompt };
-      yield checkpointResult(session, options?.forkSession, counters);
+      yield provider(session, options);
     });
     const store = await fixture.runAddressableWorkflow([
       {
@@ -221,16 +234,12 @@ export function registerNamedForkTests(fixture: ReturnType<typeof setupAddressab
       node_id: 'c',
       provider: 'codex',
       provider_session_id: 'T1',
-      session_path: [
-        { key: 'source', sessionId: 'T1', checkpoint: 'turn1' },
-        { key: 'b', sessionId: 'T1', checkpoint: 'turn2' },
-        { key: 'c', sessionId: 'T1', checkpoint: 'turn3' },
-      ],
+      session_path: [{ key: 'c', sessionId: 'T1', checkpoint: 'turn3' }],
     });
   });
 
   it('continues a checkpointed head in place for only one of two running consumers', async () => {
-    const counters = { threads: 0, turns: 0 };
+    const provider = checkpointingProvider();
     // Each lens call waits for the other to start, so both attempts run at once.
     let lensCalls = 0;
     let bothStarted: () => void = () => undefined;
@@ -243,7 +252,7 @@ export function registerNamedForkTests(fixture: ReturnType<typeof setupAddressab
         await Promise.race([started, new Promise(resolve => setTimeout(resolve, 2000))]);
       }
       yield { type: 'agent_message_chunk', text: prompt };
-      yield checkpointResult(session, options?.forkSession, counters);
+      yield provider(session, options);
     });
     const lens = (id: string): DagNode => ({
       id,
@@ -284,17 +293,22 @@ export function registerNamedForkTests(fixture: ReturnType<typeof setupAddressab
     expect(lenses.map(call => call[0])).toEqual(['T1', 'T1']);
     expect(lenses.map(call => call[2])).toEqual(['turn1', 'turn1']);
     expect(lenses.map(call => call[1]).sort()).toEqual([false, true]);
-    // The lenses diverged, so the synthesis continues the last point they share.
+    // The lenses diverged, so the synthesis starts from the last point they share. The lens
+    // that continued the source in place moved its thread past that point, so the provider
+    // forks the synthesis through it, holding neither lens's turn.
     expect(continuations('synthesis')).toEqual([['T1', false, 'turn1']]);
+    expect(store.upsertWorkflowRunNodeSession).toHaveBeenCalledWith(
+      expect.objectContaining({ node_id: 'synthesis', provider_session_id: 'T3' })
+    );
     // The synthesis resolved the lenses' branches, so the report continues the synthesis.
-    expect(continuations('report')).toEqual([['T1', false, 'turn4']]);
+    expect(continuations('report')).toEqual([['T3', false, 'turn4']]);
   });
 
   it('forks a source that later runs continue, so its session never holds a consumer turn', async () => {
-    const counters = { threads: 0, turns: 0 };
+    const provider = checkpointingProvider();
     mockSendQueryDag.mockImplementation(async function* (prompt, _cwd, session, options) {
       yield { type: 'agent_message_chunk', text: prompt };
-      yield checkpointResult(session, options?.forkSession, counters);
+      yield provider(session, options);
     });
     const consumer = (id: string, dependsOn: string): DagNode => ({
       id,
@@ -322,17 +336,63 @@ export function registerNamedForkTests(fixture: ReturnType<typeof setupAddressab
     // `b` forks the persisted session whole; `c` continues `b`'s fork in place.
     expect(continuations('b')).toEqual([['T1', true, undefined]]);
     expect(continuations('c')).toEqual([['T2', false, 'turn2']]);
+    // Recorded without its checkpoint, so no resume continues it in place.
     expect(store.upsertWorkflowRunNodeSession).toHaveBeenCalledWith({
       workflow_run_id: 'addressable-run',
       node_id: 'source',
       provider: 'codex',
       provider_session_id: 'T1',
-      session_path: [{ key: 'source', sessionId: 'T1' }],
     });
   });
 
-  it('retries a failed in-place attempt from the same checkpoint', async () => {
-    const counters = { threads: 0, turns: 0 };
+  it('forks a `context: same` session, which its next round continues by id', async () => {
+    const provider = checkpointingProvider();
+    mockSendQueryDag.mockImplementation(async function* (prompt, _cwd, session, options) {
+      yield { type: 'agent_message_chunk', text: prompt };
+      yield provider(session, options);
+    });
+    await fixture.runAddressableWorkflow([
+      {
+        id: 'group',
+        kind: 'loop_group',
+        loop_group: {
+          max_iterations: 2,
+          fresh_context: false,
+          until_bash: 'exit 1',
+          nodes: [
+            {
+              id: 'build',
+              kind: 'agent',
+              provider: 'codex',
+              source: { kind: 'inline', prompt: 'build' },
+              context: 'same',
+            },
+            {
+              id: 'review',
+              kind: 'agent',
+              provider: 'codex',
+              source: { kind: 'inline', prompt: 'review' },
+              context: { resume: 'build' },
+              depends_on: ['build'],
+            },
+          ],
+        },
+      },
+    ]);
+    // `build` is recorded without its checkpoint, so `review` forks it whole every round and
+    // the round after continues a thread that holds no review turn.
+    expect(continuations('build')).toEqual([
+      [undefined, undefined, undefined],
+      ['T1', false, undefined],
+    ]);
+    expect(continuations('review')).toEqual([
+      ['T1', true, undefined],
+      ['T1', true, undefined],
+    ]);
+  });
+
+  it('forks the retry of a failed in-place attempt through the same checkpoint', async () => {
+    const provider = checkpointingProvider();
     let consumerCalls = 0;
     mockSendQueryDag.mockImplementation(async function* (prompt, _cwd, session, options) {
       if (prompt === 'consumer' && ++consumerCalls === 1) {
@@ -346,7 +406,7 @@ export function registerNamedForkTests(fixture: ReturnType<typeof setupAddressab
         return;
       }
       yield { type: 'agent_message_chunk', text: prompt };
-      yield checkpointResult(session, options?.forkSession, counters);
+      yield provider(session, options);
     });
     const store = await fixture.runAddressableWorkflow([
       {
@@ -366,15 +426,81 @@ export function registerNamedForkTests(fixture: ReturnType<typeof setupAddressab
       },
     ]);
     expect(store.failWorkflowRun).not.toHaveBeenCalled();
-    // The failed attempt released the session, and the retry starts from the same point.
+    // Only a first attempt continues in place; the retry forks the same point.
     expect(continuations('consumer')).toEqual([
       ['T1', false, 'turn1'],
-      ['T1', false, 'turn1'],
+      ['T1', true, 'turn1'],
     ]);
   });
 
+  it('forks the structured-output reask of an in-place pass through the same checkpoint', async () => {
+    const provider = checkpointingProvider();
+    let consumerPasses = 0;
+    mockSendQueryDag.mockImplementation(async function* (prompt, _cwd, session, options) {
+      yield { type: 'agent_message_chunk', text: prompt };
+      const result = provider(session, options);
+      if (prompt.startsWith('consumer')) {
+        consumerPasses++;
+        yield {
+          ...result,
+          structuredOutput: consumerPasses === 1 ? { wrong: true } : { verdict: 'kept' },
+        };
+        return;
+      }
+      yield result;
+    });
+    const store = await fixture.runAddressableWorkflow([
+      {
+        id: 'source',
+        kind: 'agent',
+        provider: 'codex',
+        source: { kind: 'inline', prompt: 'source' },
+      },
+      {
+        id: 'consumer',
+        kind: 'agent',
+        provider: 'codex',
+        source: { kind: 'inline', prompt: 'consumer' },
+        context: { resume: 'source' },
+        depends_on: ['source'],
+        output_format: {
+          type: 'object',
+          properties: { verdict: { type: 'string' } },
+          required: ['verdict'],
+        },
+      },
+      {
+        id: 'final',
+        kind: 'agent',
+        provider: 'codex',
+        source: { kind: 'inline', prompt: 'final' },
+        context: { resume: 'source' },
+        depends_on: ['consumer'],
+      },
+    ]);
+    expect(store.failWorkflowRun).not.toHaveBeenCalled();
+    const consumerCalls = mockSendQueryDag.mock.calls
+      .filter(call => String(call[0]).startsWith('consumer'))
+      .map(call => [call[2], call[3]?.forkSession, call[3]?.sessionCheckpoint]);
+    // Both passes ask for the source's point. The rejected pass continued the thread in
+    // place, so the provider forks the reask through the checkpoint, without the rejected turn.
+    expect(consumerCalls).toEqual([
+      ['T1', false, 'turn1'],
+      ['T1', false, 'turn1'],
+    ]);
+    expect(store.upsertWorkflowRunNodeSession).toHaveBeenCalledWith({
+      workflow_run_id: 'addressable-run',
+      node_id: 'consumer',
+      provider: 'codex',
+      provider_session_id: 'T2',
+      session_path: [{ key: 'consumer', sessionId: 'T2', checkpoint: 'turn3' }],
+    });
+    // A later resumer continues the accepted fork, never the thread holding the rejected turn.
+    expect(continuations('final')).toEqual([['T2', false, 'turn3']]);
+  });
+
   it('forks the retry of an in-place attempt that timed out', async () => {
-    const counters = { threads: 0, turns: 0 };
+    const provider = checkpointingProvider();
     let consumerCalls = 0;
     mockSendQueryDag.mockImplementation(async function* (prompt, _cwd, session, options) {
       if (prompt === 'consumer' && ++consumerCalls === 1) {
@@ -385,7 +511,7 @@ export function registerNamedForkTests(fixture: ReturnType<typeof setupAddressab
         return;
       }
       yield { type: 'agent_message_chunk', text: prompt };
-      yield checkpointResult(session, options?.forkSession, counters);
+      yield provider(session, options);
     });
     const store = await fixture.runAddressableWorkflow([
       {

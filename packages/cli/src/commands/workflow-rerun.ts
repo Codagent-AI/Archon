@@ -1,8 +1,8 @@
 import type { WorkflowHost } from '@archon/core/workflows/host-store';
 import { ResumeRefusedError } from '@archon/core/operations/workflow-operations';
+import { CLI_WORKFLOW_SURFACE } from '@archon/workflows/deps';
 import { assertRerunNodeIds } from '@archon/workflows/rerun-nodes';
 import type { WorkflowRun } from '@archon/workflows/schemas/workflow-run';
-import { CLI_WORKFLOW_SURFACE } from '../utils/workflow-surface';
 import { resolveDiscoveryCwdForCodebase } from './workflow-shared';
 
 /**

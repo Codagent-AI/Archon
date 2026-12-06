@@ -16,7 +16,6 @@ import {
   nodeUsesPersistedScope,
   readSubrunMetadata,
   isNodeContextResume,
-  isNodeContextSame,
   startsSequentialSession,
 } from '../schemas';
 import type { PersistedNodeOutput } from '../store';
@@ -38,7 +37,7 @@ import {
   walkInvocation,
 } from './run-context';
 import { resolveRunInputs } from './references';
-import { namedSessionKey, type NamedSession } from './named-session';
+import { deleteSessionsOf, ownsBodySessionCursor } from './resume-lineage';
 import { formatPersistedNodeOutput, persistedExecutionOutput } from './node-output';
 import { isCheckoutGuarded } from './checkout-guard';
 import { checkComposedBlockBoundaries, checkTriggerRule } from './trigger-rule';
@@ -347,8 +346,12 @@ async function replayPriorSuccess(
     await recordAlwaysRunReset(ctx, node, priorCompletedNodes);
     return undefined;
   }
-  // recordOperatorReruns already recorded why this node runs again.
-  if (ctx.rerunNodeIds?.has(node.id)) return undefined;
+  // recordOperatorReruns already recorded why this node runs again. Like a stale dependency,
+  // a rerun discards the prior success, so the node leaves a session only by completing again.
+  if (ctx.rerunNodeIds?.has(node.id)) {
+    deleteSessionsOf(ctx.nodeSessionHandles, node);
+    return undefined;
+  }
   if (!priorSuccessIsEligible(ctx, node, composedBoundaryDecision)) return undefined;
   // #2402 — a cached prior-success skip is only safe when every
   // dependency's current value still matches the prior snapshot.
@@ -365,6 +368,7 @@ async function replayPriorSuccess(
   );
   if (staleDeps.length > 0) {
     await recordPriorCacheInvalidated(ctx, node, priorCompletedNodes, staleDeps);
+    deleteSessionsOf(ctx.nodeSessionHandles, node);
     return undefined;
   }
   return replayCachedSuccess(ctx, node, priorCompletedNodes);
@@ -561,6 +565,7 @@ async function aggregateLayerResults(
   isParallelLayer: boolean
 ): Promise<boolean> {
   const nodeById = new Map(layer.map(n => [n.id, n]));
+  const bodyNodeIds = new Set(ctx.layers.flat().map(n => n.id));
   let layerHadFailure = false;
   for (const result of layerResults) {
     if (result.status !== 'fulfilled') continue;
@@ -568,7 +573,7 @@ async function aggregateLayerResults(
     const node = nodeById.get(nodeId);
     addNodeUsage(ctx, result.value);
     ctx.nodeOutputs.set(nodeId, output);
-    recordSessionCursors(ctx, result.value, node);
+    recordSessionCursors(ctx, result.value, node, bodyNodeIds);
     if (output.state === 'completed' && node?.output_type) {
       await writeTypedArtifacts(ctx, node, node.output_type, output.output);
     }
@@ -617,6 +622,8 @@ function completedSession({
   output,
   sessionProvider,
   sessionModel,
+  sessionRecord,
+  sessionCheckpoint,
 }: LayerNodeResult): SessionCursor | undefined {
   if (output.state !== 'completed' || output.sessionId === undefined) return undefined;
   if (sessionProvider === undefined) return undefined;
@@ -624,38 +631,25 @@ function completedSession({
     sessionId: output.sessionId,
     provider: sessionProvider,
     ...(sessionModel !== undefined ? { model: sessionModel } : {}),
+    ...(sessionCheckpoint !== undefined ? { checkpoint: sessionCheckpoint } : {}),
+    ...sessionRecord,
   };
 }
 
-/**
- * Records the named session a completed node on a session lineage ended on, for the nodes
- * that may continue it: later nodes at this level and, in a loop_group body, later
- * iterations and the nodes after the group. A source without an agent dispatch (a plain
- * `loop:` node) starts its own lineage.
- */
 function recordSessionCursors(
   ctx: RunLayersContext,
   result: LayerNodeResult,
-  node: DagNode | undefined
+  node: DagNode | undefined,
+  bodyNodeIds: ReadonlySet<string>
 ): void {
   const session = completedSession(result);
   if (session === undefined) return;
-  const onLineage =
-    ctx.nodeSessionHandles !== undefined && ctx.namedSessionNodeIds?.has(result.nodeId) === true;
-  // A `context: same` node continues its own session whether or not the run's graph listed it
-  // (a composed fan-out body resolves only when it runs).
-  const continuesOwn = node !== undefined && isNodeContextSame(node.context);
-  if (!onLineage && !continuesOwn) return;
-  const named: NamedSession = {
-    ...(result.namedSession ?? {
-      key: namedSessionKey(ctx.loopGroupPath, result.nodeId),
-      ...session,
-      lineage: [],
-    }),
-    ...(session.model !== undefined ? { model: session.model } : {}),
-  };
-  if (onLineage) ctx.nodeSessionHandles?.set(result.nodeId, { ...named, producer: result.nodeId });
-  ctx.bodySessionCursors?.set(result.nodeId, named);
+  if (ctx.nodeSessionHandles !== undefined && ctx.forkableSessionNodeIds?.has(result.nodeId)) {
+    ctx.nodeSessionHandles.set(result.nodeId, session);
+  }
+  if (node && ownsBodySessionCursor(node, bodyNodeIds)) {
+    ctx.bodySessionCursors?.set(result.nodeId, session);
+  }
 }
 
 // Typed artifact: when a node declares `output_type`, persist its output

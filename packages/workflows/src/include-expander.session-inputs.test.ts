@@ -59,6 +59,8 @@ test('CHECK-1 declares required and ordinary inputs and rejects conflicting decl
     required: false,
     result_of: 'other',
     at: 'commit',
+    history_of: 'other',
+    reset_on: 'reset',
   })) {
     expect(
       parse([source], { implementor: { session: true, [key]: value } }).error?.error

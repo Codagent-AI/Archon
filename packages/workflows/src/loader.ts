@@ -199,7 +199,18 @@ function parseWorkflowDocument(
     };
   }
   const parsedNodes = parseDagNodes(header.nodes, filename);
-  if (typeof parsedNodes === 'string') return rejectNamed(parsedNodes);
+  if ('error' in parsedNodes) {
+    return {
+      workflow: null,
+      error: {
+        filename,
+        workflowName: header.name,
+        error: parsedNodes.error,
+        errorType: 'validation_error',
+        problems: parsedNodes.problems,
+      },
+    };
+  }
   const { nodes: dagNodes, warnings: parseWarnings } = parsedNodes;
 
   const inputs = parseInputs(raw.inputs, filename);
