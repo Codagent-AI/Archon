@@ -460,6 +460,10 @@
                 "cancelled"
               ]
             },
+            "refused": {
+              "type": "boolean",
+              "const": true
+            },
             "output": {
               "type": "string",
               "maxLength": 16384
@@ -919,6 +923,13 @@
             ]
           },
           "minItems": 1
+        },
+        "envVars": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         }
       },
       "required": [

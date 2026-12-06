@@ -6,6 +6,7 @@ import type {
   GateNode,
   LoopGroupNode,
   NodeOutput,
+  SessionCursor,
   WaitNode,
   WorkflowWaitContext,
 } from '../../../schemas';
@@ -18,7 +19,6 @@ import {
 import type { ModelAliasPreset, TierName } from '../../../model-validation';
 import { getLog } from '../../log';
 import type { RunLayersContext, SequentialSessionCursor } from '../../run-context';
-import type { NamedSession } from '../../named-session';
 
 export type LoopGroupBodyResult = NodeExecutionResult &
   (
@@ -28,13 +28,13 @@ export type LoopGroupBodyResult = NodeExecutionResult &
     suspensionPoint?: 'approval' | 'wait';
     /** The iteration limit the group ran out at; set only when it exhausted. */
     maxIterations?: number;
+    /** Owner branches a completed group's export gave up (`resolveGroupExport`). */
+    sessionDroppedBranches?: string[];
   };
 
 export interface LoopGroupProgress {
   usage: Pick<NodeExecutionResult, 'costUsd' | 'costPartial' | 'tokens' | 'tokensUnknown'>;
   lastStartedIteration: number;
-  /** The body's named sessions, which a completed group hands to the nodes after it. */
-  bodySessionCursors?: ReadonlyMap<string, NamedSession>;
 }
 
 /** The round a failed or interrupted group invocation stopped in, read from its body rows. */
@@ -72,9 +72,9 @@ export interface LoopGroupResume {
   isLoopResume: boolean;
   /** Set only for the failure or kill shape; `done` means the round does not run again. */
   interruptedRound: (InterruptedIteration & { done: boolean }) | undefined;
-  /** The latest named session of each body node on a session lineage; undefined when none is. */
-  bodySessionCursors: Map<string, NamedSession> | undefined;
-  bodySessionCursorAncestry: Map<string, Map<string, NamedSession>>;
+  /** Named owner sessions of body nodes that resume a session context; undefined when none do. */
+  bodySessionCursors: Map<string, SessionCursor> | undefined;
+  bodySessionCursorAncestry: Map<string, Map<string, SessionCursor>>;
   /** The iteration the run paused, failed or was interrupted in. */
   resumeIteration: number;
   startIteration: number;

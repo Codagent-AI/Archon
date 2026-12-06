@@ -14,8 +14,9 @@ import {
   beginExecution,
   observeNodeCheckout,
   type RunLayersContext,
-  type SessionContinuation,
+  type SessionResumeIntent,
 } from '../../run-context';
+import type { ResumeFork } from '../../resume-lineage';
 import { isInsideAny } from '../../checkout-guard';
 import {
   resolveNodeMcp,
@@ -33,7 +34,13 @@ export interface AgentBindingRequest {
   resolvedTier: TierName | undefined;
   resolvedEffort: EffortLevel | undefined;
   resumeSessionId: string | undefined;
-  continuation: SessionContinuation;
+  resumeIntent: SessionResumeIntent;
+  /** The node named by `context: { resume }`, when it resumes one. */
+  namedResumeSourceNodeId: string | undefined;
+  /** The point a named resume forks, when it forks one. */
+  fork: ResumeFork | undefined;
+  /** Fork-only: the attempt may continue the point's session in place instead of forking it. */
+  inPlace: boolean;
   /** Only inside a loop_group body; tags lifecycle rows with the iteration. */
   iteration: number | undefined;
   nodeContext: SendMessageContext;
@@ -58,7 +65,7 @@ export async function bindAgentNode(
   request: AgentBindingRequest
 ): Promise<AgentBinding> {
   const { deps, cwd, workflowSourceRoots } = ctx;
-  const { stepName, provider, continuation } = request;
+  const { stepName, provider } = request;
   const homeMcpDirectory = readHomeMcpDirectory(node);
   const verifiedMcpFiles =
     homeMcpDirectory !== undefined
@@ -107,12 +114,7 @@ export async function bindAgentNode(
     }),
     diagnostics: {
       ...(request.iteration !== undefined ? { iteration: request.iteration } : {}),
-      ...(continuation.kind === 'named'
-        ? {
-            sessionSourceNodeId: continuation.sourceNodeId,
-            sessionForkRequested: !continuation.inPlace,
-          }
-        : {}),
+      ...namedSessionDiagnostics(request),
       ...(nodeMcp.kind === 'unavailable' ? { mcpUnavailable: nodeMcp.record } : {}),
       ...skillsDiagnostic(nodeSkills.unavailable),
     },
@@ -192,4 +194,22 @@ function optionalSkillsLine(
   }
   const parts = unavailable.map(entry => `${entry.name}: ${why(entry.reason)}`).join('; ');
   return `Node '${nodeId}' runs without its optional skills (${parts}).`;
+}
+
+/** What a named resume's start record says about the session it continues. */
+function namedSessionDiagnostics({
+  namedResumeSourceNodeId: source,
+  resumeIntent,
+  fork,
+  inPlace,
+}: AgentBindingRequest): Partial<NodeExecutionRecord['diagnostics']> {
+  if (source === undefined) return {};
+  return {
+    sessionSourceNodeId: source,
+    sessionForkRequested: resumeIntent !== 'owner-continuation' && !inPlace,
+    ...(fork !== undefined && fork.forkKey !== source ? { sessionForkedNodeId: fork.forkKey } : {}),
+    ...(fork !== undefined && fork.dropped.length > 0
+      ? { sessionDroppedBranches: [...fork.dropped] }
+      : {}),
+  };
 }

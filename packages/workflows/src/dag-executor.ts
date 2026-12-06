@@ -536,6 +536,7 @@ async function createRunContext(
     workflowProvider,
     workflowModel,
     artifactsDir,
+    guardedScratchCleanup,
     stateDir,
     logDir,
     baseBranch,
@@ -554,7 +555,7 @@ async function createRunContext(
     priorUsage,
     workflowSourceRoots,
   } = options;
-  const { nodeOutputs, persistScope, itemScope, namedSessionNodeIds, nodeSessionHandles } =
+  const { nodeOutputs, persistScope, itemScope, forkableSessionNodeIds, nodeSessionHandles } =
     restored;
   const workflowRef = selectModelRef(workflow.model, aiProfile);
   const workflowTier = workflowRef && isTierName(workflowRef) ? workflowRef : undefined;
@@ -608,6 +609,7 @@ async function createRunContext(
     aiProfile,
     workflowPreset,
     artifactsDir,
+    guardedScratchCleanup,
     stateDir,
     logDir,
     baseBranch,
@@ -626,7 +628,7 @@ async function createRunContext(
     rerunNodeIds: rerunNodeIds && withDownstreamNodes(workflow.plan.layers.flat(), rerunNodeIds),
     replayedFailures,
     nodeSessionHandles,
-    namedSessionNodeIds,
+    forkableSessionNodeIds,
     sessionsContinuedInPlace: new Set<string>(),
     lastSequentialSession: undefined,
     warnedProviderConflicts: new Set<string>(),

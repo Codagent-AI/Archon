@@ -10,6 +10,7 @@ import {
   setupAddressableTests,
 } from './__tests__/sessions-owner-branches';
 import { registerOwnerResumeTests } from './__tests__/sessions-owner-resume';
+import { registerLineageTests } from './__tests__/sessions-lineage';
 import { registerPersistenceTests, setupPersistTests } from './__tests__/sessions-persistence';
 import { registerProviderThreadingTests } from './__tests__/sessions-provider-threading';
 import { registerSameContextTests } from './__tests__/sessions-same';
@@ -29,6 +30,7 @@ describe('executeDagWorkflow -- addressable session resume', () => {
   registerOwnerBranchTests(fixture);
   registerOwnerResumeTests(fixture);
   registerNamedForkTests(fixture);
+  registerLineageTests(fixture);
   registerComposedSessionInputTests(fixture);
   registerSessionCheckpointTests(fixture);
 });

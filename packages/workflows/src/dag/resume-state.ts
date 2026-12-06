@@ -1,17 +1,17 @@
 /**
  * The run state a DAG pass starts from: outputs of nodes a prior pass completed, the
- * cross-run session scopes (the launching thread's and the item's), and the provider sessions named resumes read.
+ * cross-run session scopes (the launching thread's and the item's), and the provider sessions named resumes fork.
  */
 import type { WorkflowDeps } from '../deps';
 import type {
   DagNode,
-  NamedSessionPoint,
   NodeOutput,
   ResolvedWorkflow,
   WorkflowRun,
   WorkflowRunNodeSession,
 } from '../schemas';
 import {
+  checkpointOfRow,
   definedOutputPaths,
   isLoopGroupNode,
   isNodeContextResume,
@@ -22,15 +22,15 @@ import {
 import { resolvedBodyNodes } from '../graph-plan';
 import type { PersistedNodeOutput } from '../store';
 import { getLog } from './log';
-import type { PersistScope } from './run-context';
-import { bodySessionIds, type NamedSessionHandle } from './named-session';
+import { exportCheckpointKey, exportableSources, exportedSessionKey } from './resume-lineage';
+import type { PersistScope, SequentialSessionCursor } from './run-context';
 
 export interface RestoredRunState {
   nodeOutputs: Map<string, NodeOutput>;
   persistScope: PersistScope | undefined;
   itemScope: PersistScope | undefined;
-  namedSessionNodeIds: ReadonlySet<string>;
-  nodeSessionHandles: Map<string, NamedSessionHandle>;
+  forkableSessionNodeIds: ReadonlySet<string>;
+  nodeSessionHandles: Map<string, SequentialSessionCursor>;
 }
 
 export function restoreRunState(
@@ -41,81 +41,26 @@ export function restoreRunState(
   priorNodeSessions: readonly WorkflowRunNodeSession[] | undefined
 ): RestoredRunState {
   const nodeOutputs = priorNodeOutputs(workflow, workflowRun, priorCompletedNodes);
-  const namedSessionNodeIds = collectNamedSessionNodes(workflow.nodes);
+  const forkableSessionNodeIds = collectForkableSessionNodes(workflow.nodes);
+  const nodeSessionHandles = new Map<string, SequentialSessionCursor>();
+  for (const row of priorNodeSessions ?? []) {
+    // The completed-output snapshot is the authority for which nodes actually
+    // survived the previous pass. Never resurrect a handle without its completion.
+    if (forkableSessionNodeIds.has(row.node_id) && nodeOutputs.has(row.node_id)) {
+      nodeSessionHandles.set(row.node_id, handleOf(row));
+    }
+  }
+  // A group's export belongs to the invocation whose completion published it.
+  for (const [key, checkpointKey] of restorableExports(workflow.nodes, nodeOutputs)) {
+    const row = priorNodeSessions?.find(candidate => candidate.node_id === checkpointKey);
+    if (row !== undefined) nodeSessionHandles.set(key, handleOf(row));
+  }
   return {
     nodeOutputs,
     persistScope: openPersistScope(store, workflow, workflowRun),
     itemScope: openItemScope(store, workflow, workflowRun),
-    namedSessionNodeIds,
-    nodeSessionHandles: restoreNamedSessions(
-      workflow.nodes,
-      nodeOutputs,
-      namedSessionNodeIds,
-      priorNodeSessions ?? []
-    ),
-  };
-}
-
-/**
- * The named sessions of the nodes a prior pass completed: each top-level node's own, and the
- * latest session of each body node of a completed loop_group, nested groups' included, which
- * steps after the group may continue. The completed-output snapshot is the authority for
- * which nodes survived the previous pass, so a handle is never resurrected without its
- * completion. A body row without a lineage stays out: an older binary wrote it, and never
- * continued it after its group, or the group's last completion did not hand it on.
- */
-function restoreNamedSessions(
-  nodes: readonly DagNode[],
-  nodeOutputs: ReadonlyMap<string, NodeOutput>,
-  namedSessionNodeIds: ReadonlySet<string>,
-  rows: readonly WorkflowRunNodeSession[]
-): Map<string, NamedSessionHandle> {
-  const rowsById = new Map(rows.map(row => [row.node_id, row]));
-  const handles = new Map<string, NamedSessionHandle>();
-  for (const node of nodes) {
-    if (!nodeOutputs.has(node.id)) continue;
-    const row = rowsById.get(node.id);
-    if (row !== undefined && namedSessionNodeIds.has(node.id)) {
-      handles.set(node.id, { ...restoredSession(row, node.id), producer: node.id });
-    }
-    if (!isLoopGroupNode(node)) continue;
-    for (const bodyId of bodySessionIds(
-      resolvedBodyNodes(node.loop_group),
-      namedSessionNodeIds
-    ).keys()) {
-      const bodyRow = rowsById.get(`${node.id}.${bodyId}`);
-      if (bodyRow === undefined || sessionPathOf(bodyRow) === undefined) continue;
-      const session = restoredSession(bodyRow, bodyRow.node_id);
-      handles.set(session.key, { ...session, producer: node.id });
-    }
-  }
-  return handles;
-}
-
-/**
- * A row's lineage, ending with the row's own point, or undefined for a row without one. An
- * older binary rewrites a row's session but not its path, so a path that ends with another
- * session predates the row's session and is not its lineage.
- */
-function sessionPathOf(row: WorkflowRunNodeSession): readonly NamedSessionPoint[] | undefined {
-  const path = row.session_path;
-  if (path === null || path.at(-1)?.sessionId !== row.provider_session_id) return undefined;
-  return path;
-}
-
-/** A row as a session: its path's last point is the row's own, the points before it its lineage. */
-function restoredSession(
-  row: WorkflowRunNodeSession,
-  legacyKey: string
-): Omit<NamedSessionHandle, 'producer'> {
-  const path = sessionPathOf(row) ?? [];
-  const own = path.at(-1);
-  return {
-    key: own?.key ?? legacyKey,
-    sessionId: row.provider_session_id,
-    provider: row.provider,
-    ...(own?.checkpoint !== undefined ? { checkpoint: own.checkpoint } : {}),
-    lineage: path.slice(0, -1),
+    forkableSessionNodeIds,
+    nodeSessionHandles,
   };
 }
 
@@ -227,22 +172,52 @@ function runMayContinueItemSessions(nodes: readonly DagNode[]): boolean {
 }
 
 /**
- * Nodes on a named session's lineage, loop_group bodies included: each node that names a
- * source in `context: { resume }`, and each source, and each node that continues its own
- * session with `context: same`. A later node may continue any of them.
+ * Nodes whose completed provider session a `context: { resume }` node may fork, loop_group
+ * bodies included: every named source, and every node that itself resumes one, since a
+ * later resumer of the same source continues it (#6470).
  */
-function collectNamedSessionNodes(nodes: readonly DagNode[]): Set<string> {
-  const ids = new Set<string>();
+function collectForkableSessionNodes(nodes: readonly DagNode[]): Set<string> {
+  const forkable = new Set<string>();
   const collect = (level: readonly DagNode[]): void => {
     for (const node of level) {
       if (isNodeContextResume(node.context)) {
-        ids.add(node.context.resume);
-        ids.add(node.id);
+        forkable.add(node.context.resume);
+        forkable.add(node.id);
       }
-      if (isNodeContextSame(node.context)) ids.add(node.id);
       if (isLoopGroupNode(node)) collect(resolvedBodyNodes(node.loop_group));
     }
   };
   collect(nodes);
-  return ids;
+  return forkable;
+}
+
+/**
+ * Each export a completed top-level group's restored invocation may have published: its
+ * handle key, and the checkpoint row that invocation would have written.
+ */
+function restorableExports(
+  nodes: readonly DagNode[],
+  nodeOutputs: ReadonlyMap<string, NodeOutput>
+): Map<string, string> {
+  const exports = new Map<string, string>();
+  for (const node of nodes) {
+    const invocationId = nodeOutputs.get(node.id)?.execution?.invocation.id;
+    if (!isLoopGroupNode(node) || invocationId === undefined) continue;
+    for (const sourceId of exportableSources(node)) {
+      exports.set(
+        exportedSessionKey(node.id, sourceId),
+        exportCheckpointKey(node.id, sourceId, invocationId)
+      );
+    }
+  }
+  return exports;
+}
+
+function handleOf(row: WorkflowRunNodeSession): SequentialSessionCursor {
+  const checkpoint = checkpointOfRow(row);
+  return {
+    sessionId: row.provider_session_id,
+    provider: row.provider,
+    ...(checkpoint !== undefined ? { checkpoint } : {}),
+  };
 }

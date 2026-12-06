@@ -1,6 +1,6 @@
 /**
  * Remote Coding Agent - Main Entry Point
- * Multi-platform AI coding assistant (Telegram, Discord, GitHub, Gitea, chat plugins)
+ * Multi-platform AI coding assistant (Web UI, GitHub, chat plugins)
  */
 
 // Strip CWD .env keys FIRST — before any application imports read process.env.
@@ -41,9 +41,8 @@ await registerHostProviders();
 
 import { OpenAPIHono } from '@hono/zod-openapi';
 import { validationErrorHook } from './routes/openapi-defaults';
-import type { TelegramAdapter } from '@archon/adapters';
 import { defaultPlatformPolicies } from '@archon/adapters/platform-policies';
-import { retiredAdapterNotices } from '@archon/adapters/retired-adapters';
+import { removedAdapterNotices, retiredAdapterNotices } from '@archon/adapters/retired-adapters';
 import { loadPlatformPolicies, loadChatPlugins } from '@archon/core/platforms/chat-plugins';
 import { createChatHost } from './chat-host/runtime';
 import type { InstalledChatPlugin } from './chat-host/supervisor';
@@ -103,12 +102,8 @@ import { isApiGateEnabled, webAuthHeaderName } from './auth/config';
 import { resolveBindHost, type BindHostSource } from '@archon/core/utils/port-allocation';
 import {
   NO_PLATFORM_ADAPTERS,
-  giteaEnv,
-  gitlabEnv,
   startPlatformAdapters,
-  startTelegramAdapter,
   type PlatformAdapterContext,
-  type PlatformAdapters,
   type PlatformRegistry,
 } from './platform-adapters';
 import {
@@ -270,9 +265,6 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
   getLog().info({ port: server.port, hostname, bindSource: bind.source }, 'server_listening');
   logBindReachability(hostname, bind.source, server.port);
 
-  // Telegram starts after the listener (skipped in CLI serve mode).
-  const telegram = opts.skipPlatformAdapters ? null : await startTelegramAdapter(adapterContext);
-
   // Web background runs execute against a hidden worker conversation but deliver
   // to their visible parent; other runs use their owning conversation directly.
   startWorkflowContinuationScheduler(
@@ -285,7 +277,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
   );
   getLog().info(resourceStarts.triggerHost, 'resource_start_host_enabled');
 
-  const shutdown = createShutdown({ web, dashboard, chat, tracker, adapters, telegram });
+  const shutdown = createShutdown({ web, dashboard, chat, tracker });
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
   // Published only once shutdown is wired, so a clean stop always removes it.
@@ -350,10 +342,6 @@ function reportDeploymentShape(chatPlugins: readonly InstalledChatPlugin[]): voi
     multiUser: isPerUserProviderKeysEnabled(),
     githubAuthMode: selectGitHubAuthMode(process.env).kind,
     chatPluginIds: chatPlugins.map(plugin => plugin.descriptor.id),
-    adapterTelegram: Boolean(process.env.TELEGRAM_BOT_TOKEN),
-    adapterDiscord: Boolean(process.env.DISCORD_BOT_TOKEN),
-    adapterGitea: giteaEnv(process.env) !== undefined,
-    adapterGitlab: gitlabEnv(process.env) !== undefined,
   };
   // assertSqlStore refused the file store at boot, so the store is the database.
   captureArchonStarted({ surface: 'server', store: deploymentShape.dbKind, ...deploymentShape });
@@ -488,6 +476,12 @@ function warnRetiredAdapters(installedChatIds: ReadonlySet<string>): void {
     getLog().warn(
       { platform: notice.id, hint: `${notice.guidance} Manual install: ${notice.command}` },
       'chat.bundled_adapter_retired'
+    );
+  }
+  for (const notice of removedAdapterNotices(process.env, installedChatIds)) {
+    getLog().warn(
+      { platform: notice.id, hint: notice.message },
+      'platform.bundled_adapter_removed'
     );
   }
 }
@@ -678,8 +672,6 @@ interface ServerServices {
   dashboard: DashboardFeed;
   chat: ChatHosting;
   tracker: ItemTracker | undefined;
-  adapters: PlatformAdapters;
-  telegram: TelegramAdapter | null;
 }
 
 /** Graceful shutdown: flush buffered messages, stop services, then close the pool and exit. */
@@ -713,14 +705,7 @@ function createShutdown(services: ServerServices): () => void {
   };
 }
 
-async function stopServices({
-  web,
-  dashboard,
-  chat,
-  tracker,
-  adapters,
-  telegram,
-}: ServerServices): Promise<void> {
+async function stopServices({ web, dashboard, chat, tracker }: ServerServices): Promise<void> {
   try {
     await tracker?.stop();
   } catch (error) {
@@ -734,10 +719,6 @@ async function stopServices({
   }
   // Stop adapters (these should not throw, but be defensive)
   try {
-    telegram?.stop();
-    adapters.discord?.stop();
-    adapters.gitea?.stop();
-    adapters.gitlab?.stop();
     dashboard.pgNotifyListener?.stop();
     dashboard.poller.stop();
     await web.adapter.stop();
