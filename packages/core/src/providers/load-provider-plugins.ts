@@ -34,8 +34,7 @@ export async function loadProviderPlugins(
 function shouldLoadMaintainedReceipt(
   pluginsDir: string,
   receipt: ProviderReceipt,
-  options: ProviderPluginOptions,
-  warn: (reason: string) => void
+  options: ProviderPluginOptions
 ): boolean {
   const descriptor = receipt.descriptor;
   if (!isMaintainedProvider(descriptor.id)) return true;
@@ -48,7 +47,13 @@ function shouldLoadMaintainedReceipt(
     return false;
   }
   if (!isMaintainedProviderPlugin(receipt.id, descriptor.id)) {
-    warn('maintained provider receipt is not first-party');
+    createLogger('core.provider-plugins').warn(
+      {
+        receipt: receiptPath(pluginsDir, receipt.id),
+        reason: 'maintained provider receipt is not first-party',
+      },
+      `Plugin unavailable. Run archon provider add ${descriptor.id}. If it reports an ownership conflict, run archon plugin remove ${receipt.id} first.`
+    );
     return false;
   }
   const version = options.version ?? BUNDLED_VERSION;
@@ -73,7 +78,7 @@ function loadProviderReceipt(
       `Plugin unavailable. Run archon plugin update ${receipt.id} or archon plugin remove ${receipt.id}`
     );
   const descriptor = receipt.descriptor;
-  if (!shouldLoadMaintainedReceipt(pluginsDir, receipt, options, warn)) return undefined;
+  if (!shouldLoadMaintainedReceipt(pluginsDir, receipt, options)) return undefined;
   if (receipt.manifest.executable !== `archon-provider-${descriptor.id}`) {
     warn('descriptor id does not match the manifest executable');
     return undefined;

@@ -1,4 +1,3 @@
 param([string]$Providers)
 
-[Console]::Error.WriteLine('This Codagent Archon release has no Windows build.')
-exit 1
+throw 'This Codagent Archon release has no Windows build.'

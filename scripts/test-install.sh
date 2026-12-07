@@ -25,6 +25,83 @@ assert_equals() {
   [ "$expected" = "$actual" ] || fail "$description: expected $expected, got $actual"
 }
 
+assert_mirror_matches() {
+  cmp -s "$1" "$2"
+}
+
+powershell_installer="$repo_root/scripts/install.ps1"
+for pair in shell powershell; do
+  if [ "$pair" = shell ]; then
+    source_installer="$installer"
+    public_installer="$repo_root/packages/docs-web/public/install"
+  else
+    source_installer="$powershell_installer"
+    public_installer="$repo_root/packages/docs-web/public/install.ps1"
+  fi
+  assert_mirror_matches "$source_installer" "$public_installer" \
+    || fail "public $pair installer mirror differs"
+  cp "$public_installer" "$tmp_dir/drifted-mirror"
+  printf '\n' >>"$tmp_dir/drifted-mirror"
+  if assert_mirror_matches "$source_installer" "$tmp_dir/drifted-mirror"; then
+    fail "$pair installer mirror check accepted drift"
+  fi
+done
+echo "Both public installer mirror and drift checks passed"
+
+# The stub must throw before it downloads or writes anything. Catching the error
+# in the same process also proves that the piped invocation leaves the host alive.
+if command -v pwsh >/dev/null 2>&1; then
+  ps_home="$tmp_dir/ps-home"
+  mkdir -p "$ps_home"
+  ps_driver="$tmp_dir/ps-driver.ps1"
+  cat >"$ps_driver" <<'EOF'
+param([string]$Installer, [switch]$WithProviders, [switch]$Piped)
+function Invoke-WebRequest { throw "Installer tried to download" }
+$originalPath = $env:PATH
+try {
+  if ($Piped) {
+    Get-Content -Raw $Installer | Invoke-Expression
+  } elseif ($WithProviders) {
+    & $Installer -Providers claude
+  } else {
+    & $Installer
+  }
+} catch {
+  if ($_.Exception.Message -ne 'This Codagent Archon release has no Windows build.') { throw }
+  if ($env:PATH -ne $originalPath) { throw "Installer changed PATH" }
+  if (!$Piped) { throw }
+  Write-Output $_.Exception.Message
+  Write-Output 'PowerShell host continued after the error.'
+  exit 0
+}
+throw 'Installer returned without reporting the unsupported release.'
+EOF
+  for mode in "-WithProviders" "-Piped" ""; do
+    ps_status=0
+    ps_args=()
+    if [ -n "$mode" ]; then ps_args+=("$mode"); fi
+    output=$(cd "$ps_home" && HOME="$ps_home" INSTALL_DIR="$ps_home" \
+      POWERSHELL_TELEMETRY_OPTOUT=1 pwsh -NoProfile -NonInteractive -File "$ps_driver" \
+      -Installer "$powershell_installer" ${ps_args[@]+"${ps_args[@]}"} 2>&1) || ps_status=$?
+    if [ "$mode" = "-Piped" ]; then
+      assert_equals "0" "$ps_status" "Piped refusal leaves the host alive"
+      case "$output" in *'PowerShell host continued after the error.'*) ;; *) fail "$output";; esac
+    else
+      assert_equals "1" "$ps_status" "Unsupported Windows installer status"
+    fi
+    case "$output" in *'This Codagent Archon release has no Windows build.'*) ;; *) fail "$output";; esac
+    [ -z "$(find "$ps_home" -mindepth 1 -not -path "$ps_home/.cache*" -not -path "$ps_home/.local*")" ] \
+      || fail "Windows installer wrote files"
+  done
+  echo "Unsupported Windows installer checks passed, including continued execution after piped refusal"
+else
+  echo "SKIP: pwsh not found; unsupported Windows installer not exercised"
+fi
+
+if [ "${1:-}" = "--windows-only" ]; then
+  exit 0
+fi
+
 assert_repo_matches() {
   local expected actual
   expected=$(sed -n "s/^export const FORK_REPO = '\(.*\)';$/\1/p" "$repo_root/packages/paths/src/distribution.ts")
@@ -147,29 +224,6 @@ ARCHON_CPUINFO_PATH="$no_features_cpuinfo" \
   || no_features_status=$?
 assert_equals "2" "$no_features_status" "Linux x64 without a feature declaration"
 assert_equals "2" "$(check_cpu_with_mocks darwin-x64 fail)" "macOS x64 with unavailable CPU features"
-
-assert_mirror_matches() {
-  cmp -s "$1" "$2"
-}
-
-powershell_installer="$repo_root/scripts/install.ps1"
-for pair in shell powershell; do
-  if [ "$pair" = shell ]; then
-    source_installer="$installer"
-    public_installer="$repo_root/packages/docs-web/public/install"
-  else
-    source_installer="$powershell_installer"
-    public_installer="$repo_root/packages/docs-web/public/install.ps1"
-  fi
-  assert_mirror_matches "$source_installer" "$public_installer" \
-    || fail "public $pair installer mirror differs"
-  cp "$public_installer" "$tmp_dir/drifted-mirror"
-  printf '\n' >>"$tmp_dir/drifted-mirror"
-  if assert_mirror_matches "$source_installer" "$tmp_dir/drifted-mirror"; then
-    fail "$pair installer mirror check accepted drift"
-  fi
-done
-echo "Both public installer mirror and drift checks passed"
 
 mock_dir="$tmp_dir/install-mocks"
 install_dir="$tmp_dir/install-bin"
@@ -562,42 +616,5 @@ case "$output" in *"Checksum verification failed"*) ;; *) fail "missing checksum
 assert_equals "existing binary" "$(cat "$tmp_dir/checksum-install/archon")" "Checksum failure preserves install"
 [ ! -e "$checksum_installed" ] || fail "checksum failure attempted provider setup"
 echo "Latest and equivalent pinned fork URLs, checksum validation, and failed-checksum preservation passed"
-
-# The stub must fail before it downloads or writes anything.
-if command -v pwsh >/dev/null 2>&1; then
-  ps_home="$tmp_dir/ps-home"
-  mkdir -p "$ps_home"
-  ps_driver="$tmp_dir/ps-driver.ps1"
-  cat >"$ps_driver" <<'EOF'
-param([string]$Installer, [switch]$WithProviders, [switch]$Piped)
-function Invoke-WebRequest { throw "Installer tried to download" }
-$originalPath = $env:PATH
-if ($Piped) {
-  Get-Content -Raw $Installer | Invoke-Expression
-} elseif ($WithProviders) {
-  & $Installer -Providers claude
-} else {
-  & $Installer
-}
-$status = $LASTEXITCODE
-if ($env:PATH -ne $originalPath) { throw "Installer changed PATH" }
-exit $status
-EOF
-  for mode in "-WithProviders" "-Piped" ""; do
-    ps_status=0
-    ps_args=()
-    if [ -n "$mode" ]; then ps_args+=("$mode"); fi
-    output=$(cd "$ps_home" && HOME="$ps_home" INSTALL_DIR="$ps_home" \
-      POWERSHELL_TELEMETRY_OPTOUT=1 pwsh -NoProfile -NonInteractive -File "$ps_driver" \
-      -Installer "$repo_root/scripts/install.ps1" ${ps_args[@]+"${ps_args[@]}"} 2>&1) || ps_status=$?
-    assert_equals "1" "$ps_status" "Unsupported Windows installer status"
-    assert_equals "This Codagent Archon release has no Windows build." "$output" "Unsupported Windows installer message"
-    [ -z "$(find "$ps_home" -mindepth 1 -not -path "$ps_home/.cache*" -not -path "$ps_home/.local*")" ] \
-      || fail "Windows installer wrote files"
-  done
-  echo "Unsupported Windows installer checks passed"
-else
-  echo "SKIP: pwsh not found; unsupported Windows installer not exercised"
-fi
 
 echo "Installer tests passed"
