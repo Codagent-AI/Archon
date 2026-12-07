@@ -13,15 +13,15 @@ Forge operations load only when a caller invokes `archon forge`. Local workflows
 
 GitHub is an optional, independently executable plugin. Its source is temporarily housed under `packages/adapters/src/forge/github`; the entry point imports the public forge contract and its own vendor code, not Archon's engine or adapter host. A release binary does not inject or require a GitHub implementation.
 
-A source checkout and [Docker](/deployment/docker/#plugins) run the plugin from that source, the way they run the Claude, Codex and Pi providers, so it always matches the checkout. They need no install step and skip any scanned `archon-forge-github` executable, with a notice on stderr; `archon plugin remove coleam00/Archon/plugins/forge-github` removes an installed one. A `github` plugin configured by name under `forge.plugins` or a host mapping still runs instead of the source plugin.
+A source checkout and [Docker](/deployment/docker/#plugins) run the plugin from that source, the way they run the Claude, Codex and Pi providers, so it always matches the checkout. They need no install step and skip any scanned `archon-forge-github` executable, with a notice on stderr; `archon plugin remove Codagent-AI/Archon/plugins/forge-github` removes an installed one. A `github` plugin configured by name under `forge.plugins` or a host mapping still runs instead of the source plugin.
 
 Each Archon release publishes the plugin as a native executable for every platform the CLI ships on. With a release binary, install it with:
 
 ```sh
-archon plugin add coleam00/Archon/plugins/forge-github
+archon plugin add Codagent-AI/Archon/plugins/forge-github
 ```
 
-Without `@<tag>` it installs from the latest Archon release; `coleam00/Archon/plugins/forge-github@<tag>` pins one. The command:
+Without `@<tag>` it installs from the latest Archon release; `Codagent-AI/Archon/plugins/forge-github@<tag>` pins one. The command:
 
 - resolves the tag to a commit with `git ls-remote` and reads `plugins/forge-github/archon-plugin.json` at that commit. It calls no GitHub API and needs no token.
 - downloads `archon-forge-github-<os>-<arch>[.exe]` from that release and checks it against the release's `checksums.txt`. A mismatch installs nothing.
@@ -34,8 +34,8 @@ Manage the install with:
 
 ```sh
 archon plugin list                                                 # id, kind, tag, commit, compatibility, executable
-archon plugin update coleam00/Archon/plugins/forge-github          # latest release; add @<tag> to pick one
-archon plugin remove coleam00/Archon/plugins/forge-github          # deletes only the files the receipt lists
+archon plugin update Codagent-AI/Archon/plugins/forge-github          # latest release; add @<tag> to pick one
+archon plugin remove Codagent-AI/Archon/plugins/forge-github          # deletes only the files the receipt lists
 ```
 
 Nothing updates in the background. To build the plugin yourself instead, compile `packages/adapters/src/forge/github/plugin.ts` from a source checkout (`bun run --cwd packages/adapters build:github-plugin`, or `bun build --compile <entry> --outfile archon-forge-github.exe` on Windows) and copy the executable into `ARCHON_HOME/plugins/`, or configure its absolute path under `forge.plugins` below. `archon plugin` leaves such a file alone.
@@ -274,10 +274,10 @@ GitHub tokens need repository pull-request and check/status read permissions, pl
 
 The bundled SDLC pack reaches the forge only through `archon forge`; it has no other path. For github.com it needs two things:
 
-1. **The plugin.** With the release binary or Homebrew, `archon plugin add coleam00/Archon/plugins/forge-github`, or a plugin you built yourself (see above). A source checkout and Docker run it from source and need nothing installed.
+1. **The plugin.** With the release binary, `archon plugin add Codagent-AI/Archon/plugins/forge-github`, or a plugin you built yourself (see above). A source checkout and Docker run it from source and need nothing installed.
 2. **A credential.** The host resolves GitHub credentials in order: `GH_TOKEN`, then `GITHUB_TOKEN`, then the `gh` CLI login via `gh auth token --hostname <forge-host>`. It passes the token to the plugin, including released v0.11.1 plugins. If a source is absent, the host tries the next; a selected token rejected by the forge, or an installed `gh` that fails or returns an empty token, is reported without trying another source. Tokens are never logged. [`archon forge check`](#check-forge-access-before-a-run-spends) names the credential source used.
 
-With the release binary, Homebrew or a source install, an existing `gh auth login` works. Alternatively, put `GH_TOKEN` in Archon's env file, `~/.archon/.env`. In Docker, set `GH_TOKEN` in the compose `.env`, or authenticate `gh` inside the container; the host machine's login is not shared automatically. GitHub App mode supplies each run, and the Console's forge read for the project, its installation token. The run shim refreshes installation tokens through the App credential helper without requiring the real `gh` executable. Prefer `GH_TOKEN` when configuring the forge alone: beside `WEBHOOK_SECRET`, `GITHUB_TOKEN` also switches the server's GitHub adapter into token mode.
+With the release binary or a source install, an existing `gh auth login` works. Alternatively, put `GH_TOKEN` in Archon's env file, `~/.archon/.env`. In Docker, set `GH_TOKEN` in the compose `.env`, or authenticate `gh` inside the container; the host machine's login is not shared automatically. GitHub App mode supplies each run, and the Console's forge read for the project, its installation token. The run shim refreshes installation tokens through the App credential helper without requiring the real `gh` executable. Prefer `GH_TOKEN` when configuring the forge alone: beside `WEBHOOK_SECRET`, `GITHUB_TOKEN` also switches the server's GitHub adapter into token mode.
 
 An explicitly empty credential with no non-empty alternative refuses instead of using the host login. The engine uses empty values to deny an unconnected user's run access to shared credentials. For a solo install with an empty `GH_TOKEN=` line, remove that line to use `gh auth login`. An explicit `token_env` in trusted forge configuration selects only that variable; it does not consult the default sources. A GitHub plugin advertising custom credential names uses those names in its advertised order, without consulting the host login. The standard GitHub order applies when the plugin advertises only `GH_TOKEN` and/or `GITHUB_TOKEN`.
 

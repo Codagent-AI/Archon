@@ -3,7 +3,7 @@
 # Install Archon CLI from GitHub releases
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/coleam00/Archon/main/scripts/install.sh | bash
+#   curl -fsSL https://github.com/Codagent-AI/Archon/releases/latest/download/install.sh | bash
 #
 # Options:
 #   --providers <ids> - Comma-separated providers to add (claude, codex, pi).
@@ -23,7 +23,7 @@
 #
 # Examples:
 #   # Install latest
-#   curl -fsSL https://raw.githubusercontent.com/coleam00/Archon/main/scripts/install.sh | bash
+#   curl -fsSL https://github.com/Codagent-AI/Archon/releases/latest/download/install.sh | bash
 #
 #   # Install specific version
 #   curl -fsSL ... | VERSION=v0.2.0 bash
@@ -41,7 +41,8 @@
 set -euo pipefail
 
 # Configuration
-REPO="coleam00/Archon"
+REPO="Codagent-AI/Archon"
+INSTALL_URL="https://github.com/${REPO}/releases/latest/download/install.sh"
 BINARY_NAME="archon"
 VERSION="${VERSION:-latest}"
 INSTALL_DIR="${INSTALL_DIR:-}"
@@ -139,26 +140,17 @@ check_cpu_compatibility() {
   printf '%s\n' "$cpu_features" | grep -Eiq '(^|[[:space:]])avx2([[:space:]]|$)'
 }
 
-# Get download URL for the binary
-get_download_url() {
-  local platform="$1"
-  local version="$2"
-
-  if [ "$version" = "latest" ]; then
-    echo "https://github.com/${REPO}/releases/latest/download/${BINARY_NAME}-${platform}"
-  else
-    echo "https://github.com/${REPO}/releases/download/${version}/${BINARY_NAME}-${platform}"
-  fi
-}
-
-# Get checksums URL
-get_checksums_url() {
+# Build an asset URL for the latest release or a pinned tag.
+get_asset_url() {
   local version="$1"
+  local asset="$2"
+  local releases="https://github.com/${REPO}/releases"
 
   if [ "$version" = "latest" ]; then
-    echo "https://github.com/${REPO}/releases/latest/download/checksums.txt"
+    echo "${releases}/latest/download/${asset}"
   else
-    echo "https://github.com/${REPO}/releases/download/${version}/checksums.txt"
+    version="${version#v}"
+    echo "${releases}/download/v${version//+/%2B}/${asset}"
   fi
 }
 
@@ -181,7 +173,7 @@ verify_checksum() {
   if ! checksums=$(curl -fsSL "$checksums_url" 2>/dev/null); then
     error "Could not download checksums file from $checksums_url"
     error "Cannot verify binary integrity."
-    error "To install anyway (not recommended): SKIP_CHECKSUM=true curl -fsSL ... | bash"
+    error "To install anyway (not recommended): curl -fsSL ${INSTALL_URL} | SKIP_CHECKSUM=true bash"
     exit 1
   fi
 
@@ -191,7 +183,7 @@ verify_checksum() {
   if [ -z "$expected_hash" ]; then
     error "Could not find checksum for ${BINARY_NAME}-${platform} in checksums file"
     error "This may indicate a corrupted or incomplete release."
-    error "To install anyway (not recommended): SKIP_CHECKSUM=true curl -fsSL ... | bash"
+    error "To install anyway (not recommended): curl -fsSL ${INSTALL_URL} | SKIP_CHECKSUM=true bash"
     exit 1
   fi
 
@@ -203,7 +195,7 @@ verify_checksum() {
   else
     error "No sha256sum or shasum available for checksum verification"
     error "Please install sha256sum (coreutils) or use shasum"
-    error "To install anyway (not recommended): SKIP_CHECKSUM=true curl -fsSL ... | bash"
+    error "To install anyway (not recommended): curl -fsSL ${INSTALL_URL} | SKIP_CHECKSUM=true bash"
     exit 1
   fi
 
@@ -276,7 +268,7 @@ choose_install_dir() {
       for dir in "${HOME:-}/.local/bin" "${HOME:-}/bin"; do
         if on_path "$dir" && writable_without_sudo "$dir"; then
           info "$INSTALL_DIR needs sudo, so installing to $dir, which you own and is on your PATH."
-          info "To install elsewhere, set INSTALL_DIR: curl -fsSL https://archon.diy/install | INSTALL_DIR=<dir> bash"
+          info "To install elsewhere, set INSTALL_DIR: curl -fsSL ${INSTALL_URL} | INSTALL_DIR=<dir> bash"
           INSTALL_DIR="$dir"
           break
         fi
@@ -291,7 +283,7 @@ choose_install_dir() {
   warn "Writing to $INSTALL_DIR needs sudo. You can:"
   echo "  - run the installer from a terminal and enter your password when sudo asks, or"
   echo "  - install to a folder you own and add it to your PATH:"
-  echo "      curl -fsSL https://archon.diy/install | INSTALL_DIR=\"\$HOME/.local/bin\" bash"
+  echo "      curl -fsSL ${INSTALL_URL} | INSTALL_DIR=\"\$HOME/.local/bin\" bash"
   echo "      export PATH=\"\$HOME/.local/bin:\$PATH\"   # add this line to ~/.zshrc or ~/.bashrc"
   if ! has_terminal && ! sudo -n true 2>/dev/null; then
     error "No terminal to enter a sudo password on, so nothing was installed."
@@ -391,7 +383,7 @@ main() {
   if [ "$cpu_compatibility_status" -eq 1 ]; then
     error "The compiled Archon x64 binary requires a CPU with AVX2 support."
     error "No binary was downloaded, installed, or replaced."
-    error "Install Archon from source instead: https://archon.diy/getting-started/installation/#from-source"
+    error "Install Archon from source instead: https://github.com/${REPO}/blob/dev/packages/docs-web/src/content/docs/getting-started/installation.md#from-source"
     exit 1
   elif [ "$cpu_compatibility_status" -ne 0 ]; then
     # Indeterminate is NOT the same as unsupported: the CPU may well have AVX2,
@@ -408,7 +400,7 @@ main() {
       error "Could not determine whether this x64 CPU supports AVX2."
       error "No binary was downloaded, installed, or replaced."
       error "If you know it does, re-run with ARCHON_SKIP_CPU_CHECK=1."
-      error "Otherwise install Archon from source: https://archon.diy/getting-started/installation/#from-source"
+      error "Otherwise install Archon from source: https://github.com/${REPO}/blob/dev/packages/docs-web/src/content/docs/getting-started/installation.md#from-source"
       exit 1
     fi
   fi
@@ -417,8 +409,8 @@ main() {
 
   # Get download URL
   local download_url checksums_url
-  download_url=$(get_download_url "$platform" "$VERSION")
-  checksums_url=$(get_checksums_url "$VERSION")
+  download_url=$(get_asset_url "$VERSION" "${BINARY_NAME}-${platform}")
+  checksums_url=$(get_asset_url "$VERSION" checksums.txt)
 
   info "Version: $VERSION"
   info "Download URL: $download_url"

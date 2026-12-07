@@ -102,7 +102,7 @@ The bundled `sdlc` pack is a working factory for a repository:
 
 Archon builds Archon: of the 524 pull requests merged into this repository between 1 and 19 October 2026, Archon runs built 363.
 
-You start the queues by hand or bind them to a schedule or issue events with a [trigger](https://archon.diy/guides/workflow-triggers/). The pack binds nothing by default. The pack reaches GitHub through the forge plugin (`archon plugin add coleam00/Archon/plugins/forge-github`); see [the forge path](https://archon.diy/reference/forge/#use-the-forge-path-in-the-sdlc-pack). [The SDLC factory](https://archon.diy/getting-started/sdlc-factory/) introduces it and links its setup guide, and [SDLC pack workflows](https://archon.diy/reference/sdlc-workflows/) describes every workflow in it.
+You start the queues by hand or bind them to a schedule or issue events with a [trigger](https://archon.diy/guides/workflow-triggers/). The pack binds nothing by default. The pack reaches GitHub through the forge plugin (`archon plugin add Codagent-AI/Archon/plugins/forge-github`); see [the forge path](https://archon.diy/reference/forge/#use-the-forge-path-in-the-sdlc-pack). [The SDLC factory](https://archon.diy/getting-started/sdlc-factory/) introduces it and links its setup guide, and [SDLC pack workflows](https://archon.diy/reference/sdlc-workflows/) describes every workflow in it.
 
 ## Build any factory
 
@@ -127,9 +127,7 @@ GitHub is the registry: publish in your own repository and install with `archon 
 2. Install Archon. The installer asks which providers to add:
 
    ```bash
-   curl -fsSL https://archon.diy/install | bash        # macOS / Linux
-   irm https://archon.diy/install.ps1 | iex             # Windows (PowerShell)
-   brew install coleam00/archon/archon                 # Homebrew, then: archon setup
+   curl -fsSL https://github.com/Codagent-AI/Archon/releases/latest/download/install.sh | bash
    ```
 
 3. Run a workflow in any git repository:
@@ -144,7 +142,7 @@ GitHub is the registry: publish in your own repository and install with `archon 
 
 To let your coding agent drive Archon for you, run `archon skill add` in your project, then ask it to "use archon to fix issue #42".
 
-Other installs (from source, Docker, servers), provider setup and the Claude Code binary path are in the [installation guide](https://archon.diy/getting-started/installation/). The [quick start](https://archon.diy/getting-started/quick-start/) shows how to write a brief a run can deliver against.
+Source installation, provider setup and the Claude Code binary path are in the [installation guide](https://archon.diy/getting-started/installation/). The [quick start](https://archon.diy/getting-started/quick-start/) shows how to write a brief a run can deliver against.
 
 ## Connect a platform
 
@@ -181,7 +179,7 @@ Looking for the original Python-based Archon (task management and RAG)? It is pr
 
 ## Telemetry
 
-Archon sends a few anonymous events so maintainers can see which workflows get real usage, on what platforms, and whether runs succeed, and prioritize accordingly. **No PII, ever.** Events: `archon_started` (at most once a day each for the CLI and the server, with the store it uses: `files`, `sqlite` or `postgresql`; `archon serve` reports as the server, and a detached run's worker process is counted by the command that started it), `archon_active` (daily heartbeat while a server is running, so long-running installs stay counted), `chat_turn_handled` (each direct AI chat turn: platform, provider, model, duration, and usage totals; never message content), `workflow_invoked` (each workflow start, and again for each resumed segment), `workflow_completed` / `workflow_failed` / `workflow_cancelled` (sent once when a run's final status is saved, whichever path ended it), `workflow_approval_resolved` (each human approve/reject decision: the binary resolution only, never comments or reasons), and `codebase_registered` (a pure count when a project is registered; no name, path, or URL).
+The Codagent fork sends no telemetry by default. Set `POSTHOG_API_KEY` to send anonymous events to your PostHog project. When enabled, Archon sends a few anonymous events so maintainers can see which workflows get real usage, on what platforms, and whether runs succeed, and prioritize accordingly. **No PII, ever.** Events: `archon_started` (at most once a day each for the CLI and the server, with the store it uses: `files`, `sqlite` or `postgresql`; `archon serve` reports as the server, and a detached run's worker process is counted by the command that started it), `archon_active` (daily heartbeat while a server is running, so long-running installs stay counted), `chat_turn_handled` (each direct AI chat turn: platform, provider, model, duration, and usage totals; never message content), `workflow_invoked` (each workflow start, and again for each resumed segment), `workflow_completed` / `workflow_failed` / `workflow_cancelled` (sent once when a run's final status is saved, whichever path ended it), `workflow_approval_resolved` (each human approve/reject decision: the binary resolution only, never comments or reasons), and `codebase_registered` (a pure count when a project is registered; no name, path, or URL).
 
 **What's collected (categorical only):**
 

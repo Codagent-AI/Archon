@@ -1,3 +1,4 @@
+import { FORK_INSTALL_URL } from '@archon/paths/distribution';
 /**
  * The CLI after process boot: parse argv, apply the output policy, gate the
  * project, route to a command and map its outcome to an exit code. `cli.ts`
@@ -54,10 +55,8 @@ function printUpdateNotice(): void {
     if (result) {
       process.stderr.write(
         `Update available: v${result.currentVersion} → v${result.latestVersion}\n` +
-          'Homebrew: brew upgrade archon\n' +
-          'Quick installer: re-run https://archon.diy/install (PowerShell: https://archon.diy/install.ps1)\n' +
-          `Release notes: ${result.releaseUrl}\n` +
-          'Updating Archon: https://archon.diy/getting-started/updating/\n'
+          `Update: curl -fsSL ${FORK_INSTALL_URL} | bash\n` +
+          `Release notes: ${result.releaseUrl}\n`
       );
     }
   } catch (err) {
@@ -99,7 +98,7 @@ export async function runCli(args: string[], env: CliEnv): Promise<number> {
 
   // Version flag aliases bypass option parsing and the git-repo check so
   // `archon --version` works the same as `archon version` from any directory.
-  if (isVersionRequest(args)) return await runVersionRequest();
+  if (isVersionRequest(args)) return await runVersionRequest(args.includes('--json'));
 
   const parsed = await parseCliArgs(args);
   if (typeof parsed === 'number') return parsed;
@@ -114,11 +113,12 @@ async function printIndexHelp(): Promise<number> {
   return 0;
 }
 
-async function runVersionRequest(): Promise<number> {
+async function runVersionRequest(json: boolean): Promise<number> {
+  applyOutputPolicy({ json }, 'version', undefined);
   try {
     refreshCompiledInstallManifest(BUNDLED_IS_BINARY, process.execPath, BUNDLED_VERSION);
     const { versionCommand } = await import('./commands/version');
-    await versionCommand();
+    await versionCommand(json);
     return 0;
   } finally {
     await shutdownTelemetry();
@@ -511,7 +511,7 @@ async function dispatchGatedCommand(ctx: CliRouteContext): Promise<number> {
     case 'hold':
       return await routes.runHold(ctx);
     case 'version':
-      return await routes.runVersion();
+      return await routes.runVersion(ctx);
     case 'help':
       return await routes.runHelp(ctx);
     case 'chat':

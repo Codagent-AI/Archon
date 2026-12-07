@@ -56,6 +56,7 @@ export async function checkTelemetry(): Promise<CheckResult> {
     ARCHON_TELEMETRY_DISABLED: 'ARCHON_TELEMETRY_DISABLED=1',
     DO_NOT_TRACK: 'DO_NOT_TRACK=1',
     CI: 'CI=true (auto-disabled)',
+    NO_POSTHOG_API_KEY: 'no POSTHOG_API_KEY configured',
     POSTHOG_API_KEY: 'POSTHOG_API_KEY set to an opt-out value',
   };
   return { label, status: 'skip', message: `disabled (${reasonText[status.disabledReason]})` };

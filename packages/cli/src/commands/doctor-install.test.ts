@@ -78,10 +78,10 @@ describe('checkTelemetry', () => {
     delete process.env.ARCHON_TELEMETRY_DISABLED;
     delete process.env.DO_NOT_TRACK;
     delete process.env.CI;
-    delete process.env.POSTHOG_API_KEY;
+    process.env.POSTHOG_API_KEY = 'phc_test';
     const result = await checkTelemetry();
     expect(result.status).toBe('pass');
-    expect(result.message).toContain('embedded');
+    expect(result.message).toContain('env');
   });
 
   it('returns skip with CI reason when CI=true', async () => {

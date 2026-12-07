@@ -13,6 +13,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { basename, dirname, join, sep } from 'node:path';
 import { z } from 'zod';
 import { BUNDLED_IS_BINARY } from '@archon/paths';
+import { UPSTREAM_REPO } from '@archon/paths/distribution';
 import { isMaintainedProvider } from '@archon/provider-contract';
 import {
   PROVIDER_PLUGIN_PROTOCOL,
@@ -60,6 +61,10 @@ export interface ReceiptScan {
   broken: BrokenReceipt[];
 }
 
+function isStockProviderPlugin(pluginId: string, provider: string): boolean {
+  return pluginId.toLowerCase() === `${UPSTREAM_REPO}/plugins/provider-${provider}`.toLowerCase();
+}
+
 export function isOlderMaintainedProviderReceipt(
   provider: BrokenReceipt['incompatibleProviderReceipt'],
   fileName: string
@@ -68,7 +73,9 @@ export function isOlderMaintainedProviderReceipt(
     provider !== undefined &&
     provider.descriptor.protocol < PROVIDER_PLUGIN_PROTOCOL &&
     isMaintainedProvider(provider.descriptor.id) &&
-    isMaintainedProviderPlugin(provider.id, provider.descriptor.id) &&
+    (isMaintainedProviderPlugin(provider.id, provider.descriptor.id) ||
+      (isStockProviderPlugin(provider.id, provider.descriptor.id) &&
+        provider.files.length === 1)) &&
     provider.manifest.executable === `archon-provider-${provider.descriptor.id}` &&
     provider.files.some(file => file.path === fileName)
   );
@@ -165,7 +172,8 @@ function incompatibleProviderReceipt(
   }
   const descriptor = provider.descriptor;
   const maintained =
-    isMaintainedProvider(descriptor.id) && isMaintainedProviderPlugin(id, descriptor.id);
+    isMaintainedProvider(descriptor.id) &&
+    (isMaintainedProviderPlugin(id, descriptor.id) || isStockProviderPlugin(id, descriptor.id));
   const command = maintained
     ? `archon provider add ${descriptor.id}`
     : `archon plugin update ${id}`;

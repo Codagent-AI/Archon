@@ -1,3 +1,4 @@
+import { FORK_INSTALL_URL } from '@archon/paths/distribution';
 /**
  * Setup command - Interactive CLI wizard for Archon credential configuration
  *
@@ -468,13 +469,7 @@ async function finishSetup(): Promise<void> {
     'Additional Options'
   );
 
-  note(
-    'To update Archon:\n' +
-      '  Homebrew:  brew upgrade coleam00/archon/archon\n' +
-      '  curl:      curl -fsSL https://raw.githubusercontent.com/coleam00/Archon/main/scripts/install.sh | bash\n' +
-      '  Docker:    docker pull ghcr.io/coleam00/archon:latest',
-    'Update Instructions'
-  );
+  note(`To update Archon:\n  curl -fsSL ${FORK_INSTALL_URL} | bash`, 'Update Instructions');
 
   const runDoctor = await confirm({
     message: 'Run `archon doctor` now to verify your setup?',

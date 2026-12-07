@@ -3,6 +3,7 @@
  * release assets, is checked against the release's checksums.txt and lands in the
  * plugins directory beside its receipt.
  */
+import { FORK_REPO, UPSTREAM_REPO } from '@archon/paths/distribution';
 import { createHash } from 'node:crypto';
 import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -154,15 +155,33 @@ export async function downloadBinary(
   };
 }
 
-export function canUpgradeProvider(
+function upstreamCounterpart(id: string): string | undefined {
+  const [owner, repo, plugins, name, ...rest] = id.toLowerCase().split('/');
+  if (
+    `${owner}/${repo}` === FORK_REPO.toLowerCase() &&
+    plugins === 'plugins' &&
+    name &&
+    rest.length === 0
+  ) {
+    return `${UPSTREAM_REPO.toLowerCase()}/plugins/${name}`;
+  }
+  return undefined;
+}
+
+export function olderProviderUpgrade(
   id: string,
   fileName: string,
   broken: readonly BrokenReceipt[]
-): boolean {
-  const self = broken.find(entry => entry.id === id)?.incompatibleProviderReceipt;
-  if (!isOlderMaintainedProviderReceipt(self, fileName)) return false;
-  return broken.every(entry => {
-    if (entry.id === id) return true;
+): BrokenReceipt | undefined {
+  const stockId = upstreamCounterpart(id);
+  const owner = broken.find(
+    entry =>
+      (entry.id === id || entry.id.toLowerCase() === stockId) &&
+      isOlderMaintainedProviderReceipt(entry.incompatibleProviderReceipt, fileName)
+  );
+  if (!owner) return undefined;
+  const unambiguous = broken.every(entry => {
+    if (entry === owner) return true;
     const peer = entry.incompatibleProviderReceipt;
     return (
       peer !== undefined &&
@@ -170,26 +189,43 @@ export function canUpgradeProvider(
       !peer.files.some(file => file.path.toLowerCase() === fileName.toLowerCase())
     );
   });
+  return unambiguous ? owner : undefined;
 }
 
-/** Refuse a target another plugin owns, or one that may belong to a plugin whose receipt is broken. */
+export function olderStockProviderUpgrade(
+  ref: PluginRef,
+  platform: NodeJS.Platform,
+  broken: readonly BrokenReceipt[]
+): BrokenReceipt | undefined {
+  const stockId = upstreamCounterpart(ref.id);
+  const stock = broken.find(entry => entry.id.toLowerCase() === stockId);
+  const executable = stock?.incompatibleProviderReceipt?.manifest.executable;
+  if (!executable) return undefined;
+  const fileName = executable + (platform === 'win32' ? '.exe' : '');
+  return olderProviderUpgrade(ref.id, fileName, broken) === stock ? stock : undefined;
+}
+
+/** Resolve a stock install we can replace, or refuse another owner's target. */
 async function assertTargetClaimable(
   ref: PluginRef,
   fileName: string,
   target: string,
   receipts: readonly PluginReceipt[],
-  broken: readonly BrokenReceipt[]
-): Promise<void> {
-  const owner = receipts.find(
+  broken: readonly BrokenReceipt[],
+  oldProvider: BrokenReceipt | undefined
+): Promise<PluginReceipt | undefined> {
+  const upstreamId = upstreamCounterpart(ref.id);
+  const owners = receipts.filter(
     receipt => isBinaryReceipt(receipt) && receipt.files.some(f => f.path === fileName)
   );
-  if (owner && owner.id !== ref.id) {
+  const stock = owners.find(owner => owner.id.toLowerCase() === upstreamId);
+  const competingOwner = owners.find(owner => owner.id !== ref.id && owner !== stock);
+  if (competingOwner) {
     throw new Error(
-      `${target} belongs to ${owner.id}. Remove it first: archon plugin remove ${owner.id}`
+      `${target} belongs to ${competingOwner.id}. Remove it first: archon plugin remove ${competingOwner.id}`
     );
   }
-  if (owner || !(await pathExists(target))) return;
-  if (canUpgradeProvider(ref.id, fileName, broken)) {
+  if (oldProvider) {
     const competingOwner = receipts.find(
       receipt =>
         receipt.id !== ref.id &&
@@ -201,8 +237,9 @@ async function assertTargetClaimable(
         `${target} belongs to ${competingOwner.id}. Remove it first: archon plugin remove ${competingOwner.id}`
       );
     }
-    return;
+    return undefined;
   }
+  if (owners.length || !(await pathExists(target))) return stock;
   // Preserve sole broken-self repair when no other receipt could own the target.
   // The target is inside pluginsDir: executable names cannot contain separators.
   const others = broken.filter(entry => entry.id !== ref.id);
@@ -216,6 +253,7 @@ async function assertTargetClaimable(
       `${target} exists but was not installed by archon plugin. Move or delete it, then retry.`
     );
   }
+  return undefined;
 }
 
 /** The artifact's sha256, once it matches the digest its source published. */
@@ -270,7 +308,18 @@ export async function installBinaryPlugin(
   const platform = env.platform ?? process.platform;
   const fileName = `${manifest.executable}${platform === 'win32' ? '.exe' : ''}`;
   const target = join(env.pluginsDir, fileName);
-  await assertTargetClaimable(ref, fileName, target, receipts, broken);
+  const oldProvider =
+    source.kind === 'provider' ? olderProviderUpgrade(ref.id, fileName, broken) : undefined;
+  const upstream = await assertTargetClaimable(
+    ref,
+    fileName,
+    target,
+    receipts,
+    broken,
+    oldProvider
+  );
+  // Ownership validation admits only the target executable for a legacy stock receipt.
+  const oldStock = oldProvider?.id === ref.id ? undefined : oldProvider;
 
   const artifact = await acquire();
   const digest = verifiedDigest(artifact);
@@ -285,7 +334,7 @@ export async function installBinaryPlugin(
     const descriptor = await inspectStagedBinary(
       stagedBinary,
       manifest,
-      receipts,
+      receipts.filter(receipt => receipt !== upstream),
       ref.id,
       env.archonVersion
     );
@@ -308,10 +357,15 @@ export async function installBinaryPlugin(
       receiptFile,
       stagedBinary,
       target,
-      previousFiles:
-        previous && isBinaryReceipt(previous)
-          ? previous.files.map(file => join(env.pluginsDir, file.path))
-          : [],
+      previousFiles: [
+        ...[previous, upstream].flatMap(receipt =>
+          receipt && isBinaryReceipt(receipt)
+            ? receipt.files.map(file => join(env.pluginsDir, file.path))
+            : []
+        ),
+        ...(upstream ? [receiptPath(env.pluginsDir, upstream.id)] : []),
+        ...(oldStock ? [target, oldStock.file] : []),
+      ],
     });
   } catch (error) {
     // Cleanup runs only on failure: success renamed both staged files away.

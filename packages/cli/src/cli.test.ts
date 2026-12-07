@@ -2516,7 +2516,7 @@ describe('compiled CLI update notices', () => {
         join(root, 'update-check.json'),
         JSON.stringify({
           latestVersion: '99.0.0',
-          releaseUrl: 'https://example.com/release',
+          releaseUrl: 'https://github.com/Codagent-AI/Archon/releases/tag/v99.0.0',
           checkedAt: entry.stale ? 0 : Date.now(),
         })
       );
@@ -2548,8 +2548,14 @@ globalThis.fetch = () => ${entry.pending ? 'new Promise(() => {})' : "Promise.re
         expect(result.stderr.includes('Update available:')).toBe(entry.notice);
         if (entry.notice) {
           expect(result.stdout).toBe('');
-          expect(result.stderr).toContain('brew upgrade archon');
-          expect(result.stderr).toContain('https://archon.diy/getting-started/updating/');
+          expect(result.stderr).not.toContain('brew upgrade archon');
+          expect(result.stderr).not.toContain('PowerShell');
+          expect(result.stderr).toContain(
+            'Release notes: https://github.com/Codagent-AI/Archon/releases/tag/v99.0.0'
+          );
+          expect(result.stderr).toContain(
+            'https://github.com/Codagent-AI/Archon/releases/latest/download/install.sh'
+          );
         }
         if (entry.args.includes('--json')) expect(JSON.parse(result.stdout).ok).toBe(false);
       } finally {

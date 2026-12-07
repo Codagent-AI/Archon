@@ -1,3 +1,4 @@
+import { FORK_REPO } from '@archon/paths/distribution';
 /**
  * Bundled adapters that now ship only as chat plugins. An install still
  * configured for one (its env var set) without a plugin of that id gets a boot
@@ -7,7 +8,7 @@
 export const SLACK_PLUGIN = {
   id: 'slack',
   envVar: 'SLACK_BOT_TOKEN',
-  installSource: 'coleam00/Archon/plugins/chat-slack',
+  installSource: `${FORK_REPO}/plugins/chat-slack`,
   guidance:
     'Docker images provision Slack offline when SLACK_BOT_TOKEN is set. Check provisioning logs and restart with a current image. Outside Docker, install the plugin and restart.',
 } as const;
@@ -63,8 +64,8 @@ const REMOVED_ADAPTERS = [
 type RemovedAdapter = (typeof REMOVED_ADAPTERS)[number];
 
 const PLUGIN_EXAMPLE = {
-  chat: 'https://github.com/coleam00/Archon/tree/main/plugins/chat-slack',
-  forge: 'https://github.com/coleam00/Archon/tree/main/plugins/forge-github',
+  chat: `https://github.com/${FORK_REPO}/tree/main/plugins/chat-slack`,
+  forge: `https://github.com/${FORK_REPO}/tree/main/plugins/forge-github`,
 } as const;
 
 function removedMessage(adapter: RemovedAdapter): string {

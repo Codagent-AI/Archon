@@ -66,7 +66,7 @@ the commands to set one; walk the user through it only when they ask to change m
   must pass in the checkout (or let the engine check forge access automatically when the
   run starts; see https://archon.diy/reference/forge/#check-forge-access-before-a-run-spends). It
   proves the pack can reach the repository through the forge plugin
-  (`archon plugin add coleam00/Archon/plugins/forge-github`).
+  (`archon plugin add Codagent-AI/Archon/plugins/forge-github`).
 - `.archon/sdlc/policy/maintainers.json` on the default branch lists the forge logins
   whose issues are triaged and whose review comments count. Without the file
   every author is an outsider: intake labels their issues `archon-needs-maintainer`

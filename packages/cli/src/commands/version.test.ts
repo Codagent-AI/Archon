@@ -31,8 +31,8 @@ describe('versionCommand', () => {
   it('should output version and system info', async () => {
     await versionCommand();
 
-    // Should have called console.log 5 times (version, platform, build, database, git commit)
-    expect(consoleSpy).toHaveBeenCalledTimes(5);
+    // The distribution line follows the build line.
+    expect(consoleSpy).toHaveBeenCalledTimes(6);
 
     // First call should contain "Archon CLI" and version
     const firstCall = consoleSpy.mock.calls[0][0] as string;
@@ -47,13 +47,12 @@ describe('versionCommand', () => {
     const thirdCall = consoleSpy.mock.calls[2][0] as string;
     expect(thirdCall).toContain('Build:');
 
-    // Fourth call should contain database type
-    const fourthCall = consoleSpy.mock.calls[3][0] as string;
-    expect(fourthCall).toContain('Database:');
+    expect(consoleSpy.mock.calls[3][0]).toBe('  Distribution: codagent');
+    expect(consoleSpy.mock.calls[4][0]).toContain('Database:');
 
-    // Fifth call names Archon's commit
-    const fifthCall = consoleSpy.mock.calls[4][0] as string;
-    expect(fifthCall).toBe('  Git commit: abc1234');
+    // The last line names Archon's commit
+    const commitCall = consoleSpy.mock.calls[5][0] as string;
+    expect(commitCall).toBe('  Git commit: abc1234');
   });
 
   it("omits the git commit line when Archon's commit is unknown", async () => {
@@ -62,7 +61,7 @@ describe('versionCommand', () => {
     await versionCommand();
 
     const lines = consoleSpy.mock.calls.map((call: unknown[]) => String(call[0]));
-    expect(lines).toHaveLength(4);
+    expect(lines).toHaveLength(5);
     expect(lines.some((line: string) => line.includes('Git commit'))).toBe(false);
   });
 

@@ -1,3 +1,4 @@
+import { FORK_REPO } from '@archon/paths/distribution';
 import { describe, expect, test } from 'bun:test';
 import {
   removedAdapterNotices,
@@ -10,7 +11,7 @@ describe('retiredAdapterNotices', () => {
     expect(retiredAdapterNotices({ SLACK_BOT_TOKEN: 'xoxb-x' }, new Set())).toEqual([
       {
         id: 'slack',
-        command: 'archon plugin add coleam00/Archon/plugins/chat-slack',
+        command: `archon plugin add ${FORK_REPO}/plugins/chat-slack`,
         guidance: expect.stringContaining(
           'Docker images provision Slack offline when SLACK_BOT_TOKEN is set'
         ),

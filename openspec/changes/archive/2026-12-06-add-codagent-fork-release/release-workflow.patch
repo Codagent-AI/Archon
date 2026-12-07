@@ -1,0 +1,195 @@
+diff --git a/.github/workflows/publish.yml b/.github/workflows/publish.yml
+index bc732bc..fec8728 100644
+--- a/.github/workflows/publish.yml
++++ b/.github/workflows/publish.yml
+@@ -18,6 +18,7 @@ env:
+ 
+ jobs:
+   docker:
++    if: ${{ !contains(github.ref_name, '+codagent.') }}
+     runs-on: ubuntu-latest
+     permissions:
+       contents: read
+diff --git a/.github/workflows/release.yml b/.github/workflows/release.yml
+index 0768dc6..50bf1be 100644
+--- a/.github/workflows/release.yml
++++ b/.github/workflows/release.yml
+@@ -7,7 +7,7 @@ on:
+   workflow_dispatch:
+     inputs:
+       version:
+-        description: 'Version tag (e.g., v0.2.0)'
++        description: 'Fork version tag (e.g., v0.18.0+codagent.1)'
+         required: true
+         type: string
+ 
+@@ -19,7 +19,24 @@ concurrency:
+   cancel-in-progress: false
+ 
+ jobs:
++  verify-tag:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++
++      - name: Validate fork version
++        env:
++          RAW_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
++        run: |
++          PACKAGE_VERSION=$(jq -er .version package.json)
++          if [[ ! "$RAW_VERSION" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)\+codagent\.[1-9][0-9]*$ ]] ||
++             [[ "${BASH_REMATCH[1]}" != "$PACKAGE_VERSION" ]]; then
++            echo "::error::Expected v${PACKAGE_VERSION}+codagent.<revision> with a positive revision"
++            exit 1
++          fi
++
+   web-dist:
++    needs: verify-tag
+     runs-on: ubuntu-latest
+     steps:
+       - uses: actions/checkout@v4
+@@ -65,9 +82,6 @@ jobs:
+           - os: ubuntu-latest
+             target: bun-linux-arm64
+             binary: archon-linux-arm64
+-          - os: ubuntu-latest
+-            target: bun-windows-x64
+-            binary: archon-windows-x64.exe
+           - os: macos-latest
+             target: bun-darwin-x64
+             binary: archon-darwin-x64
+@@ -219,16 +233,12 @@ jobs:
+             exit 1
+           fi
+ 
+-          # Must report the (stripped) tag version. Compare against the same
+-          # value that was baked into the binary (VERSION#v), not the raw ref,
+-          # so the check doesn't rely on the CLI re-adding a 'v' prefix.
+           EXPECTED_VERSION="${RAW_VERSION#v}"
+-          if echo "$VERSION_OUTPUT" | grep -qE "v?${EXPECTED_VERSION}(\s|$)"; then
+-            echo "::notice::Binary correctly reports version ${EXPECTED_VERSION}"
+-          else
+-            echo "::error::Binary does not report version ${EXPECTED_VERSION}"
+-            exit 1
+-          fi
++          grep -Fx "Archon CLI v${EXPECTED_VERSION}" <<< "$VERSION_OUTPUT"
++          grep -Fx "  Distribution: codagent" <<< "$VERSION_OUTPUT"
++          JSON_OUTPUT=$(./dist/${{ matrix.binary }} version --json)
++          jq -e --arg version "$EXPECTED_VERSION" \
++            '.distribution == "codagent" and .version == $version and .build == "binary"' <<< "$JSON_OUTPUT"
+ 
+       - name: Smoke-test bundled defaults load
+         if: matrix.target == 'bun-linux-x64' && runner.os == 'Linux'
+@@ -404,65 +414,22 @@ jobs:
+ 
+           **macOS / Linux**
+           ```bash
+-          curl -fsSL https://archon.diy/install | bash
+-          ```
+-
+-          **Windows (PowerShell)**
+-          ```powershell
+-          irm https://archon.diy/install.ps1 | iex
+-          ```
+-
+-          **Homebrew (macOS / Linux)**
+-          ```bash
+-          brew install coleam00/archon/archon
+-          ```
+-
+-          **Docker**
+-          ```bash
+-          docker run --rm -v "$PWD:/workspace" ghcr.io/coleam00/archon:latest workflow list
+-          ```
+-
+-          ### Manual Installation
+-
+-          **macOS (Apple Silicon)**
+-          ```bash
+-          curl -fsSL https://github.com/coleam00/Archon/releases/latest/download/archon-darwin-arm64 -o /usr/local/bin/archon
+-          chmod +x /usr/local/bin/archon
+-          ```
+-
+-          **macOS (Intel)**
+-          ```bash
+-          curl -fsSL https://github.com/coleam00/Archon/releases/latest/download/archon-darwin-x64 -o /usr/local/bin/archon
+-          chmod +x /usr/local/bin/archon
+-          ```
+-
+-          **Linux (x64)**
+-          ```bash
+-          curl -fsSL https://github.com/coleam00/Archon/releases/latest/download/archon-linux-x64 -o /usr/local/bin/archon
+-          chmod +x /usr/local/bin/archon
+-          ```
+-
+-          **Linux (ARM64)**
+-          ```bash
+-          curl -fsSL https://github.com/coleam00/Archon/releases/latest/download/archon-linux-arm64 -o /usr/local/bin/archon
+-          chmod +x /usr/local/bin/archon
++          curl -fsSL https://github.com/Codagent-AI/Archon/releases/latest/download/install.sh | bash
+           ```
+ 
+-          **Windows (Manual)**
+-          Download `archon-windows-x64.exe` from the assets below, rename to `archon.exe`, and add to your PATH.
+-
+           ### Release assets
+ 
+           | Asset | Purpose |
+           | --- | --- |
+-          | `archon-<os>-<arch>[.exe]` | CLI |
+-          | `archon-server-<os>-<arch>[.exe]` | Version-matched server executable fetched by `archon serve` |
+-          | `archon-forge-github-<os>-<arch>[.exe]` | GitHub forge plugin |
+-          | `archon-chat-slack-<os>-<arch>[.exe]` | Slack chat plugin |
+-          | `archon-provider-claude-<os>-<arch>[.exe]` | Claude provider plugin, installed by `archon provider add claude` |
+-          | `archon-provider-codex-<os>-<arch>[.exe]` | Codex provider plugin, installed by `archon provider add codex` |
+-          | `archon-provider-pi-<os>-<arch>[.exe]` | Pi provider plugin, installed by `archon provider add pi` |
++          | `archon-<os>-<arch>` | CLI |
++          | `archon-server-<os>-<arch>` | Version-matched server executable fetched by `archon serve` |
++          | `archon-forge-github-<os>-<arch>` | GitHub forge plugin |
++          | `archon-chat-slack-<os>-<arch>` | Slack chat plugin |
++          | `archon-provider-claude-<os>-<arch>` | Claude provider plugin, installed by `archon provider add claude` |
++          | `archon-provider-codex-<os>-<arch>` | Codex provider plugin, installed by `archon provider add codex` |
++          | `archon-provider-pi-<os>-<arch>` | Pi provider plugin, installed by `archon provider add pi` |
+           | `archon-web.tar.gz` | Web UI |
++          | `install.sh` | macOS and Linux installer |
+           | `checksums.txt` | SHA-256 checksums for every asset |
+ 
+           ### Verify installation
+@@ -486,36 +453,4 @@ jobs:
+             dist/archon-*
+             dist/archon-web.tar.gz
+             dist/checksums.txt
+-
+-  update-homebrew:
+-    needs: release
+-    runs-on: ubuntu-latest
+-    permissions:
+-      contents: write
+-    steps:
+-      - uses: actions/checkout@v4
+-        with:
+-          ref: dev
+-
+-      - name: Get version
+-        id: version
+-        run: |
+-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+-            echo "version=${{ inputs.version }}" >> $GITHUB_OUTPUT
+-          else
+-            echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+-          fi
+-
+-      - name: Wait for release assets
+-        run: sleep 30
+-
+-      - name: Update Homebrew formula
+-        run: bash scripts/update-homebrew.sh ${{ steps.version.outputs.version }}
+-
+-      - name: Commit updated formula
+-        run: |
+-          git config user.name "github-actions[bot]"
+-          git config user.email "github-actions[bot]@users.noreply.github.com"
+-          git add homebrew/archon.rb
+-          git diff --cached --quiet || git commit -m "chore: update Homebrew formula for ${{ steps.version.outputs.version }}"
+-          git push origin dev
++            scripts/install.sh

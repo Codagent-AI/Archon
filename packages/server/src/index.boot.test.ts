@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, writeFile, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { hostname, tmpdir } from 'node:os';
+import { FORK_REPO } from '@archon/paths/distribution';
 import { captureStubLogOutput, removeTempTree, trackTempRoots } from '@archon/paths/test-utils';
 import {
   clearPlatformPolicies,
@@ -821,7 +822,7 @@ describe('server platform composition', () => {
       expect(warnSpy).toHaveBeenCalledWith(
         {
           platform: 'slack',
-          hint: 'Docker images provision Slack offline when SLACK_BOT_TOKEN is set. Check provisioning logs and restart with a current image. Outside Docker, install the plugin and restart. Manual install: archon plugin add coleam00/Archon/plugins/chat-slack',
+          hint: `Docker images provision Slack offline when SLACK_BOT_TOKEN is set. Check provisioning logs and restart with a current image. Outside Docker, install the plugin and restart. Manual install: archon plugin add ${FORK_REPO}/plugins/chat-slack`,
         },
         'chat.bundled_adapter_retired'
       );

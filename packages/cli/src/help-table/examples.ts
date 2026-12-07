@@ -1,3 +1,4 @@
+import { FORK_REPO } from '@archon/paths/distribution';
 import type { ExampleHelp } from './types';
 
 // Hand-curated example order matching the pre-refactor Examples block. The
@@ -88,7 +89,7 @@ export const orderedExamples: ExampleHelp[] = [
     owner: { command: 'skill', subcommand: 'add' },
   },
   {
-    text: 'archon plugin add coleam00/Archon/plugins/forge-github',
+    text: `archon plugin add ${FORK_REPO}/plugins/forge-github`,
     owner: { command: 'plugin', subcommand: 'add' },
   },
 ];

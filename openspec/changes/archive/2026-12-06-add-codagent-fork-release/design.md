@@ -34,7 +34,7 @@ See proposal.md for why. The relevant current state of the fork, at `dev`:
 ## Approach
 
 **One constant**
-- A new leaf module, `packages/paths/src/distribution.ts`, exported as `@archon/paths/distribution` and from the barrel, holds `FORK_REPO = 'Codagent-AI/Archon'`, `UPSTREAM_REPO = 'coleam00/Archon'` and `DISTRIBUTION = 'codagent'`. It has no side effects. `@archon/plugin-manifest` and other packages that tests mock import it by the subpath, as they import `release-asset`.
+- A new leaf module, `packages/paths/src/distribution.ts`, exported as `@archon/paths/distribution`, holds `FORK_REPO = 'Codagent-AI/Archon'`, `UPSTREAM_REPO = 'coleam00/Archon'` and `DISTRIBUTION = 'codagent'`. It has no side effects. `@archon/plugin-manifest` and other packages that tests mock import it by the subpath, as they import `release-asset`.
 - `serve.ts`, `plugin-manifest`, `update-check.ts` and the plugin hints take the repository from `FORK_REPO`. `FIRST_PARTY_PLUGIN_REPO` is removed and its uses, including the tests, take the new name.
 - Download URLs encode the version with `encodeURIComponent`, so the `+` in a tag becomes `%2B`.
 

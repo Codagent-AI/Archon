@@ -216,5 +216,5 @@ LOG_LEVEL=debug archon serve
 1. Run `archon version` and note the version.
 2. Run `archon validate workflows <name>` and capture the output.
 3. Grab the last ~50 lines of the run's JSONL log.
-4. Check the release notes (https://github.com/coleam00/Archon/releases) for recent changes to the subsystem you're hitting.
+4. Check the release notes (https://github.com/Codagent-AI/Archon/releases) for recent changes to the subsystem you're hitting.
 5. File an issue at https://github.com/coleam00/Archon/issues with version, validate output, log tail, and the YAML.

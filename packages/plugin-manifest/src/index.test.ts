@@ -1,3 +1,4 @@
+import { FORK_REPO } from '@archon/paths/distribution';
 import { PROVIDER_PLUGIN_PROTOCOL } from '@archon/provider-contract/plugin/wire';
 import { describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
@@ -181,6 +182,10 @@ describe('compatibility.archon', () => {
     ]) {
       expect(withRange(range)).toBe(true);
     }
+  });
+
+  test('rejects a fork revision in a compatibility range', () => {
+    expect(withRange('>=0.18.0+codagent.1')).toBe(false);
   });
 
   // Bun.semver.satisfies returns true for every one of these, which would
@@ -377,7 +382,7 @@ test.each(['claude', 'codex', 'pi'] as const)(
   'maintained %s install refs and receipt identity share one resolver',
   id => {
     const pluginId = maintainedProviderPluginId(id);
-    expect(pluginId).toBe(`coleam00/Archon/plugins/provider-${id}`);
+    expect(pluginId).toBe(`${FORK_REPO}/plugins/provider-${id}`);
     expect(isMaintainedProviderPlugin(pluginId.toUpperCase(), id)).toBe(true);
     expect(isMaintainedProviderPlugin(`other/Archon/plugins/provider-${id}`, id)).toBe(false);
     expect(isMaintainedProviderPlugin(`${pluginId}/extra`, id)).toBe(false);

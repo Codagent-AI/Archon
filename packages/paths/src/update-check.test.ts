@@ -45,18 +45,18 @@ describe('parseLatestRelease', () => {
   test('parses valid response with v prefix', () => {
     const result = parseLatestRelease({
       tag_name: 'v0.4.0',
-      html_url: 'https://github.com/coleam00/Archon/releases/tag/v0.4.0',
+      html_url: 'https://github.com/Codagent-AI/Archon/releases/tag/v0.4.0',
     });
     expect(result).toEqual({
       version: '0.4.0',
-      url: 'https://github.com/coleam00/Archon/releases/tag/v0.4.0',
+      url: 'https://github.com/Codagent-AI/Archon/releases/tag/v0.4.0',
     });
   });
 
   test('parses tag_name without v prefix', () => {
     const result = parseLatestRelease({
       tag_name: '0.4.0',
-      html_url: 'https://example.com',
+      html_url: 'https://github.com/Codagent-AI/Archon/releases/tag/v0.5.0',
     });
     expect(result.version).toBe('0.4.0');
   });
@@ -92,11 +92,64 @@ describe('checkForUpdate', () => {
     await removeTempTree(testDir);
   });
 
+  test.each([
+    ['0.18.0+codagent.2', '0.18.0+codagent.10', true],
+    ['0.18.0+codagent.10', '0.18.0+codagent.2', false],
+    ['0.18.0+codagent.2', '0.18.0+codagent.2', false],
+    ['0.18.0+codagent.3', '0.19.0+codagent.1', true],
+    ['0.19.0+codagent.1', '0.18.0+codagent.3', false],
+    ['0.18.0', '0.18.0+codagent.1', true],
+    ['dev', '0.19.0+codagent.1', false],
+    ['0.19.0-rc.1', '0.19.0+codagent.1', false],
+    ['0.18.0', '0.19.0-rc.1', false],
+    ['0.18.0', 'dev', false],
+  ] as const)('compares running %s with fork release %s', async (current, latest, available) => {
+    const request = spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json({ tag_name: `v${latest}` })
+    );
+    try {
+      expect((await checkForUpdate(current))?.updateAvailable).toBe(available);
+      expect(request.mock.calls.map(([url]) => url)).toEqual([
+        'https://api.github.com/repos/Codagent-AI/Archon/releases/latest',
+      ]);
+    } finally {
+      request.mockRestore();
+    }
+  });
+
+  test('does not surface a fresh stock-release cache entry', async () => {
+    writeFileSync(
+      join(testDir, 'update-check.json'),
+      JSON.stringify({
+        latestVersion: '99.0.0',
+        releaseUrl: 'https://github.com/coleam00/Archon/releases/tag/v99.0.0',
+        checkedAt: Date.now(),
+      })
+    );
+    expect(getCachedUpdateCheck('0.18.0')).toBeNull();
+    expect(takeCachedUpdateNotice('0.18.0')).toBeNull();
+    const request = spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json({
+        tag_name: 'v0.18.0+codagent.1',
+      })
+    );
+    try {
+      expect((await checkForUpdate('0.18.0'))?.latestVersion).toBe('0.18.0+codagent.1');
+      expect(request).toHaveBeenCalledTimes(1);
+    } finally {
+      request.mockRestore();
+    }
+  });
+
   test('old cache allows a notice, then suppresses it for 24 hours', () => {
     const now = Date.now();
     const clock = spyOn(Date, 'now').mockReturnValue(now);
     const cachePath = join(testDir, 'update-check.json');
-    const cache = { latestVersion: '0.5.0', releaseUrl: 'https://example.com', checkedAt: now };
+    const cache = {
+      latestVersion: '0.5.0',
+      releaseUrl: 'https://github.com/Codagent-AI/Archon/releases/tag/v0.5.0',
+      checkedAt: now,
+    };
     try {
       writeFileSync(cachePath, JSON.stringify(cache));
       expect(takeCachedUpdateNotice('0.5.0')).toBeNull();
@@ -119,13 +172,18 @@ describe('checkForUpdate', () => {
       join(testDir, 'update-check.json'),
       JSON.stringify({
         latestVersion: '0.5.0',
-        releaseUrl: 'https://example.com',
+        releaseUrl: 'https://github.com/Codagent-AI/Archon/releases/tag/v0.5.0',
         checkedAt: lastNoticeShownAt,
         lastNoticeShownAt,
       })
     );
     const fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ tag_name: 'v0.6.0', html_url: 'https://example.com' }))
+      new Response(
+        JSON.stringify({
+          tag_name: 'v0.6.0',
+          html_url: 'https://github.com/Codagent-AI/Archon/releases/tag/v0.5.0',
+        })
+      )
     );
     try {
       expect(takeCachedUpdateNotice('0.4.0')).toBeNull();
@@ -142,7 +200,7 @@ describe('checkForUpdate', () => {
   test('returns result from fresh cache without fetching', async () => {
     const cache = {
       latestVersion: '0.5.0',
-      releaseUrl: 'https://github.com/coleam00/Archon/releases/tag/v0.5.0',
+      releaseUrl: 'https://github.com/Codagent-AI/Archon/releases/tag/v0.5.0',
       checkedAt: Date.now(),
     };
     writeFileSync(join(testDir, 'update-check.json'), JSON.stringify(cache));
@@ -154,7 +212,7 @@ describe('checkForUpdate', () => {
       updateAvailable: true,
       currentVersion: '0.4.0',
       latestVersion: '0.5.0',
-      releaseUrl: 'https://github.com/coleam00/Archon/releases/tag/v0.5.0',
+      releaseUrl: 'https://github.com/Codagent-AI/Archon/releases/tag/v0.5.0',
     });
     expect(fetchSpy).not.toHaveBeenCalled();
     fetchSpy.mockRestore();
@@ -165,7 +223,7 @@ describe('checkForUpdate', () => {
       new Response(
         JSON.stringify({
           tag_name: 'v0.5.0',
-          html_url: 'https://github.com/coleam00/Archon/releases/tag/v0.5.0',
+          html_url: 'https://github.com/Codagent-AI/Archon/releases/tag/v0.5.0',
         }),
         { status: 200 }
       )
@@ -177,14 +235,14 @@ describe('checkForUpdate', () => {
       updateAvailable: true,
       currentVersion: '0.4.0',
       latestVersion: '0.5.0',
-      releaseUrl: 'https://github.com/coleam00/Archon/releases/tag/v0.5.0',
+      releaseUrl: 'https://github.com/Codagent-AI/Archon/releases/tag/v0.5.0',
     });
     expect(fetchSpy).toHaveBeenCalledTimes(1);
 
     // Verify cache was written with correct content
     const cacheRaw = JSON.parse(readFileSync(join(testDir, 'update-check.json'), 'utf-8'));
     expect(cacheRaw.latestVersion).toBe('0.5.0');
-    expect(cacheRaw.releaseUrl).toBe('https://github.com/coleam00/Archon/releases/tag/v0.5.0');
+    expect(cacheRaw.releaseUrl).toBe('https://github.com/Codagent-AI/Archon/releases/tag/v0.5.0');
     expect(typeof cacheRaw.checkedAt).toBe('number');
     fetchSpy.mockRestore();
   });
@@ -213,7 +271,7 @@ describe('checkForUpdate', () => {
   test('returns updateAvailable: false when current matches latest', async () => {
     const cache = {
       latestVersion: '0.4.0',
-      releaseUrl: 'https://github.com/coleam00/Archon/releases/tag/v0.4.0',
+      releaseUrl: 'https://github.com/Codagent-AI/Archon/releases/tag/v0.4.0',
       checkedAt: Date.now(),
     };
     writeFileSync(join(testDir, 'update-check.json'), JSON.stringify(cache));
@@ -226,7 +284,7 @@ describe('checkForUpdate', () => {
   test('fetches when cache is stale', async () => {
     const staleCache = {
       latestVersion: '0.4.0',
-      releaseUrl: 'https://example.com',
+      releaseUrl: 'https://github.com/Codagent-AI/Archon/releases/tag/v0.5.0',
       checkedAt: Date.now() - 25 * 60 * 60 * 1000, // 25 hours ago
     };
     writeFileSync(join(testDir, 'update-check.json'), JSON.stringify(staleCache));
@@ -235,7 +293,7 @@ describe('checkForUpdate', () => {
       new Response(
         JSON.stringify({
           tag_name: 'v0.5.0',
-          html_url: 'https://github.com/coleam00/Archon/releases/tag/v0.5.0',
+          html_url: 'https://github.com/Codagent-AI/Archon/releases/tag/v0.5.0',
         }),
         { status: 200 }
       )
@@ -277,7 +335,7 @@ describe('getCachedUpdateCheck', () => {
   test('returns result from cache file', () => {
     const cache = {
       latestVersion: '0.5.0',
-      releaseUrl: 'https://example.com',
+      releaseUrl: 'https://github.com/Codagent-AI/Archon/releases/tag/v0.5.0',
       checkedAt: Date.now(),
     };
     writeFileSync(join(testDir, 'update-check.json'), JSON.stringify(cache));
@@ -295,7 +353,7 @@ describe('getCachedUpdateCheck', () => {
   test('returns null for stale cache', () => {
     const staleCache = {
       latestVersion: '0.5.0',
-      releaseUrl: 'https://example.com',
+      releaseUrl: 'https://github.com/Codagent-AI/Archon/releases/tag/v0.5.0',
       checkedAt: Date.now() - 25 * 60 * 60 * 1000, // 25 hours ago
     };
     writeFileSync(join(testDir, 'update-check.json'), JSON.stringify(staleCache));
@@ -303,7 +361,10 @@ describe('getCachedUpdateCheck', () => {
   });
 
   test('returns null when checkedAt is missing', () => {
-    const cache = { latestVersion: '0.5.0', releaseUrl: 'https://example.com' };
+    const cache = {
+      latestVersion: '0.5.0',
+      releaseUrl: 'https://github.com/Codagent-AI/Archon/releases/tag/v0.5.0',
+    };
     writeFileSync(join(testDir, 'update-check.json'), JSON.stringify(cache));
     expect(getCachedUpdateCheck('0.4.0')).toBeNull();
   });

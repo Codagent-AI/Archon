@@ -1,3 +1,4 @@
+import { FORK_REPO } from '@archon/paths/distribution';
 import {
   PR_VIEW_ANY_STATE,
   RESOLVE_SUBJECT,
@@ -91,7 +92,7 @@ export const githubPluginMetadata = {
   token_env: ['GH_TOKEN', 'GITHUB_TOKEN'],
   remedies: {
     unsupported_op:
-      '`archon plugin update coleam00/Archon/plugins/forge-github` installs the latest ' +
+      `\`archon plugin update ${FORK_REPO}/plugins/forge-github\` installs the latest ` +
       'released plugin, which may not support this operation either.',
     // Per-user GitHub mode scrubs the shared token from a run started by a user who has
     // not connected their own identity, so a shared `GH_TOKEN` cannot fix that refusal.

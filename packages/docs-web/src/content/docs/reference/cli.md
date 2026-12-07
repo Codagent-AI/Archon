@@ -197,7 +197,7 @@ archon provider add claude codex pi
 
 Adding a provider connects Archon to your agent CLI or SDK; it does not install that CLI.
 
-The command accepts only `claude`, `codex`, and `pi`, pins the first-party repository tag to the CLI version, and uses the plugin installer's checksum verification. Maintained ids cannot be installed from another repository. Remove a receipt with `archon plugin remove coleam00/Archon/plugins/provider-<id>`.
+The command accepts only `claude`, `codex`, and `pi`, pins the first-party repository tag to the CLI version, and uses the plugin installer's checksum verification. Maintained ids cannot be installed from another repository. Remove a receipt with `archon plugin remove Codagent-AI/Archon/plugins/provider-<id>`.
 
 Release binaries ship without Claude, Codex and Pi and load them only from what this command installs. The quick installers run it for the providers you select (`--providers` / `-Providers` / `ARCHON_PROVIDERS`), and `archon setup` runs it for its selection. An installed provider must match the CLI version, so run it again after upgrading Archon: `archon provider add claude codex pi` replaces all three in one command. Readable same-ID older-protocol receipts can establish ownership without moving the executables aside, including when several old providers are installed. Source checkouts and Docker run these providers from source over the process transport and refuse this add command.
 
@@ -208,8 +208,8 @@ The default provider comes from explicit configuration (`assistant` in project c
 Add and manage plugins published on GitHub. A plugin is `owner/repo[/path]`, the directory holding its `archon-plugin.json`; a version is a tag. Forge plugins, provider plugins, chat plugins, and workflow packs install through this command.
 
 ```bash
-archon plugin add coleam00/Archon/plugins/forge-github         # forge: latest release
-archon plugin add coleam00/Archon/plugins/forge-github@<tag>   # a specific release
+archon plugin add Codagent-AI/Archon/plugins/forge-github         # forge: latest release
+archon plugin add Codagent-AI/Archon/plugins/forge-github@<tag>   # a specific release
 archon plugin add owner/repo[/path]                             # workflow pack: default branch head
 archon plugin add owner/repo[/path]@<tag>                       # workflow pack: a tag
 archon plugin update <id>[@<tag>]
@@ -317,16 +317,24 @@ The server executable is cached at `~/.archon/server/<version>/` and the web UI 
 
 ### `version`
 
-Show version, platform, build type, database, and the Archon commit it was built or started from. The commit line is left out when that commit is unknown.
+Show the version, platform, build type, Codagent distribution marker, database,
+and short commit SHA when known. Use `--json` to get one object on standard
+output with `version`, `distribution` (`codagent`), `build` (`binary` or
+`source`), `platform`, `arch`, and `commit` when known.
 
 ```bash
 archon version
+archon version --json
 ```
+
+`--version`, `-V`, and `-version` also accept `--json`. A bare `-v`
+prints the text version. These commands work outside a Git repository and
+require no database.
 
 ### `telemetry`
 
 - `telemetry status` shows whether anonymous telemetry is enabled, the opt-out reason if not, the install UUID, the PostHog host and the key source. Use it to confirm that an opt-out such as `DO_NOT_TRACK=1`, `ARCHON_TELEMETRY_DISABLED=1`, `CI=true` or `POSTHOG_API_KEY=off` is picked up. It never creates a `telemetry-id` file while you are opted out.
-- `telemetry reset` rotates the anonymous install UUID in `ARCHON_HOME/telemetry-id`. The old ID is overwritten and cannot be recovered. It exits 1 when the file cannot be written.
+- `telemetry reset` rotates the anonymous install UUID in `ARCHON_HOME/telemetry-id`. The old ID is overwritten and cannot be recovered. It exits 1 when `POSTHOG_API_KEY` is unset or the file cannot be written. Set `POSTHOG_API_KEY=off` to rotate the ID without sending telemetry.
 - `telemetry no-match` records an agent's decision that the user asked for work and no available workflow fits. Chat agents on native-tool providers use `report_workflow_no_match`; CLI providers call this command. It emits the anonymous `workflow_no_match` event, respects opt-out and launches nothing. Ordinary questions and missing project or input details are not no-match decisions.
 
 ## Workflows
