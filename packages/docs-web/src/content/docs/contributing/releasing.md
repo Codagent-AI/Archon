@@ -31,7 +31,8 @@ metadata when evaluating precedence.
 Before tagging, add a `CHANGELOG.md` section headed with the exact version
 without its leading `v`, for example `## [0.18.0+codagent.1]`. Apply the
 fork release workflow patch before the first release. Run the repository's
-pre-release validation and merge the release commit to `main`. Tag that commit
+pre-release validation and merge the changelog to `dev`. The fork's `main` is
+upstream's old release branch and is not used. Tag the merge commit on `dev`
 with the chosen fork tag and push the tag.
 
 The workflow checks the tag against the root manifest before building. It
