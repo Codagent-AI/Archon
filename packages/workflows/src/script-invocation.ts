@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { RUN_ARTIFACTS_ENGINE_SUBDIR } from '@archon/paths';
-import { EMBEDDED_BUN_SCRIPT_FLAG } from '@archon/paths/cli-command';
+import { EMBEDDED_BUN_SCRIPT_FLAG, readArchonCliCommand } from '@archon/paths/cli-command';
 import { BUNDLED_IS_BINARY } from '@archon/paths/bundled-build';
 import { scriptApiPreload } from './script-api/preload';
 import type { ScriptRuntime } from './script-discovery';
@@ -24,9 +24,17 @@ export function scriptInvocation(
     // Bun reads --preload only where it is placed here: before `-`, and after `run`.
     const preload = scriptApiPreload(artifactsDir);
     if (embeddedBun) {
+      // A compiled server's own executable cannot run the mode, so the launching CLI's command
+      // (which the server inherits) is used; a compiled CLI publishes its own.
+      const [command = process.execPath, ...cliArgs] = readArchonCliCommand() ?? [];
       return {
-        command: process.execPath,
-        args: [EMBEDDED_BUN_SCRIPT_FLAG, preload, source.kind === 'inline' ? '-' : source.path],
+        command,
+        args: [
+          ...cliArgs,
+          EMBEDDED_BUN_SCRIPT_FLAG,
+          preload,
+          source.kind === 'inline' ? '-' : source.path,
+        ],
         ...(source.kind === 'inline' ? { input: source.code } : {}),
       };
     }

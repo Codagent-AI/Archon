@@ -19,15 +19,22 @@ afterAll(() => {
 });
 
 /** Starts the entry as a compiled Archon would (it autoloads no .env), in the Bun running this test. */
-function run(script: string, options: { cwd?: string; input?: string; env?: NodeJS.ProcessEnv } = {}) {
+function run(
+  script: string,
+  options: { cwd?: string; input?: string; env?: NodeJS.ProcessEnv } = {}
+) {
   const dir = tempRoot();
   const preload = scriptApiPreload(dir);
-  return spawnSync(process.execPath, ['--no-env-file', ENTRY, EMBEDDED_BUN_SCRIPT_FLAG, preload, script], {
-    cwd: options.cwd ?? dir,
-    input: options.input,
-    env: options.env ?? process.env,
-    encoding: 'utf8',
-  });
+  return spawnSync(
+    process.execPath,
+    ['--no-env-file', ENTRY, EMBEDDED_BUN_SCRIPT_FLAG, preload, script],
+    {
+      cwd: options.cwd ?? dir,
+      input: options.input,
+      env: options.env ?? process.env,
+      encoding: 'utf8',
+    }
+  );
 }
 
 test('a named script runs with the archon:script module and none of the CLI around it', () => {
@@ -68,6 +75,26 @@ test('work the script left pending still finishes before the process ends', () =
   const dir = tempRoot();
   writeFileSync(join(dir, 'late.ts'), 'setTimeout(() => console.log("late"), 100);');
   expect(run(join(dir, 'late.ts')).stdout.trim()).toBe('late');
+});
+
+test('a script sees itself as the main module, as under bun run', () => {
+  const dir = tempRoot();
+  writeFileSync(join(dir, 'main.ts'), 'if (import.meta.main) console.log("main");');
+  expect(run(join(dir, 'main.ts')).stdout.trim()).toBe('main');
+  expect(
+    run('-', { input: 'if (import.meta.main) console.log("inline main");' }).stdout.trim()
+  ).toBe('inline main');
+});
+
+test('an exit code set early waits for pending work, and an inline script that exits leaves no file', () => {
+  const before = readdirSync(tmpdir()).filter(name => name.startsWith('archon-script-'));
+  const late = run('-', {
+    input: 'process.exitCode = 4; setTimeout(() => console.log("late"), 100);',
+  });
+  expect(late.status).toBe(4);
+  expect(late.stdout.trim()).toBe('late');
+  expect(run('-', { input: 'process.exit(5);' }).status).toBe(5);
+  expect(readdirSync(tmpdir()).filter(name => name.startsWith('archon-script-'))).toEqual(before);
 });
 
 test('the script starts with the environment it was given, not the CLI repository env', () => {

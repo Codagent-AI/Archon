@@ -48,11 +48,36 @@ test('an embedded Bun runs the script in this executable, through argv only', ()
     args: [EMBEDDED_BUN_SCRIPT_FLAG, expect.stringMatching(/preload-.*\.ts$/), '-'],
     input: 'console.log(1)',
   });
-  const named = scriptInvocation('bun', { kind: 'file', path: '/scripts/job.ts' }, [], artifactsDir, true);
+  const named = scriptInvocation(
+    'bun',
+    { kind: 'file', path: '/scripts/job.ts' },
+    [],
+    artifactsDir,
+    true
+  );
   expect(named).toEqual({
     command: process.execPath,
     args: [EMBEDDED_BUN_SCRIPT_FLAG, inline.args[1], '/scripts/job.ts'],
   });
+});
+
+test('the embedded Bun runs through the launching CLI command a compiled server inherits', () => {
+  const saved = process.env.ARCHON_CLI_COMMAND;
+  process.env.ARCHON_CLI_COMMAND = JSON.stringify(['/opt/archon']);
+  try {
+    const named = scriptInvocation(
+      'bun',
+      { kind: 'file', path: '/scripts/job.ts' },
+      [],
+      artifacts(),
+      true
+    );
+    expect(named.command).toBe('/opt/archon');
+    expect(named.args[0]).toBe(EMBEDDED_BUN_SCRIPT_FLAG);
+  } finally {
+    if (saved === undefined) delete process.env.ARCHON_CLI_COMMAND;
+    else process.env.ARCHON_CLI_COMMAND = saved;
+  }
 });
 
 test('uv never runs in the embedded Bun', () => {
