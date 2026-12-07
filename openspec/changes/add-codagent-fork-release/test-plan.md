@@ -52,7 +52,7 @@ No new automated end-to-end test is warranted. A real release needs a tag, the w
 - Off limits: pushing a tag, creating a release, pushing `.github/workflows/` files, the user's own `~/.archon`, the server on port 3090, and any other session's processes.
 - Permitted substitutes: none for the build. The download and release steps are not run, and HUMAN-1 covers them.
 - Checks in the container: `archon version` and `version --json` show the distribution, the full version and `binary`; a command with no `POSTHOG_API_KEY` leaves no telemetry file in the home; `install.sh` with `VERSION` set prints the fork's URLs before it fails to download.
-- Known risk areas: the `+` in a tag in a GitHub URL and a git ref; the release workflow's other jobs on a fork tag; a partial mock of `@archon/paths` that hides the new constants.
+- Known risk areas: the `+` in a tag, probed on GitHub and passing, but not yet with the real assets; the release workflow's other jobs on a fork tag; a partial mock of `@archon/paths` that hides the new constants.
 
 ## Human-Only Testing
 

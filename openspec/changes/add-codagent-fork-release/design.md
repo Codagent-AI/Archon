@@ -90,7 +90,7 @@ See proposal.md for why. The relevant current state of the fork, at `dev`:
 
 ## Risks / Trade-offs
 
-- **GitHub and the `+` in a tag.** Release asset URLs, the `releases/latest` redirect and a git ref containing `+` are expected to work. A probe in a throwaway repository is planned before implementation, and the first release confirms it. If it fails, the version form changes and the change is redone for it.
+- **GitHub and the `+` in a tag.** Probed on December 6 in a throwaway public repository with the tag `v0.0.1+codagent.1`. The release was final and `releases/latest` resolved to it. Asset downloads worked with `+` and with `%2B`, and through `releases/latest/download`. The `releases/latest` redirect carried a literal `+`, which `latestReleaseTag` accepts. `git ls-remote` and `git fetch` of the tag worked. The first release confirms it for the real assets.
 - **The first release needs the embedded-bun change.** The release works without it, but the setup plugin cannot use it until the pack's script steps run on the binary's own bun. HUMAN-1 checks it.
 - **The patch depends on the maintainer.** Until the workflow edits are applied, a tagged release fails its smoke test. The change is not done until the first release succeeds.
 - **Release notes.** With no `CHANGELOG.md` section, GitHub's generated notes for a first fork tag may list the whole history. The release steps add the section first.
