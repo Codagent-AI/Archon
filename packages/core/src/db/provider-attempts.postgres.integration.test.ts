@@ -10,12 +10,10 @@
  * and drops its own scratch database; the database named in the URL is only used to
  * reach the server.
  */
-import * as distribution from '@archon/paths/distribution';
 import { describe, test, expect, beforeAll, afterAll, mock } from 'bun:test';
 import type { Pool as PgPool } from 'pg';
 
 mock.module('@archon/paths', () => ({
-  ...distribution,
   BUNDLED_IS_BINARY: false,
   createLogger: () => ({
     info() {},

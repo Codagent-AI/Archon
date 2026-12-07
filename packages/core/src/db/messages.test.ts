@@ -1,5 +1,4 @@
 // @archon-test-isolated
-import * as distribution from '@archon/paths/distribution';
 import { mock, describe, test, expect, beforeEach } from 'bun:test';
 import { createMockQuery, createQueryResult, mockPostgresDialect } from '../test/mocks/database';
 import type { MessageRow } from './messages';
@@ -19,7 +18,6 @@ mock.module('./connection', () => ({
 
 // Mock @archon/paths to avoid lazy logger initialization issues in tests
 mock.module('@archon/paths', () => ({
-  ...distribution,
   createLogger: mock(() => ({
     fatal: mock(() => undefined),
     error: mock(() => undefined),

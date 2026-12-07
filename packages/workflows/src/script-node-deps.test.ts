@@ -6,7 +6,6 @@
  * without actually running uv/bun, and are isolated from dag-executor.test.ts
  * to avoid mock.module() pollution.
  */
-import * as distribution from '@archon/paths/distribution';
 import { providerRegistry } from '@archon/providers';
 import { settlingProvider } from './test-settling-provider';
 import type { CheckoutObservation } from './schemas/checkout-observation';
@@ -41,7 +40,6 @@ const mockLogger = {
   child: mock(() => mockLogger),
 };
 mock.module('@archon/paths', () => ({
-  ...distribution,
   createLogger: mock(() => mockLogger),
   getCommandFolderSearchPaths: (folder?: string) => {
     const paths = ['.archon/commands'];

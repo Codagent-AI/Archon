@@ -50,7 +50,7 @@ None.
 
 ## Impact
 
-- `packages/paths`: a new leaf module with the constants, exported from `package.json` and the barrel; `update-check.ts`; `telemetry-consent.ts`.
+- `packages/paths`: a new leaf module with the constants, exposed through the `@archon/paths/distribution` subpath; `update-check.ts`; `telemetry-consent.ts`.
 - `packages/cli/src/commands/serve.ts`, `version.ts`, `setup.ts`, `setup-platforms.ts`, `plugin-source.ts`, `plugin-binary.ts`, `image-chat-plugin.ts`; `packages/cli/src/help-table/` and `help.test.ts`; `packages/cli/src/run-cli.ts` and `routes/commands.ts`.
 - `packages/plugin-manifest/src/index.ts` and the code and tests that use `FIRST_PARTY_PLUGIN_REPO`.
 - `packages/adapters/src/retired-adapters.ts` and `forge/github/operations.ts`; `packages/web/src/experiments/console/components/UpdateBanner.tsx`.

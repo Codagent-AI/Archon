@@ -1,11 +1,7 @@
 // @archon-test-isolated
-import * as distribution from '@archon/paths/distribution';
 import { describe, expect, mock, test } from 'bun:test';
 const warn = mock(() => undefined);
-mock.module('@archon/paths', () => ({
-  ...distribution,
-  createLogger: () => ({ warn }),
-}));
+mock.module('@archon/paths', () => ({ createLogger: () => ({ warn }) }));
 import { planEndTurn, isEndTurnRequested } from './end-turn-request';
 const { createRunToolCallAttention } = await import('./tool-call-attention');
 import { runAttention, type ToolCallAttention, type WorkflowRun } from './schemas/workflow-run';

@@ -1,10 +1,3 @@
-export {
-  DISTRIBUTION,
-  FORK_INSTALL_URL,
-  FORK_RELEASES_URL,
-  FORK_REPO,
-  UPSTREAM_REPO,
-} from './distribution';
 // Home and workspace paths
 export {
   expandTilde,

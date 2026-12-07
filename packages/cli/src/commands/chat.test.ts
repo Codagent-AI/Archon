@@ -1,7 +1,6 @@
 /**
  * Tests for the CLI chat command
  */
-import * as distribution from '@archon/paths/distribution';
 import { describe, test, expect, mock, beforeEach } from 'bun:test';
 import type { handleMessage } from '@archon/core';
 
@@ -20,7 +19,6 @@ const mockLogger = {
 };
 
 mock.module('@archon/paths', () => ({
-  ...distribution,
   createLogger: mock(() => mockLogger),
 }));
 

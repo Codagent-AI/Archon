@@ -1,4 +1,3 @@
-import * as distribution from '@archon/paths/distribution';
 import * as containerSpawnModule from './container-spawn';
 import * as sessionSpendReader from './session-spend-reader';
 import { overStreams } from '../test/plugin';
@@ -20,7 +19,6 @@ const tempRoots = trackTempRoots();
 
 const mockLogger = createMockLogger();
 mock.module('@archon/paths', () => ({
-  ...distribution,
   BUNDLED_VERSION: 'test',
   createLogger: mock(() => mockLogger),
 }));

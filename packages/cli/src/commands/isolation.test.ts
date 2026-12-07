@@ -1,7 +1,6 @@
 /**
  * Tests for isolation commands (complete, cleanup, cleanup-merged)
  */
-import * as distribution from '@archon/paths/distribution';
 import { describe, it, expect, beforeEach, afterEach, mock, spyOn } from 'bun:test';
 import {
   ISOLATION_PROVIDER_TYPES,
@@ -62,7 +61,6 @@ const mockLogger = {
 };
 
 mock.module('@archon/paths', () => ({
-  ...distribution,
   createLogger: mock(() => mockLogger),
 }));
 

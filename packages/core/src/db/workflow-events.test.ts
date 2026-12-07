@@ -1,5 +1,4 @@
 // @archon-test-isolated
-import * as distribution from '@archon/paths/distribution';
 import { mock, describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import { createMockLogger } from '../test/mocks/logger';
 import { createMockQuery, createQueryResult, mockPostgresDialect } from '../test/mocks/database';
@@ -20,7 +19,6 @@ import { join } from 'node:path';
 // Mock logger to suppress noisy output during tests
 const mockLogger = createMockLogger();
 mock.module('@archon/paths', () => ({
-  ...distribution,
   createLogger: mock(() => mockLogger),
   getArchonHome: mock(() => '/home/test/.archon'),
   getArchonConfigPath: mock(() => '/home/test/.archon/config.yaml'),

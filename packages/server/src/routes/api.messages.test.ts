@@ -1,4 +1,3 @@
-import * as distribution from '@archon/paths/distribution';
 import { describe, test, expect, mock, beforeEach, spyOn } from 'bun:test';
 import { OpenAPIHono } from '@hono/zod-openapi';
 import type { ConversationLockManager, HandleMessageContext } from '@archon/core';
@@ -86,7 +85,6 @@ mock.module('@archon/core', () => ({
 }));
 
 mock.module('@archon/paths', () => ({
-  ...distribution,
   canonicalizeProjectPath: async (path: string) => path,
   createLogger: () => ({
     fatal: mock(() => undefined),

@@ -1,4 +1,3 @@
-import * as distribution from '@archon/paths/distribution';
 import { spyOn } from 'bun:test';
 import Ajv from 'ajv';
 import * as binaryResolver from './binary-resolver';
@@ -14,7 +13,6 @@ import { createMockLogger } from '../test/mocks/logger';
 
 const mockLogger = createMockLogger();
 mock.module('@archon/paths', () => ({
-  ...distribution,
   createLogger: mock(() => mockLogger),
   BUNDLED_IS_BINARY: false,
   BUNDLED_VERSION: 'test',

@@ -1,4 +1,3 @@
-import * as distribution from '@archon/paths/distribution';
 import { beginPiExtensionTurn } from '@archon/providers/pi/extension-error-broker';
 import { describe, expect, mock, spyOn, test } from 'bun:test';
 
@@ -16,7 +15,6 @@ const logger = {
   },
 };
 mock.module('@archon/paths', () => ({
-  ...distribution,
   BUNDLED_IS_BINARY: true,
   createLogger: () => logger,
   logArchonPaths: noop,

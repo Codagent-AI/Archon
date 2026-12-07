@@ -1,5 +1,4 @@
 // @archon-test-isolated
-import * as distribution from '@archon/paths/distribution';
 import { describe, test, expect, mock, beforeEach } from 'bun:test';
 
 // Mock @archon/git before importing the module under test
@@ -16,7 +15,6 @@ mock.module('@archon/git', () => ({
 
 // Mock @archon/paths logger
 mock.module('@archon/paths', () => ({
-  ...distribution,
   createLogger: mock(() => ({
     fatal: mock(() => undefined),
     error: mock(() => undefined),

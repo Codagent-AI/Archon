@@ -1,4 +1,3 @@
-import * as distribution from '@archon/paths/distribution';
 import { describe, test, expect, mock, beforeEach, afterEach, spyOn } from 'bun:test';
 import { Hono, type Context } from 'hono';
 import { OpenAPIHono } from '@hono/zod-openapi';
@@ -94,7 +93,6 @@ mock.module('@archon/core', () => ({
 }));
 
 mock.module('@archon/paths', () => ({
-  ...distribution,
   canonicalizeProjectPath: async (path: string) => path,
   createLogger: () => mockLogger,
   getWorkflowFolderSearchPaths: mock(() => ['.archon/workflows']),

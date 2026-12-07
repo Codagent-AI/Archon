@@ -6,7 +6,6 @@
  * exports of a module that is already loaded, but a `const` export of one loaded later
  * keeps its real value.
  */
-import * as distribution from '@archon/paths/distribution';
 import { afterEach, beforeEach, mock } from 'bun:test';
 import { homedir } from 'os';
 import { join } from 'path';
@@ -19,7 +18,6 @@ import { clearConfigCache } from './config-loader';
 export const mockLogger = createMockLogger();
 export const archonHome = join(homedir(), '.archon');
 mock.module('@archon/paths', () => ({
-  ...distribution,
   createLogger: mock(() => mockLogger),
   getArchonHome: mock(() => archonHome),
   getArchonConfigPath: mock(() => join(archonHome, 'config.yaml')),

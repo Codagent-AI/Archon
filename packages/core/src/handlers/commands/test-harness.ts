@@ -10,7 +10,6 @@
  * Instead, we use spyOn for internal modules, which allows spying on specific functions
  * without replacing the entire module in the global cache.
  */
-import * as distribution from '@archon/paths/distribution';
 import type { RunActor } from '../../operations/run-authorization';
 import { expect, mock, spyOn } from 'bun:test';
 import {
@@ -565,7 +564,6 @@ mock.module('../../services/cleanup/merged-sweep', () => ({
 // Mock logger to suppress noisy output during tests
 export const mockLogger = createMockLogger();
 mock.module('@archon/paths', () => ({
-  ...distribution,
   captureApprovalResolved: () => undefined,
   createLogger: mock(() => mockLogger),
   getArchonWorkspacesPath: mock(() => '/home/test/.archon/workspaces'),

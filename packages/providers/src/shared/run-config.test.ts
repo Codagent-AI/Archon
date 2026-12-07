@@ -1,10 +1,8 @@
-import * as distribution from '@archon/paths/distribution';
 import { beforeEach, describe, expect, mock, test } from 'bun:test';
 import { z } from 'zod';
 
 const mockWarn = mock(() => undefined);
 mock.module('@archon/paths', () => ({
-  ...distribution,
   createLogger: mock(() => ({ warn: mockWarn })),
 }));
 

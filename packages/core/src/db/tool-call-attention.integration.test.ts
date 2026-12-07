@@ -1,5 +1,4 @@
 // @archon-test-isolated
-import * as distribution from '@archon/paths/distribution';
 import { removeTempTree } from '@archon/paths/test-utils';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,7 +7,6 @@ import { afterAll, describe, mock, test, expect } from 'bun:test';
 import { toolCallAttentionContract } from './tool-call-attention.contract';
 
 mock.module('@archon/paths', () => ({
-  ...distribution,
   BUNDLED_IS_BINARY: false,
   createLogger: () => ({ info() {}, warn() {}, error() {}, debug() {}, trace() {}, fatal() {} }),
   captureApprovalResolved: () => undefined,

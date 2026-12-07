@@ -4,7 +4,6 @@
  * Must run in its own bun test invocation because it mocks @archon/paths
  * with BUNDLED_IS_BINARY=true, which conflicts with other test files.
  */
-import * as distribution from '@archon/paths/distribution';
 import { describe, test, expect, mock, beforeEach, afterAll, afterEach, spyOn } from 'bun:test';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -51,7 +50,6 @@ const mockLogger = createMockLogger();
 
 // Mock @archon/paths with BUNDLED_IS_BINARY = true (binary mode)
 mock.module('@archon/paths', () => ({
-  ...distribution,
   createLogger: mock(() => mockLogger),
   BUNDLED_IS_BINARY: true,
 }));

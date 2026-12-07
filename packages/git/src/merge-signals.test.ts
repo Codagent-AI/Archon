@@ -6,7 +6,6 @@
  * of more than one commit looks unmerged to both, and `git cherry` refuses a branch ref
  * that no longer exists. Cleanup's decision order is built on those two facts (#3471).
  */
-import * as distribution from '@archon/paths/distribution';
 import { describe, expect, mock, test } from 'bun:test';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -24,10 +23,7 @@ const silentLogger = {
   trace: mock(() => undefined),
   child: mock(() => silentLogger),
 };
-mock.module('@archon/paths', () => ({
-  ...distribution,
-  createLogger: mock(() => silentLogger),
-}));
+mock.module('@archon/paths', () => ({ createLogger: mock(() => silentLogger) }));
 
 import {
   countCommitsNotReachedBy,

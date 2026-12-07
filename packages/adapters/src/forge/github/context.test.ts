@@ -15,7 +15,6 @@
  * The package-cwd test preload checks its own temporary ARCHON_HOME after each
  * test (src/test/no-archon-home-writes.ts).
  */
-import * as distribution from '@archon/paths/distribution';
 import { describe, test, expect, mock, spyOn, beforeEach, afterEach, afterAll } from 'bun:test';
 import { createHmac } from 'crypto';
 
@@ -37,7 +36,6 @@ const mockLogger = {
   level: 'info',
 };
 mock.module('@archon/paths', () => ({
-  ...distribution,
   createLogger: mock(() => mockLogger),
 }));
 

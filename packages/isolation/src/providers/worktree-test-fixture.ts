@@ -6,7 +6,6 @@
  * `testGroups` entry in package.json with nothing else. Call `resetWorktreeMocks`
  * in a `beforeEach`: it restores the defaults below and drops every recorded call.
  */
-import * as distribution from '@archon/paths/distribution';
 import { mock, spyOn } from 'bun:test';
 import { join, relative } from 'node:path';
 import * as git from '@archon/git';
@@ -29,7 +28,6 @@ const {
 } = await import('@archon/paths');
 
 mock.module('@archon/paths', () => ({
-  ...distribution,
   createLogger: () => ({
     fatal: () => undefined,
     error: () => undefined,

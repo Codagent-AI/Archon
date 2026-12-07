@@ -1,5 +1,4 @@
 // @archon-test-isolated
-import * as distribution from '@archon/paths/distribution';
 import { describe, test, expect, mock, beforeEach } from 'bun:test';
 import { hostname } from 'node:os';
 import type { WorkflowRun } from '@archon/workflows/schemas/workflow-run';
@@ -26,7 +25,6 @@ const mockLogger = {
   trace: mock(() => undefined),
 };
 mock.module('@archon/paths', () => ({
-  ...distribution,
   createLogger: mock(() => mockLogger),
 }));
 

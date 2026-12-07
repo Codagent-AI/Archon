@@ -5,7 +5,6 @@
  * Separate file because mock.module('@archon/paths') with BUNDLED_IS_BINARY=true
  * conflicts with provider.test.ts, which mocks it as a source install.
  */
-import * as distribution from '@archon/paths/distribution';
 import { describe, test, expect, mock } from 'bun:test';
 import { mkdtemp, mkdir, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
@@ -14,7 +13,6 @@ import { createMockLogger } from '../test/mocks/logger';
 
 let archonHome = '';
 mock.module('@archon/paths', () => ({
-  ...distribution,
   createLogger: mock(() => createMockLogger()),
   BUNDLED_IS_BINARY: true,
   BUNDLED_VERSION: 'test',

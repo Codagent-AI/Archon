@@ -1,5 +1,4 @@
 // @archon-test-isolated
-import * as distribution from '@archon/paths/distribution';
 import { WorkflowExecutionHandoffError } from './engine-port';
 /**
  * Wires the shared `IWorkflowEngine` contract-test suite
@@ -37,7 +36,6 @@ const mockLogger = {
 };
 
 mock.module('@archon/paths', () => ({
-  ...distribution,
   createLogger: mock(() => mockLogger),
   parseOwnerRepo: mock(() => null),
   resolveRepoProjectIdentity: mock(() => null),

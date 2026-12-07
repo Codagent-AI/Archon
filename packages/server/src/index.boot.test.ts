@@ -1,4 +1,3 @@
-import * as distribution from '@archon/paths/distribution';
 import { mkdir, mkdtemp, writeFile, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { hostname, tmpdir } from 'node:os';
@@ -133,7 +132,6 @@ const logger: TestLogger = {
 };
 
 mock.module('@archon/paths', () => ({
-  ...distribution,
   BUNDLED_IS_BINARY: false,
   getArchonEnvPath: (): string => '/tmp/.archon/.env',
   getPluginsPath: (): string => pluginsDir,

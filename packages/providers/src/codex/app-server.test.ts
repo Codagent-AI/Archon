@@ -1,4 +1,3 @@
-import * as distribution from '@archon/paths/distribution';
 import { describe, test, expect, mock, spyOn } from 'bun:test';
 import { EventEmitter } from 'events';
 import { PassThrough } from 'stream';
@@ -8,7 +7,6 @@ import * as pluginProcess from '@archon/paths/plugin-process';
 
 const log = createMockLogger();
 mock.module('@archon/paths', () => ({
-  ...distribution,
   createLogger: mock(() => log),
 }));
 

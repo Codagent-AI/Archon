@@ -30,6 +30,8 @@
 - Rationale: The existing publisher backs up prior files and restores them when publication fails. Passing the obsolete receipt through it keeps acquisition and probe failures from stranding the prior install.
 - What breaks if wrong: A failed replacement could leave a stock executable without its receipt or leave conflicting receipts for the same executable.
 - Evidence: `plugin-current.log`.
+- Settled in review round 1. Kept the stock receipt replacement and its rollback behavior.
+
 
 ## DECIDE-4: Implementation — Workflow patch handoff
 
@@ -74,6 +76,8 @@
 - Rationale: The unset-key refusal covers the literal default requirement and preserves explicit local ID rotation with an opt-out value.
 - What breaks if wrong: Reset could create an ID on a default install, or an operator could lose the ability to rotate it privately.
 - Evidence: `telemetry-cli.log`.
+- Settled in review round 1. Kept the no-key reset refusal and the explicit opt-out reset.
+
 
 ## DECIDE-8: Implementation — Distribution constants in partial paths mocks
 
@@ -85,6 +89,8 @@
 - Rationale: The leaf exports are immutable data. Including them explicitly keeps the prior mock behavior and avoids copying the values or introducing unrelated real implementations.
 - What breaks if wrong: The repository check could reject the new API, or tests could start exercising unrelated real I/O.
 - Evidence: `tier-2-check-changed.log` identifies the affected mocks. `lint.log` and `mock-targeted-summary.log` record post-fix verification.
+- Settled in review round 1. Removed the root re-export and restored the mock-only edits. The distribution subpath still owns the constants, and the fork distribution requirements and operator behavior are unchanged. Evidence is in `review-round-2-leaf-export.log`, `review-round-2-restored-mocks.log`, and `review-round-2-lint.log`.
+
 
 ## DECIDE-9: Audit — Older-protocol stock provider receipts
 

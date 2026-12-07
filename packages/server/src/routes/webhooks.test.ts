@@ -3,7 +3,6 @@
  * signature, X-GitHub-Delivery GUID, and X-GitHub-Event type into
  * GitHubAdapter.receiveWebhook().
  */
-import * as distribution from '@archon/paths/distribution';
 import { describe, test, expect, mock, beforeEach } from 'bun:test';
 import { createHmac } from 'node:crypto';
 import createGitHubWebhookSource from '@archon/adapters/forge/github-source-plugin';
@@ -23,7 +22,6 @@ const mockLogger = {
   }),
 };
 mock.module('@archon/paths', () => ({
-  ...distribution,
   createLogger: mock(() => mockLogger),
 }));
 

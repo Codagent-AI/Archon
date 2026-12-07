@@ -6,7 +6,6 @@
  * message handling: if resolveUserId ever rethrows, the entire conversation
  * silently stops being processed. Regressions here are catastrophic.
  */
-import * as distribution from '@archon/paths/distribution';
 import { mock, describe, test, expect, beforeEach } from 'bun:test';
 
 // Mute the server logger so test output stays readable.
@@ -25,7 +24,6 @@ const mockLogger = {
   level: 'info',
 };
 mock.module('@archon/paths', () => ({
-  ...distribution,
   createLogger: () => mockLogger,
   // Other paths exports the server might pull in transitively
   logArchonPaths: mock(() => undefined),

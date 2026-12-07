@@ -2,12 +2,10 @@
  * Tests for the Codex binary resolver in dev mode (BUNDLED_IS_BINARY=false).
  * Separate file because binary-mode tests mock BUNDLED_IS_BINARY=true.
  */
-import * as distribution from '@archon/paths/distribution';
 import { afterEach, beforeEach, describe, test, expect, mock, spyOn } from 'bun:test';
 import { createMockLogger } from '../test/mocks/logger';
 
 mock.module('@archon/paths', () => ({
-  ...distribution,
   createLogger: mock(() => createMockLogger()),
   BUNDLED_IS_BINARY: false,
   getArchonHome: mock(() => '/tmp/test-archon-home'),

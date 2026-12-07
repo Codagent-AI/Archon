@@ -6,7 +6,6 @@
  * implementation. `installCredentialHelper` is stubbed for the whole file: its
  * real implementation writes into `~/.archon/bin/` (#2305).
  */
-import * as distribution from '@archon/paths/distribution';
 import { afterAll, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import { resolveGitHubTokenFromEnv } from '@archon/core';
 import { randomUUID } from 'node:crypto';
@@ -31,7 +30,6 @@ const mockLogger = {
 };
 const paths = await import('@archon/paths');
 mock.module('@archon/paths', () => ({
-  ...distribution,
   createLogger: mock(() => mockLogger),
   getProjectSourcePath: mock(
     (owner: string, repo: string) => `/tmp/test-workspaces/${owner}/${repo}/source`

@@ -1,5 +1,4 @@
 // @archon-test-isolated
-import * as distribution from '@archon/paths/distribution';
 import type * as WorkflowRunSource from '@archon/workflows/run-source';
 import { testRunOwnerLease } from '@archon/workflows/store-conformance';
 import type { RunActor } from '../operations/run-authorization';
@@ -58,7 +57,6 @@ async function canonicalizeForTest(p: string): Promise<string> {
 const { getProjectStoragePaths, resolveProjectStorageKey } = await import('@archon/paths');
 const mockCanonicalizeProjectPath = mock(canonicalizeForTest);
 mock.module('@archon/paths', () => ({
-  ...distribution,
   canonicalizeProjectPath: mockCanonicalizeProjectPath,
   getProjectStoragePaths,
   resolveProjectStorageKey,

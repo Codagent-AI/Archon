@@ -2,7 +2,6 @@
  * Shared run-route test scaffolding. Import this before anything reads its module mocks;
  * use the setters for the auth session and ARCHON_HOME.
  */
-import * as distribution from '@archon/paths/distribution';
 import type { AttentionRead } from '@archon/workflows/schemas/attention-degraded';
 import { mock, beforeAll } from 'bun:test';
 import { join, relative, sep } from 'path';
@@ -32,6 +31,10 @@ beforeAll(async (): Promise<void> => {
   registerBuiltinProviders();
   registerCommunityProviders();
 });
+
+// ---------------------------------------------------------------------------
+// Mock setup — must be before dynamic imports of mocked modules
+// ---------------------------------------------------------------------------
 
 let sessionUserId: string | undefined;
 let requireRunIdentity = false;
@@ -273,7 +276,6 @@ function storagePathsForRootFake(root: string): {
 
 export const mockCaptureApprovalResolved = mock(() => undefined);
 mock.module('@archon/paths', () => ({
-  ...distribution,
   canonicalizeProjectPath: async (path: string) => path,
   captureApprovalResolved: mockCaptureApprovalResolved,
   createLogger: () => ({

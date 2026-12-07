@@ -1,9 +1,7 @@
-import * as distribution from '@archon/paths/distribution';
 import { describe, expect, mock, test } from 'bun:test';
 import type { Codebase } from '@archon/core';
 
 mock.module('@archon/paths', () => ({
-  ...distribution,
   getProjectSourcePath: mock(
     (owner: string, repo: string) => `/tmp/test-workspaces/${owner}/${repo}/source`
   ),

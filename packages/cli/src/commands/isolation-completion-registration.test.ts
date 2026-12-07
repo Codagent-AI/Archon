@@ -1,5 +1,4 @@
 // @archon-test-isolated
-import * as distribution from '@archon/paths/distribution';
 import { afterAll, afterEach, beforeEach, expect, it, mock, spyOn } from 'bun:test';
 import type { IsolationEnvironmentRow, IIsolationProvider } from '@archon/isolation';
 import type * as Git from '@archon/git';
@@ -116,10 +115,7 @@ mock.module('@archon/core/operations/isolation-operations', () => ({
 }));
 mock.module('@archon/core', () => ({ loadRepoConfig: async () => ({}) }));
 mock.module('@archon/core/config/config-loader', () => ({ loadRepoConfig: async () => ({}) }));
-mock.module('@archon/paths', () => ({
-  ...distribution,
-  createLogger: () => createMockLogger(),
-}));
+mock.module('@archon/paths', () => ({ createLogger: () => createMockLogger() }));
 
 const { setPlatformPolicies, clearPlatformPolicies } = await import(
   '@archon/core/platforms/registry'

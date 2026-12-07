@@ -1,4 +1,3 @@
-import * as distribution from '@archon/paths/distribution';
 import { mkdir, mkdtemp, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -194,7 +193,6 @@ mock.module('@archon/core', () => ({
 }));
 
 mock.module('@archon/paths', () => ({
-  ...distribution,
   canonicalizeProjectPath: async (path: string) => path,
   createLogger: noopLogger,
   getWorkflowFolderSearchPaths: mock(() => ['.archon/workflows']),
