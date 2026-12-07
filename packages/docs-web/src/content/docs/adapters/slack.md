@@ -137,17 +137,17 @@ The plugin reads them from the environment the server starts it with. If either 
 
 ## Step 7: Install the Slack Plugin
 
-With the release binary or Homebrew:
+With the release binary:
 
 ```bash
-archon plugin add coleam00/Archon/plugins/chat-slack
+archon plugin add Codagent-AI/Archon/plugins/chat-slack
 ```
 
-In a source checkout, run `bun run cli plugin add coleam00/Archon/plugins/chat-slack`.
+In a source checkout, run `bun run cli plugin add Codagent-AI/Archon/plugins/chat-slack`.
 
 In Docker, restart the container with its tokens configured. The image-provided release installs offline before the server starts, writes a verified receipt to `/.archon/plugins`, and logs why it was provisioned. No manual install is needed. A valid installed Slack plugin is retained at its current version. See [Building the image](/deployment/docker/#building-the-image) for the release pin and build args.
 
-Without a tag, manual `plugin add` installs the latest release. Restart the server; Slack appears in `/api/health` once the plugin connects. Keep the plugin current with `archon plugin update coleam00/Archon/plugins/chat-slack`, and remove it with `archon plugin remove coleam00/Archon/plugins/chat-slack`. In Docker, remove Slack tokens from every effective env source as well, or the image plugin is reinstalled on restart. Outside Docker, removal followed by a restart keeps Slack off. See [`archon plugin`](/reference/cli/#plugin).
+Without a tag, manual `plugin add` installs the latest release. Restart the server; Slack appears in `/api/health` once the plugin connects. Keep the plugin current with `archon plugin update Codagent-AI/Archon/plugins/chat-slack`, and remove it with `archon plugin remove Codagent-AI/Archon/plugins/chat-slack`. In Docker, remove Slack tokens from every effective env source as well, or the image plugin is reinstalled on restart. Outside Docker, removal followed by a restart keeps Slack off. See [`archon plugin`](/reference/cli/#plugin).
 
 ## Step 8: Invite Bot to Channel
 
@@ -181,7 +181,7 @@ Select a registered project by posting `@your-bot /setproject <name>` in the tar
 
 Slack registers `/archon` and `/archon-workflow`, not raw `/setproject` or `/register-project` slash commands. `/archon <message>` creates a new thread; use an @mention in the existing thread to scope that conversation.
 
-Once scoped, the assistant launches and manages runs through its native tools (Claude, Codex, Pi) or the existing CLI (Copilot/OpenCode). CLI launches are detached and headless, use CLI identity and return a run ID for inspection; they do not deliver progress or results to the originating chat. See [Deprecated providers](/getting-started/ai-assistants/#deprecated-providers).
+Once scoped, the assistant launches and manages runs through its native tools (Claude, Codex, Pi). See [Chat tools](/getting-started/ai-assistants/#chat-tools).
 
 ### @Mention in Channels
 
@@ -267,7 +267,7 @@ keeps the platform id `slack`.
 
 ### Bot Doesn't Respond
 
-1. Check that the plugin is installed: `archon plugin list` shows `coleam00/Archon/plugins/chat-slack`
+1. Check that the plugin is installed: `archon plugin list` shows `Codagent-AI/Archon/plugins/chat-slack`
 2. Check that Socket Mode is enabled
 3. Verify both tokens are correct in `.env`, then check the server log for `chat.bundled_adapter_retired` or a plugin start failure
 4. Ensure the bot is invited to the channel

@@ -17,6 +17,11 @@ export const K = {
     `workflow:${encodeURIComponent(cwd)}:${encodeURIComponent(name)}`,
   worktrees: (projectId: string): string => `worktrees:${projectId}`,
   runsAttention: 'runs:attention' as const,
+  /**
+   * One project's attention list as the server selects it; under `runs:attention`, so whatever
+   * refetches the install's list refetches it too.
+   */
+  projectAttention: (projectId: string): string => `runs:attention:project:${projectId}`,
   /** How many things wait on the operator, for the rail; only the attention stream refetches it. */
   needsYouCount: 'needs-you:count' as const,
   /**
@@ -42,6 +47,7 @@ export const K = {
   run: (id: string): string => `run:${id}`,
   metrics: (scope: Scope, since: string): string => `metrics:${scopeKey(scope)}:${since}`,
   metricViews: (scope: Scope): string => `metric-views:${scopeKey(scope)}`,
+  projectForge: (projectId: string): string => `project-forge:${projectId}`,
   messages: (conversationId: string): string => `messages:${conversationId}`,
   conversations: (projectId: string): string => `conversations:${projectId}`,
   countsGlobal: 'counts:global' as const,

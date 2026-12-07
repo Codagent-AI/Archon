@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from 'bun:test';
+import { afterAll, expect, jest, test } from 'bun:test';
 import { Window } from 'happy-dom';
 import { act, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -37,10 +37,12 @@ const run = (id: string, startedAt: string): ItemRead['runs'][number] => ({
   id,
   workflow: 'acme/flow:check',
   pack: { key: 'flow', workflow: 'check' },
+  observes: false,
   status: 'completed',
   outcome: 'ask',
   startedAt,
   completedAt: startedAt,
+  cancelledByNode: null,
   cause: null,
   awaitingExecution: null,
   startLimit: null,
@@ -50,6 +52,7 @@ const run = (id: string, startedAt: string): ItemRead['runs'][number] => ({
   hasResult: false,
   resultCommit: null,
   changeSize: null,
+  prHead: null,
 });
 
 function item(key: string, runs: ItemRead['runs']): ItemRead {
@@ -416,15 +419,19 @@ test("a card's Needs you N is the open-ask count of the tab its link opens, twin
     ...item(key, [run(`run-${key}`, '2026-11-20T10:00:00.000Z')]),
     item: { id: `id-${key}`, projectKey: 'acme/web', key, title: `Title of ${key}` },
   }));
-  set(K.runsAttention, {
+  const attention = {
     runs: [],
     ownerLost: [],
     asks,
+    entries: [],
     answerRefusals: {},
     itemIds: new Set(reads.map(read => read.item.id)),
     refs: new Set<string>(),
     degraded: [],
-  });
+  };
+  // The board reads the install's list, the Needs you tab its project's.
+  set(K.runsAttention, attention);
+  set(K.projectAttention('web'), attention);
   set(K.projects, []);
   set(K.boardOrders('web'), reads);
   const markup = (path: string, element: ReactElement): Document => {
@@ -634,19 +641,26 @@ test('a title the forge first answers pending fills in when it is read again', a
     },
   });
   const read = { ...READS[0]!, item: { ...READS[0]!.item, key: '111', title: null } };
+  // The re-read waits two seconds on a timer; fake timers run it at once.
+  jest.useFakeTimers();
   const view = await mount([read]);
   try {
     const card = (): Element | null => view.container.querySelector('[data-item="111"]');
     expect(card()?.querySelector('[data-item-title]')).toBeNull();
     expect(card()?.querySelector('[data-item-key]')?.textContent).toBe('#111');
     await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, 2300));
+      jest.advanceTimersByTime(2000);
+    });
+    jest.useRealTimers();
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
     });
     expect(
       asked.some(url => url.includes('/api/forge/subjects') && url.includes('issue=111'))
     ).toBe(true);
     expect(card()?.querySelector('[data-item-title]')?.textContent).toBe(title);
   } finally {
+    jest.useRealTimers();
     await view.unmount();
     if (saved) Object.defineProperty(globalThis, 'fetch', saved);
     invalidate('forge-titles');

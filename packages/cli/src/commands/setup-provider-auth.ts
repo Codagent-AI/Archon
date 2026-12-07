@@ -8,9 +8,13 @@ import { join } from 'path';
 import { homedir } from 'os';
 import { execSync } from 'child_process';
 import { execFileAsync } from '@archon/git';
-import { validateProviderConcurrencyConfig } from '@archon/core/config';
+import {
+  isConfigRecord,
+  validateProviderConcurrencyConfig,
+  yamlTextReadsAs,
+} from '@archon/core/config';
 import { loadGlobalConfig } from '@archon/core/config/config-loader';
-import { PI_PROVIDER_ENV_VARS } from '@archon/providers';
+import { piEnvVarNames, primaryPiEnvVar } from '@archon/providers';
 import { CODEX_SETUP_ENV } from '@archon/providers/codex/setup-env';
 import { parsePiModelRef } from '@archon/providers/pi/model-ref';
 import { getArchonHome as pathsGetArchonHome } from '@archon/paths';
@@ -24,16 +28,20 @@ export const PI_BACKENDS = [
   { id: 'openai', label: 'OpenAI', hint: 'gpt-4o, gpt-5.6-sol, etc.' },
   { id: 'google', label: 'Google (Gemini)', hint: 'gemini-2.5-flash, etc.' },
   { id: 'openrouter', label: 'OpenRouter', hint: 'qwen/qwen3-coder, many others' },
-  { id: 'groq', label: 'Groq', hint: 'llama-3.3-70b-versatile, etc.' },
+  { id: 'groq', label: 'Groq', hint: 'openai/gpt-oss-120b, etc.' },
   { id: 'mistral', label: 'Mistral', hint: 'mistral-large, etc.' },
   { id: 'xai', label: 'xAI (Grok)', hint: 'grok-4.7, etc.' },
   { id: 'cerebras', label: 'Cerebras', hint: 'gpt-oss-120b, etc.' },
   { id: 'huggingface', label: 'Hugging Face', hint: 'inference API' },
 ] as const;
 
-/** The env var Pi reads for a backend's key, from Pi's generated vendor map. */
+/**
+ * The env var a key for a backend is written to: the first name Pi reads, from Pi's
+ * generated vendor map. A vendor may also accept fallback names, which a hand-set key
+ * keeps using.
+ */
 export function piBackendEnvVar(backendId: string): string {
-  const envVar = PI_PROVIDER_ENV_VARS[backendId];
+  const envVar = primaryPiEnvVar(backendId);
   if (!envVar) throw new Error(`Pi has no API key variable for backend '${backendId}'`);
   return envVar;
 }
@@ -44,7 +52,7 @@ export const PI_DEFAULT_MODELS: Record<string, string> = {
   openai: 'openai/gpt-4o',
   google: 'google/gemini-2.5-flash',
   openrouter: 'openrouter/qwen/qwen3-coder',
-  groq: 'groq/llama-3.3-70b-versatile',
+  groq: 'groq/openai/gpt-oss-120b',
   mistral: 'mistral/mistral-large-latest',
   xai: 'xai/grok-4.7',
   cerebras: 'cerebras/gpt-oss-120b',
@@ -66,6 +74,7 @@ export function probeNpmRoot(): string | null {
     const out = execSync('npm root -g', {
       encoding: 'utf-8',
       stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
     }).trim();
     return out || null;
   } catch {
@@ -79,6 +88,7 @@ export function probeWhichClaude(): string | null {
     const resolved = execSync(`${checkCmd} claude`, {
       encoding: 'utf-8',
       stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
     }).trim();
     // On Windows, `where` can return multiple lines — take the first.
     const first = resolved.split(/\r?\n/)[0]?.trim();
@@ -194,6 +204,8 @@ export async function collectPiConfig(): Promise<{
    * for conflicts. Absent when Pi has no key variable for that backend.
    */
   apiKeyEnvVar?: string;
+  /** Every name Pi reads for that backend, primary first. */
+  apiKeyEnvVars: readonly string[];
   /** True when the user chose Pi's own login. */
   piLogin: boolean;
   apiKey?: string;
@@ -217,13 +229,14 @@ export async function collectPiConfig(): Promise<{
     backend.label
   );
   const provider = parsePiModelRef(model)?.provider;
-  const envVar = provider ? PI_PROVIDER_ENV_VARS[provider] : undefined;
+  const envVar = provider ? primaryPiEnvVar(provider) : undefined;
   if (!provider || !envVar) {
     log.info(
       `Pi has no API key variable for ${provider ?? model}, so setup does not ask for a key. Pi uses its own credentials for it.`
     );
-    return { model, piLogin: false };
+    return { model, piLogin: false, apiKeyEnvVars: [] };
   }
+  const envVars = piEnvVarNames(provider);
   const label = PI_BACKENDS.find(b => b.id === provider)?.label ?? provider;
 
   const authType = await select({
@@ -242,7 +255,8 @@ export async function collectPiConfig(): Promise<{
   });
 
   if (isCancel(authType)) cancelSetup();
-  if (authType === 'piLogin') return { model, apiKeyEnvVar: envVar, piLogin: true };
+  if (authType === 'piLogin')
+    return { model, apiKeyEnvVar: envVar, apiKeyEnvVars: envVars, piLogin: true };
 
   const apiKey = await password({
     message: `Enter ${envVar} (press Enter to skip — you can set it later):`,
@@ -259,6 +273,7 @@ export async function collectPiConfig(): Promise<{
   return {
     model,
     apiKeyEnvVar: envVar,
+    apiKeyEnvVars: envVars,
     piLogin: false,
     ...(key.length > 0 ? { apiKey: key } : {}),
   };
@@ -558,9 +573,10 @@ export async function collectCodexAuth(): Promise<CodexTokens | null> {
  * Set `assistants.pi.model` in `~/.archon/config.yaml`, keeping every other
  * setting and comment. The model was already agreed in `collectPiConfig`, which
  * asks before replacing a different saved model, so this writes without asking.
- * A file setup cannot parse, or an `assistants` value that is not a mapping,
- * is left alone with a note showing the YAML to add. Provider caps that admission
- * would refuse throw `InvalidConfigError` before the write, as `updateGlobalConfig` does.
+ * Files that cannot be parsed or patched without changing other settings, and
+ * non-mapping assistant defaults, are left alone with a note showing the YAML to add.
+ * Provider caps that admission would refuse throw `InvalidConfigError` before the write,
+ * as `updateGlobalConfig` does.
  */
 export async function writeHomePiModelConfig(model: string): Promise<void> {
   // Use the paths-package version of getArchonHome so Docker (/.archon) is
@@ -571,10 +587,28 @@ export async function writeHomePiModelConfig(model: string): Promise<void> {
   const existing = existsSync(configPath) ? readFileSync(configPath, 'utf-8') : '';
   const doc = parseDocument(existing);
   const manualNote = (): void =>
-    note(`Add to ${configPath}:\n\nassistants:\n  pi:\n    model: "${model}"`, 'Pi model config');
+    note(
+      // JSON string escaping is a valid YAML double-quoted scalar, so the note an
+      // operator copies parses back to the selected model even when it holds a
+      // quote or a backslash.
+      // The note shows the entry alone: a whole `assistants.pi` block pasted
+      // beside the existing one shadows it and drops the settings it inherits.
+      `Set this entry inside the existing assistants.pi mapping in ${configPath}, keeping every Pi setting that mapping already has, including inherited ones such as maxConcurrent. Do not paste a new assistants.pi block, and do not add a second mapping that shadows the existing one:\n\n    model: ${JSON.stringify(model)}`,
+      'Pi model config'
+    );
 
-  if (doc.errors.length > 0) {
+  let original: unknown;
+  try {
+    if (doc.errors.length > 0) throw doc.errors[0];
+    original = Bun.YAML.parse(existing) ?? {};
+  } catch {
     log.warning(`Could not parse ${configPath}; the Pi model was not written.`);
+    manualNote();
+    return;
+  }
+  const assistants = isConfigRecord(original) ? (original.assistants ?? {}) : undefined;
+  const pi = isConfigRecord(assistants) ? (assistants.pi ?? {}) : undefined;
+  if (!isConfigRecord(original) || !isConfigRecord(assistants) || !isConfigRecord(pi)) {
     manualNote();
     return;
   }
@@ -583,6 +617,10 @@ export async function writeHomePiModelConfig(model: string): Promise<void> {
     log.info(`Pi model already set to ${model} in ${configPath}`);
     return;
   }
+  const expected = {
+    ...original,
+    assistants: { ...assistants, pi: { ...pi, model } },
+  };
   if (!setPiModel(doc, model)) {
     manualNote();
     return;
@@ -591,6 +629,13 @@ export async function writeHomePiModelConfig(model: string): Promise<void> {
   // Check the text admission will read, parsed the way admission parses it: the `yaml`
   // library resolves merge keys (`<<`) differently from Bun's parser.
   validateProviderConcurrencyConfig(Bun.YAML.parse(next) ?? {}, configPath);
+  if (!yamlTextReadsAs(next, expected)) {
+    log.warning(
+      `Could not preserve other settings in ${configPath}; the Pi model was not written.`
+    );
+    manualNote();
+    return;
+  }
   writeFileSync(configPath, next);
   log.info(`Pi model written to ${configPath}`);
 }

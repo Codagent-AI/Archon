@@ -368,9 +368,8 @@ export function registerSameContextTests(): void {
       await run(nodes, { store: firstStore });
       expect(firstStore.getState().status).toBe('paused');
       const metadata = JSON.parse(JSON.stringify(firstStore.getState().metadata));
-      // The fork's cursors also carry the named-session key and lineage.
-      expect(metadata.approval.bodySessionCursors).toMatchObject({
-        build: { sessionId: 'build1', provider: 'claude', lineage: [] },
+      expect(metadata.approval.bodySessionCursors).toEqual({
+        build: { sessionId: 'build1', provider: 'claude' },
       });
 
       metadata.approval.resolved = 'approved';

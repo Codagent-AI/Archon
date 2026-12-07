@@ -7,7 +7,7 @@ import { clearRegistry, getProviderCapabilities, providerRegistry } from '@archo
 import {
   registerBuiltinProviders,
   registerPiProvider,
-  registerOpencodeProvider,
+  registerProvider,
 } from '@archon/providers/in-process';
 import type { ProviderCapabilities, ProviderRegistry } from '@archon/provider-contract';
 import { settlingProvider } from '../test-settling-provider';
@@ -81,7 +81,6 @@ mock.module('@archon/paths', () => ({
   getWorkflowFolderSearchPaths: () => ['.archon/workflows'],
   getBundledWorkflowsPath: () => '/nonexistent/defaults/workflows',
   getHomeWorkflowsPath: () => mockWorkflowHome,
-  getArchonHome: () => '/nonexistent/home',
   // Real semantics, rooted at the mutable fake home above, so the artifact-pointer
   // containment rules are exercised rather than stubbed away.
   isInsideArchonHome: (candidate: string): boolean =>
@@ -96,9 +95,22 @@ registerBuiltinProviders();
 // reask-loop tests can resolve `getProviderCapabilities('pi')` to 'best-effort'.
 // deps.getAgentProvider is mocked, so the real Pi SDK is never loaded.
 registerPiProvider();
-// OpenCode is the only registered provider with `effortControl: false` — it is what
-// makes `resolvePresetEffort`'s rejection branch reachable at this call site (#2556).
-registerOpencodeProvider();
+// A provider without reasoning control or native tools, as a community plugin may
+// declare. Its `effortControl: false` makes `resolvePresetEffort`'s rejection branch
+// reachable at this call site (#2556). deps.getAgentProvider is mocked, so the factory
+// never runs.
+export const LIMITED_PROVIDER = 'limited';
+registerProvider({
+  id: LIMITED_PROVIDER,
+  displayName: LIMITED_PROVIDER,
+  builtIn: false,
+  capabilities: { ...getProviderCapabilities('claude'), effortControl: false, nativeTools: false },
+  credentials: { kind: 'static', specs: [], vendorFor: () => undefined },
+  parseConfig: raw => raw,
+  factory: () => {
+    throw new Error('the DAG tests mock deps.getAgentProvider');
+  },
+});
 
 export function composeScope(
   nodeId = 'fan',
@@ -150,6 +162,7 @@ export function mockWorkflowRun(id = 'mock-run-id'): WorkflowRun {
     parent_run_id: null,
     output_root: null,
     checkout_baseline: null,
+    files_retired_at: null,
     item_id: null,
     adopted_from_run_id: null,
   };
@@ -670,16 +683,6 @@ export function expectLoopGateEvidence(
 
   const sentMessages = platform.sendMessage.mock.calls.map(([, message]) => message);
   expect(sentMessages.some(message => message.includes(approval.message))).toBe(true);
-}
-
-export function loaderBypassingWorkflow(
-  workflow: TestWorkflowDefinition & {
-    modelReasoningEffort: string;
-  }
-): ResolvedWorkflow & { modelReasoningEffort: string } {
-  return Object.assign(resolveTestWorkflow(workflow), {
-    modelReasoningEffort: workflow.modelReasoningEffort,
-  });
 }
 
 /**

@@ -1,7 +1,12 @@
 // @archon-test-isolated
 import { describe, test, expect, beforeAll, afterEach } from 'bun:test';
 import { registerBuiltinProviders, registerCommunityProviders } from '@archon/providers/in-process';
-import { getRegisteredProviders, PI_PROVIDER_ENV_VARS } from '@archon/providers';
+import {
+  getRegisteredProviders,
+  getRegistration,
+  PI_PROVIDER_ENV_VARS,
+  registerProvider,
+} from '@archon/providers';
 import {
   getVendorCatalog,
   listConnectableVendors,
@@ -85,13 +90,12 @@ describe('credentials/catalog', () => {
     );
   });
 
-  test('legacy agent ids are not catalog vendors; opencode contributes nothing static', () => {
+  test('legacy agent ids are not catalog vendors', () => {
     const catalog = getVendorCatalog();
     for (const legacy of ['claude', 'codex', 'copilot']) {
       expect(catalog.has(legacy)).toBe(false);
     }
-    // The OpenCode HARNESS is dynamic (no static specs) — but 'opencode' the
-    // vendor id exists via Pi's OpenCode Zen backend. Its only agent is pi.
+    // 'opencode' the vendor id exists via Pi's OpenCode Zen backend.
     expect(catalog.get('opencode')?.agents).toEqual(['pi']);
   });
 
@@ -157,10 +161,12 @@ describe('credentials/catalog', () => {
     /** Runs `fn` with every credential env var the matrix reads unset, then `env` applied. */
     function withCredentialEnv(env: Record<string, string>, fn: () => void): void {
       const keys = [
-        ...Object.values(PI_PROVIDER_ENV_VARS),
+        ...Object.values(PI_PROVIDER_ENV_VARS).flat(),
         'CLAUDE_API_KEY',
         'CLAUDE_CODE_OAUTH_TOKEN',
         'ANTHROPIC_OAUTH_TOKEN',
+        'ANTHROPIC_AUTH_TOKEN',
+        'CODEX_API_KEY',
         'AWS_PROFILE',
         'AWS_ACCESS_KEY_ID',
         'AWS_BEARER_TOKEN_BEDROCK',
@@ -222,6 +228,29 @@ describe('credentials/catalog', () => {
       });
     });
 
+    test('Codex reads CODEX_API_KEY as install env, and OPENAI_API_KEY only for Pi', () => {
+      function openaiRow(agentId: string): AgentCredentialStatus {
+        const agent = buildAgentCredentialMatrix([]).find(a => a.id === agentId)!;
+        return agent.credentials.find(s => s.vendor === 'openai')!;
+      }
+      withCredentialEnv({ CODEX_API_KEY: 'sk-codex' }, () => {
+        expect(openaiRow('codex')).toMatchObject({ installEnv: true, usable: true });
+        expect(openaiRow('pi').installEnv).toBe(false);
+      });
+      withCredentialEnv({ OPENAI_API_KEY: 'sk-openai' }, () => {
+        expect(openaiRow('codex')).toMatchObject({ installEnv: false, usable: false });
+        expect(openaiRow('pi').installEnv).toBe(true);
+      });
+    });
+
+    test('Claude reads ANTHROPIC_AUTH_TOKEN as install env, as Claude Code does', () => {
+      withCredentialEnv({ ANTHROPIC_AUTH_TOKEN: 'test-token' }, () => {
+        const matrix = buildAgentCredentialMatrix([]);
+        expect(anthropicRow(matrix, 'claude').row.installEnv).toBe(true);
+        expect(anthropicRow(matrix, 'pi').row.installEnv).toBe(false);
+      });
+    });
+
     test('subscriptionAvailable: all three subscription vendors connectable (#1924 gate lifted)', () => {
       const matrix = buildAgentCredentialMatrix([]);
       const codex = matrix.find(a => a.id === 'codex')!;
@@ -229,8 +258,11 @@ describe('credentials/catalog', () => {
       expect(codex.credentials[0]!.subscriptionAvailable).toBe(true);
       const claude = matrix.find(a => a.id === 'claude')!;
       expect(claude.credentials[0]!.subscriptionAvailable).toBe(true);
-      const copilot = matrix.find(a => a.id === 'copilot')!;
-      expect(copilot.credentials[0]!.subscriptionAvailable).toBe(true);
+      // GitHub Copilot's subscription reaches Pi as a backend vendor.
+      const copilot = matrix
+        .find(a => a.id === 'pi')!
+        .credentials.find(s => s.vendor === 'github-copilot')!;
+      expect(copilot.subscriptionAvailable).toBe(true);
     });
 
     test('install-env detection feeds readiness without any stored connection', () => {
@@ -246,6 +278,17 @@ describe('credentials/catalog', () => {
       const after = pi.credentials.find(s => s.vendor === 'openrouter')!;
       expect(after.installEnv).toBe(true);
       expect(pi.ready).toBe(true);
+    });
+
+    test("a vendor's later env name counts as install env, as pi-ai reads it", () => {
+      // `qwen-token-plan` accepts a per-plan name first and a shared one second; an
+      // operator holding only the second is connected to Pi, so readiness must agree.
+      withCredentialEnv({ QWEN_TOKEN_PLAN_API_KEY: 'sk-qwen-shared' }, () => {
+        const pi = buildAgentCredentialMatrix([]).find(a => a.id === 'pi')!;
+        const qwen = pi.credentials.find(s => s.vendor === 'qwen-token-plan')!;
+        expect(qwen.installEnv).toBe(true);
+        expect(qwen.usable).toBe(true);
+      });
     });
 
     test('ambient detection reports amazon-bedrock from the AWS env chain', () => {
@@ -264,12 +307,19 @@ describe('credentials/catalog', () => {
       expect(bedrock.ambientConfigured).toBe(true);
     });
 
-    test('opencode is dynamic: empty credentials, never ready from the matrix', () => {
+    test('a dynamic agent has empty credentials and is never ready from the matrix', () => {
+      // A provider plugin may declare a dynamic catalog: it resolves credentials itself.
+      const claude = getRegistration('claude');
+      registerProvider({
+        ...claude,
+        id: 'dynamic-agent',
+        credentials: { kind: 'dynamic', vendorFor: () => undefined },
+      });
       const matrix = buildAgentCredentialMatrix([{ provider: 'anthropic', kind: 'api_key' }]);
-      const opencode = matrix.find(a => a.id === 'opencode')!;
-      expect(opencode.catalog).toBe('dynamic');
-      expect(opencode.credentials).toEqual([]);
-      expect(opencode.ready).toBe(false);
+      const dynamic = matrix.find(a => a.id === 'dynamic-agent')!;
+      expect(dynamic.catalog).toBe('dynamic');
+      expect(dynamic.credentials).toEqual([]);
+      expect(dynamic.ready).toBe(false);
     });
   });
 });

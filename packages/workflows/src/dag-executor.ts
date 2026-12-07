@@ -109,6 +109,8 @@ export interface ExecuteDagWorkflowOptions extends RunInputs {
    * normalizes it to live roots ONCE so nothing downstream has to.
    */
   workflowSourceRoots?: WorkflowSourceRoots;
+  /** Observe the merge of the run's item's change; the completing run awaits it before its write. */
+  observeItemMerge?: () => Promise<void>;
 }
 
 /**
@@ -420,7 +422,13 @@ export async function executeDagWorkflow(
   // A run that ended during the pass (a failure whose outcome is unknown ends it at once) is
   // not suspended for a pause a sibling staged: the tally sees it ended.
   if (boundary?.publish !== undefined && (await runEnded(deps.store, workflowRun.id)))
-    return finishRun({ ...runCtx, workflow, containerCtx, startedAt: dagStartTime });
+    return finishRun({
+      ...runCtx,
+      workflow,
+      containerCtx,
+      observeItemMerge: options.observeItemMerge,
+      startedAt: dagStartTime,
+    });
   if (boundary?.publish !== undefined && execContext.kind === 'container' && containerCtx) {
     // Active Docker execs and required pass writes have settled; publication hands off ownership.
     const outcome = await suspendContainerForPause(containerCtx);
@@ -443,7 +451,13 @@ export async function executeDagWorkflow(
     return undefined;
   }
 
-  return finishRun({ ...runCtx, workflow, containerCtx, startedAt: dagStartTime });
+  return finishRun({
+    ...runCtx,
+    workflow,
+    containerCtx,
+    observeItemMerge: options.observeItemMerge,
+    startedAt: dagStartTime,
+  });
 }
 
 async function runEnded(
@@ -522,6 +536,7 @@ async function createRunContext(
     workflowProvider,
     workflowModel,
     artifactsDir,
+    guardedScratchCleanup,
     stateDir,
     logDir,
     baseBranch,
@@ -540,7 +555,7 @@ async function createRunContext(
     priorUsage,
     workflowSourceRoots,
   } = options;
-  const { nodeOutputs, persistScope, itemScope, namedSessionNodeIds, nodeSessionHandles } =
+  const { nodeOutputs, persistScope, itemScope, forkableSessionNodeIds, nodeSessionHandles } =
     restored;
   const workflowRef = selectModelRef(workflow.model, aiProfile);
   const workflowTier = workflowRef && isTierName(workflowRef) ? workflowRef : undefined;
@@ -594,6 +609,7 @@ async function createRunContext(
     aiProfile,
     workflowPreset,
     artifactsDir,
+    guardedScratchCleanup,
     stateDir,
     logDir,
     baseBranch,
@@ -612,7 +628,7 @@ async function createRunContext(
     rerunNodeIds: rerunNodeIds && withDownstreamNodes(workflow.plan.layers.flat(), rerunNodeIds),
     replayedFailures,
     nodeSessionHandles,
-    namedSessionNodeIds,
+    forkableSessionNodeIds,
     sessionsContinuedInPlace: new Set<string>(),
     lastSequentialSession: undefined,
     warnedProviderConflicts: new Set<string>(),

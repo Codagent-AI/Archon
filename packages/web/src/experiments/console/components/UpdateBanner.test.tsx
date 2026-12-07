@@ -45,7 +45,7 @@ describe('UpdateBanner', () => {
     set(K.updateCheck, update);
     const { html, dismiss } = renderBanner();
     expect(html).toContain('0.12.0');
-    expect(html).toContain('https://archon.diy/getting-started/updating/');
+    expect(html).toContain('https://github.com/Codagent-AI/Archon/releases/latest');
     dismiss?.();
     expect(renderBanner().html).toBe('');
     set(K.updateCheck, { ...update, latestVersion: '0.13.0' });

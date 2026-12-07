@@ -4,7 +4,7 @@
  */
 import { join as joinPath } from 'path';
 import { requireProvider, sessionPreview } from '@archon/provider-contract';
-import type { AgentNode } from '../../../schemas';
+import type { AgentNode, SessionCursor } from '../../../schemas';
 import type { NodeExecutionResult } from '../../../node-record-serialization';
 import type { WorkflowNodeSession } from '../../../schemas';
 import {
@@ -28,38 +28,32 @@ import {
   assertCheckoutUntouched,
 } from '../../checkout-guard';
 import {
-  type EndedSession,
   type LayerNodeResult,
   type PersistScope,
   type RunLayersContext,
   type SessionCheckpoint,
-  type SessionContinuation,
+  type SessionResumeIntent,
+  forkableHandle,
   sessionCheckpoint,
 } from '../../run-context';
-import {
-  completedNamedSession,
-  namedSessionKey,
-  startingPoint,
-  upstreamOf,
-  type NamedSession,
-} from '../../named-session';
+import { namedStart, type NamedSessionRecord, type ResumeFork } from '../../resume-lineage';
 import { executeAgentNode } from './agent';
 
-type SessionSelection =
-  /** The sequential cursor, a persisted or item session (forked), or none. */
-  | { kind: 'ordinary'; resumeSessionId: string | undefined }
-  /** A `context: same` node's own previous round, continued in place. */
-  | { kind: 'own'; resumeSessionId: string }
-  | { kind: 'named'; sourceNodeId: string; head: NamedSession };
-
-/** The session a selection resumes, and the named session it continues, if any. */
-function selectedStart(session: SessionSelection): {
+interface SessionSelection {
   resumeSessionId: string | undefined;
-  head: NamedSession | undefined;
-} {
-  return session.kind === 'named'
-    ? { resumeSessionId: session.head.sessionId, head: session.head }
-    : { resumeSessionId: session.resumeSessionId, head: undefined };
+  resumeIntent: SessionResumeIntent;
+  /** The node names its session source with `context: { resume }`. */
+  named: boolean;
+  /** For a named resume that forks: the point it forks and the branches it dropped. */
+  fork?: ResumeFork;
+  /** For a named resume: what the session it completes in records (`namedStart`). */
+  record?: NamedSessionRecord;
+  /**
+   * Fork-only. For a named resume: the provider's marker for the last turn of the point it
+   * continues, when the provider reported one. The node continues that point in place or
+   * forks through it ({@link continuingInPlace}).
+   */
+  checkpoint?: string;
 }
 
 export async function dispatchAgentNode(
@@ -96,8 +90,14 @@ export async function dispatchAgentNode(
     isParallelLayer,
     usesPersistedScope
   );
-  const start = selectedStart(session);
-  const { head, resumeSessionId } = start;
+  const resumeSessionId = session.resumeSessionId;
+  const ended: EndedSession = {};
+  const checkpointSession = recordingEnded(
+    sessionCheckpoint(ctx, node, provider),
+    ended,
+    continuedByIdLater(ctx, node, usesPersistedScope)
+  );
+  let firstAttempt = true;
 
   // Execute with retry for transient failures. AI nodes get the
   // default 2 transient retries; the shared loop applies the same
@@ -105,12 +105,6 @@ export async function dispatchAgentNode(
   // `mutates_checkout: false` (#2771) is asserted OUTSIDE the retry loop:
   // the snapshot covers every attempt, and a violation fails the node
   // without offering retry another chance to mutate.
-  const recorded: { ended?: EndedSession } = {};
-  const recordEnded = recordingEnded(
-    sessionCheckpoint(ctx, node, provider, head),
-    recorded,
-    forkedByLaterRuns(ctx, node, usesPersistedScope, session)
-  );
   const checkoutExcludes = checkoutSnapshotExcludes(ctx.artifactsDir, ctx.stateDir, ctx.logDir);
   const treeBefore = await snapshotGuardedNode(ctx, node, checkoutExcludes);
   const retriedOutput = await runNodeRetryLoop(
@@ -127,7 +121,9 @@ export async function dispatchAgentNode(
         // artifacts published in the interval, and never reuses the
         // listing handed to AI-configuration substitution above.
         const attemptListings = await writeInvocationListings(ctx);
-        return continuingSession(ctx, session, continuation =>
+        const mayContinueInPlace = firstAttempt;
+        firstAttempt = false;
+        return continuingInPlace(ctx, session, mayContinueInPlace, inPlace =>
           executeAgentNode(
             ctx,
             node,
@@ -140,9 +136,14 @@ export async function dispatchAgentNode(
             resolvedEffort,
             ctx.stepNamePrefix,
             iteration,
-            recordEnded,
+            checkpointSession,
             attemptListings,
-            continuation
+            {
+              intent: session.resumeIntent,
+              fork: session.fork,
+              inPlace,
+              ...(session.checkpoint !== undefined ? { checkpoint: session.checkpoint } : {}),
+            }
           )
         );
       }),
@@ -150,14 +151,11 @@ export async function dispatchAgentNode(
     iteration
   );
   const output = await assertCheckoutUntouched(
+    ctx,
     node,
-    ctx.cwd,
     checkoutExcludes,
     treeBefore,
-    retriedOutput,
-    ctx.deps,
-    ctx.logDir,
-    ctx.guardedLayerSnapshots
+    retriedOutput
   );
 
   // Cold-resume surfacing: this node requested a session resume but the
@@ -169,7 +167,7 @@ export async function dispatchAgentNode(
   // mistaken for a normal resumed one — but do NOT re-run: a replay would
   // only repeat the same fresh run at double the cost and side effects.
   if (
-    session.kind !== 'named' &&
+    !session.named &&
     resumeSessionId !== undefined &&
     output.state === 'completed' &&
     output.resumed === false
@@ -230,106 +228,90 @@ export async function dispatchAgentNode(
     output,
     sessionProvider: provider,
     ...(resolvedNodeModel !== undefined ? { sessionModel: resolvedNodeModel } : {}),
-    ...namedSessionOf(ctx, node, provider, resolvedNodeModel, output, head, recorded.ended),
+    ...(session.record !== undefined ? { sessionRecord: session.record } : {}),
+    ...(output.state === 'completed' &&
+    ended.sessionId === output.sessionId &&
+    ended.checkpoint !== undefined
+      ? { sessionCheckpoint: ended.checkpoint }
+      : {}),
   };
 }
 
-/**
- * The named session a completed node on a session lineage hands to later nodes: the session
- * its completed attempt ended on, continuing the point it started from.
- */
-function namedSessionOf(
-  ctx: RunLayersContext,
-  node: AgentNode,
-  provider: string,
-  model: string | undefined,
-  output: NodeExecutionResult,
-  head: NamedSession | undefined,
-  ended: EndedSession | undefined
-): { namedSession?: NamedSession } {
-  if (output.state !== 'completed' || ended === undefined) return {};
-  if (ended.sessionId !== output.sessionId) {
-    throw new Error(
-      `Node '${node.id}' completed on a session other than the one it recorded for later nodes.`
-    );
-  }
-  return {
-    namedSession: {
-      ...completedNamedSession(namedSessionKey(ctx.loopGroupPath, node.id), provider, ended, head),
-      ...(model !== undefined ? { model } : {}),
-    },
-  };
+/** The session the latest attempt to reach its checkpoint ended on; the completed one is last. */
+interface EndedSession {
+  sessionId?: string;
+  checkpoint?: string;
 }
 
 /**
- * Whether a later run continues this node's session, which it does by forking the session
- * whole. Later nodes of this run then fork it too rather than continue it in place, so the
- * session never holds their turns.
+ * Fork-only. Whether this node's session is continued later by its id alone, never through
+ * a checkpoint: a `context: same` node continues its own session in its next round and a
+ * later run forks it whole, and so does a later run for a `persist_session` session. The
+ * session is then recorded without its checkpoint, so no named resume continues it in place
+ * and puts its turns in front of those continuations.
  */
-function forkedByLaterRuns(
+function continuedByIdLater(
   ctx: RunLayersContext,
   node: AgentNode,
-  usesPersistedScope: boolean,
-  session: SessionSelection
+  usesPersistedScope: boolean
 ): boolean {
-  if (usesPersistedScope) return ctx.persistScope !== undefined && session.kind === 'ordinary';
-  // A `context: same` node leaves its session on the item for the next run to fork.
-  return isNodeContextSame(node.context) && ctx.itemScope !== undefined;
+  return isNodeContextSame(node.context) || (usesPersistedScope && ctx.persistScope !== undefined);
 }
 
 /**
- * The checkpoint callback for each attempt, which also keeps the session the latest attempt
- * recorded in `recorded`; the completed attempt records last. With `forkOnly`, the session is
- * recorded without its checkpoint, so later nodes fork it.
+ * Fork-only. The checkpoint callback for each attempt. It keeps the session the attempt ended
+ * on in `ended`, and drops the checkpoint when `withoutCheckpoint` (see
+ * {@link continuedByIdLater}).
  */
 function recordingEnded(
   checkpoint: SessionCheckpoint | undefined,
-  recorded: { ended?: EndedSession },
-  forkOnly: boolean
+  ended: EndedSession,
+  withoutCheckpoint: boolean
 ): SessionCheckpoint | undefined {
   if (checkpoint === undefined) return undefined;
-  return async reported => {
-    const ended = forkOnly ? { ...reported, checkpoint: undefined } : reported;
-    await checkpoint(ended);
-    recorded.ended = ended;
+  return async (sessionId, reported) => {
+    const kept = withoutCheckpoint ? undefined : reported;
+    await checkpoint(sessionId, kept);
+    ended.sessionId = sessionId;
+    ended.checkpoint = kept;
   };
 }
 
 /**
- * Run one attempt on the session it continues. An attempt whose starting point has a
- * checkpoint continues it in place unless another attempt holds that session in place. The
- * claim ends with the attempt, so a retry starts from the same point, unless the attempt
- * failed by a timeout or a cancel, or threw: it may have stopped reading the provider before
- * the provider process ended, and that process may still start a turn on the session, so a
- * retry and every later attempt fork the session through the point instead.
+ * Fork-only. Run one attempt of a named resume, continuing its point's session in place when
+ * it may: only the node's first attempt, only when the point has a checkpoint, and only while
+ * no other attempt holds that session in place. The provider still forks through the
+ * checkpoint when the session has moved past it. Retries and structured-output reasks fork
+ * the same point, so a failed attempt's turns never reach the session the node completes in.
+ *
+ * The hold ends with the attempt unless it was cut off (a timeout or a cancel) or threw: it
+ * may have stopped reading before the provider process ended, and that process may still
+ * write a turn on the session, so every later attempt forks it instead.
  */
-async function continuingSession(
+async function continuingInPlace(
   ctx: RunLayersContext,
   session: SessionSelection,
-  attempt: (continuation: SessionContinuation) => Promise<NodeExecutionResult>
+  firstAttempt: boolean,
+  attempt: (inPlace: boolean) => Promise<NodeExecutionResult>
 ): Promise<NodeExecutionResult> {
-  if (session.kind === 'ordinary') return attempt({ kind: 'ordinary' });
-  if (session.kind === 'own') return attempt({ kind: 'own' });
-  const { head, sourceNodeId } = session;
-  const { checkpoint } = head;
   const held = ctx.sessionsContinuedInPlace;
-  // A point without a checkpoint is always forked. Its provider may report none, and then
-  // cannot fork a session at a point, so continuing in place could hand a concurrent fork this
-  // attempt's unfinished turn; or it is a session later runs continue (`recordingEnded`).
-  if (checkpoint === undefined || held === undefined || held.has(head.sessionId)) {
-    return attempt({ kind: 'named', sourceNodeId, head, inPlace: false });
+  const sessionId = session.resumeSessionId;
+  if (
+    !firstAttempt ||
+    !session.named ||
+    session.checkpoint === undefined ||
+    sessionId === undefined ||
+    held === undefined ||
+    held.has(sessionId)
+  ) {
+    return attempt(false);
   }
-  held.add(head.sessionId);
-  const output = await attempt({
-    kind: 'named',
-    sourceNodeId,
-    head: { ...head, checkpoint },
-    inPlace: true,
-  });
+  held.add(sessionId);
+  const output = await attempt(true);
   const cutOff =
     output.state === 'failed' &&
     (output.failureKind === 'timeout' || output.failureKind === 'cancelled');
-  if (!cutOff) held.delete(head.sessionId);
+  if (!cutOff) held.delete(sessionId);
   return output;
 }
 
@@ -358,7 +340,7 @@ async function chooseSession(
     );
   }
   const persistScope = ctx.persistScope;
-  if (!persistScope || session.kind !== 'ordinary') return session;
+  if (!persistScope || session.named) return session;
   const persisted = await persistedSessionToContinue(
     ctx,
     node,
@@ -369,7 +351,11 @@ async function chooseSession(
   return persisted === undefined ? session : { ...session, resumeSessionId: persisted };
 }
 
-const FRESH_SESSION: SessionSelection = { kind: 'ordinary', resumeSessionId: undefined };
+const FRESH_SESSION: SessionSelection = {
+  resumeSessionId: undefined,
+  resumeIntent: 'ordinary',
+  named: false,
+};
 
 /** Why a recorded session is not continued by a node now resolving to another pair. */
 function sessionPairChange(
@@ -410,7 +396,11 @@ async function selectOwnSession(
   if (cursor !== undefined) {
     const change = sessionPairChange(cursor, provider, model);
     if (change === undefined) {
-      return { kind: 'own', resumeSessionId: cursor.sessionId };
+      return {
+        resumeSessionId: cursor.sessionId,
+        resumeIntent: 'owner-continuation',
+        named: false,
+      };
     }
     // The earlier round's session is this run's own work; an older item session would skip
     // it, so a changed pair starts fresh rather than falling back to the item.
@@ -469,7 +459,7 @@ async function selectOwnSession(
     provider_session_id_preview: sessionPreview(recorded.provider_session_id),
   });
   // 'ordinary' requests a fork: the earlier run's session stays as it was.
-  return { kind: 'ordinary', resumeSessionId: recorded.provider_session_id };
+  return { resumeSessionId: recorded.provider_session_id, resumeIntent: 'ordinary', named: false };
 }
 
 /** Every session for one node path that ties as the most recently written, over every provider. */
@@ -639,52 +629,82 @@ function selectSession(
   const isFreshSequential = isParallelLayer || node.context === 'fresh' || composedSessionStart;
   const cursor = ctx.lastSequentialSession;
   if (isFreshSequential || cursor === undefined) {
-    return { kind: 'ordinary', resumeSessionId: undefined };
+    return { resumeSessionId: undefined, resumeIntent: 'ordinary', named: false };
   }
   if (cursor.provider === provider) {
-    return { kind: 'ordinary', resumeSessionId: cursor.sessionId };
+    return { resumeSessionId: cursor.sessionId, resumeIntent: 'ordinary', named: false };
   }
   getLog().info(
     { nodeId: node.id, provider, cursorProvider: cursor.provider },
     'dag.session_provider_boundary_fresh'
   );
-  return { kind: 'ordinary', resumeSessionId: undefined };
+  return { resumeSessionId: undefined, resumeIntent: 'ordinary', named: false };
 }
 
-/**
- * The point a node naming `sourceNodeId` continues from (see `named-session.ts`). Each attempt
- * continues it in place where it can (see {@link continuingSession}).
- */
 function selectNamedSession(
   ctx: RunLayersContext,
   node: AgentNode,
   provider: string,
   sourceNodeId: string
 ): SessionSelection {
-  const source = ctx.nodeSessionHandles?.get(sourceNodeId);
-  if (source === undefined || source.sessionId.trim() === '') {
-    throw new Error(
-      `Node '${node.id}' cannot resume '${sourceNodeId}': the completed source has no available provider session.`
-    );
-  }
-  if (source.provider !== provider) {
-    throw new Error(
-      `Node '${node.id}' cannot resume '${sourceNodeId}': source provider '${source.provider}' does not match resolved provider '${provider}'.`
-    );
-  }
-  const upstream = upstreamOf(ctx.layers).get(node.id) ?? new Set<string>();
-  const visible = [...(ctx.nodeSessionHandles?.values() ?? [])].filter(
-    handle => handle.producer === undefined || upstream.has(handle.producer)
+  // Computed once, before the retry loop: every attempt and reask starts from this same point.
+  // A loop owner that already holds a turn starts from its own last completed turn, so a failed
+  // attempt never enters its branch either. A named turn forks, or (fork-only) continues the
+  // point in place when its provider reported a checkpoint (`continuingInPlace`); either way
+  // every recorded point is immutable, which a group export relies on (`resolveGroupExport`).
+  const { fork, forked, record } = namedStart(
+    ctx.layers.flat(),
+    node.id,
+    sourceNodeId,
+    key => forkableHandle(ctx, key),
+    ctx.resumeEntryLineages?.get(sourceNodeId),
+    ctx.bodySessionCursors?.get(node.id)
   );
-  // Before this node completes in this iteration, its entry is from an earlier one.
-  const head = startingPoint(source, visible, ctx.bodySessionCursors?.get(node.id));
+  const sourceLabel =
+    fork.forkKey === sourceNodeId
+      ? `'${sourceNodeId}'`
+      : `'${sourceNodeId}' through '${fork.forkKey}'`;
+  const handle = forked;
+  assertForkable(ctx, node, provider, sourceLabel, handle);
+  if (fork.dropped.length > 0) {
+    getLog().info(
+      { nodeId: node.id, sourceNodeId, forkedNodeId: fork.forkKey, dropped: fork.dropped },
+      'dag.session_branches_dropped'
+    );
+  }
+  return {
+    resumeSessionId: handle.sessionId,
+    resumeIntent: 'source-fork',
+    named: true,
+    fork,
+    ...(record !== undefined ? { record } : {}),
+    ...(handle.checkpoint !== undefined ? { checkpoint: handle.checkpoint } : {}),
+  };
+}
+
+function assertForkable(
+  ctx: RunLayersContext,
+  node: AgentNode,
+  provider: string,
+  sourceLabel: string,
+  handle: SessionCursor | undefined
+): asserts handle is SessionCursor {
+  if (handle === undefined || handle.sessionId.trim() === '') {
+    throw new Error(
+      `Node '${node.id}' cannot resume ${sourceLabel}: the completed source has no available provider session.`
+    );
+  }
+  if (handle.provider !== provider) {
+    throw new Error(
+      `Node '${node.id}' cannot resume ${sourceLabel}: source provider '${handle.provider}' does not match resolved provider '${provider}'.`
+    );
+  }
   const caps = requireProvider(ctx.deps.providers, provider).capabilities;
   if (!caps.sessionResume || caps.sessionFork !== true) {
     throw new Error(
-      `Node '${node.id}' cannot resume '${sourceNodeId}': resolved provider '${provider}' does not support immutable session forks.`
+      `Node '${node.id}' cannot resume ${sourceLabel}: resolved provider '${provider}' does not support immutable session forks.`
     );
   }
-  return { kind: 'named', sourceNodeId, head };
 }
 
 /**

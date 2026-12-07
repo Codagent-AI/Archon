@@ -15,7 +15,7 @@ You can use your own reverse proxy if it satisfies the contract below. Caddy is 
 
 Forward to Archon's **configured app port** (`PORT`), preserving the request path. Docker defaults to **3000**; local development defaults to **3090** (worktrees may allocate another port). See [Start the server](/deployment/local/#start-the-server). Serve the UI and API at the same public origin.
 
-Keep the upstream private so clients cannot bypass the proxy. For a proxy on the same host, use `HOST=127.0.0.1`. A container proxy needs a reachable container interface, but the app's host port must not be exposed publicly. The base Compose file publishes the app port; follow the [GitHub App Docker setup](/adapters/github-app-setup/#canonical-docker-setup) to replace that mapping with a loopback-only mapping.
+Keep the upstream private so clients cannot bypass the proxy. For a proxy on the same host, use `HOST=127.0.0.1` (the default when `HOST` is unset and the login does not gate the API). A container proxy needs a reachable container interface, but the app's host port must not be exposed publicly. The base Compose file publishes the app port; follow the [GitHub App Docker setup](/adapters/github-app-setup/#canonical-docker-setup) to replace that mapping with a loopback-only mapping.
 
 | Route group | Proxy behavior |
 | --- | --- |
@@ -43,6 +43,33 @@ Archon reads webhook bodies as raw text before verification. Do not parse and re
 Both the dashboard stream (`/api/stream/__dashboard__`) and conversation streams (`/api/stream/:conversationId`) send an initial heartbeat and another every **30 seconds**. Disable response buffering and caching for these routes. Set any idle/read timeout in the proxy chain above 30 seconds with margin, for example 60 seconds or longer, and avoid a fixed response-duration limit that cuts off a healthy stream.
 
 The Caddy reference uses `flush_interval -1` for `/api/stream/*`. Verify events arrive as they are emitted, rather than appearing in a batch when the connection closes.
+
+## Serving under a path prefix
+
+To publish Archon under a path such as `https://tools.example.com/tools/archon/` next to other apps on one origin,
+set **`ARCHON_BASE_PATH=/tools/archon`** and have the proxy **strip** the prefix before forwarding: Archon's own
+routes, including the contract above, stay at the root. The server announces the prefix in `index.html`, and the UI
+builds every link, API call, stream and service-worker URL under it. One web build serves both layouts.
+
+```nginx
+location /tools/archon/internal {
+    return 404;                          # never forward /internal/*
+}
+
+location /tools/archon/ {
+    proxy_pass http://127.0.0.1:3090/;   # trailing slash: strips /tools/archon
+    proxy_set_header X-Archon-User "";   # drop a client-supplied identity
+    proxy_buffering off;                 # /api/stream/*
+}
+```
+
+The rest of the route contract applies to the prefixed paths in the same way. Archon does not add the prefix to the
+webhook URLs it shows, so register the public URL with the provider yourself, for example
+`https://tools.example.com/tools/archon/webhooks/github`. Cookies are set for the whole origin, as at the root.
+
+**Moving an existing install under a prefix:** browser push is registered per path. Turn push off in Settings >
+Alerts before the move, and turn it on again from the prefixed URL afterward. A subscription left at the old path
+keeps receiving alerts, and its notifications open the old URLs.
 
 ## Authentication and headers
 

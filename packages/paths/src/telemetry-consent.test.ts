@@ -52,18 +52,18 @@ describe('telemetry opt-out detection', () => {
     resetTelemetryForTests();
   });
 
-  test('enabled by default when no opt-out env vars set', () => {
+  test('disabled by default when no key or opt-out env vars are set', () => {
     delete process.env.ARCHON_TELEMETRY_DISABLED;
     delete process.env.DO_NOT_TRACK;
     delete process.env.CI;
     delete process.env.POSTHOG_API_KEY;
-    expect(isTelemetryDisabled()).toBe(false);
+    expect(isTelemetryDisabled()).toBe(true);
   });
 
   test('CI=1 does not disable (only "true" is honored, not "1")', () => {
     delete process.env.ARCHON_TELEMETRY_DISABLED;
     delete process.env.DO_NOT_TRACK;
-    delete process.env.POSTHOG_API_KEY;
+    process.env.POSTHOG_API_KEY = 'phc_test';
     process.env.CI = '1';
     expect(isTelemetryDisabled()).toBe(false);
   });
@@ -73,7 +73,7 @@ describe('telemetry opt-out detection', () => {
     value => {
       delete process.env.ARCHON_TELEMETRY_DISABLED;
       delete process.env.DO_NOT_TRACK;
-      delete process.env.POSTHOG_API_KEY;
+      process.env.POSTHOG_API_KEY = 'phc_test';
       process.env.CI = value;
       expect(isTelemetryDisabled()).toBe(true);
     }
@@ -93,7 +93,7 @@ describe('telemetry opt-out detection', () => {
     process.env.ARCHON_TELEMETRY_DISABLED = '0';
     delete process.env.DO_NOT_TRACK;
     delete process.env.CI;
-    delete process.env.POSTHOG_API_KEY;
+    process.env.POSTHOG_API_KEY = 'phc_test';
     expect(isTelemetryDisabled()).toBe(false);
   });
 
@@ -141,16 +141,17 @@ describe('getTelemetryStatus', () => {
     resetTelemetryForTests();
   });
 
-  test('reports enabled + embedded key source when no env vars set', () => {
+  test('reports missing key with no env vars set', () => {
     delete process.env.ARCHON_TELEMETRY_DISABLED;
     delete process.env.DO_NOT_TRACK;
     delete process.env.CI;
     delete process.env.POSTHOG_API_KEY;
     delete process.env.POSTHOG_HOST;
     const status = getTelemetryStatus();
-    expect(status.enabled).toBe(true);
-    expect(status.disabledReason).toBeNull();
-    expect(status.keySource).toBe('embedded');
+    expect(status.enabled).toBe(false);
+    expect(status.disabledReason).toBe('NO_POSTHOG_API_KEY');
+    expect(status.keySource).toBe('none');
+    expect(existsSync(join(tmpHome, 'telemetry-id'))).toBe(false);
     expect(status.distinctId).toMatch(/^[0-9a-f-]+$/);
     expect(status.host).toContain('posthog');
   });

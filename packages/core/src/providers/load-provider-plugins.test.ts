@@ -1,4 +1,5 @@
 // @archon-test-isolated
+import { FORK_REPO, UPSTREAM_REPO } from '@archon/paths/distribution';
 import * as paths from '@archon/paths';
 import { clearRegistry, providerRegistry } from '@archon/providers';
 import { requireProvider } from '@archon/provider-contract';
@@ -67,10 +68,6 @@ test('unusable receipts warn without blocking a healthy provider', async () => {
         'receipt does not own its executable',
       ],
       [
-        { ...receipt, descriptor: { ...descriptor, id: 'claude' } },
-        'maintained provider receipt is not first-party',
-      ],
-      [
         {
           ...receipt,
           descriptor: {
@@ -127,9 +124,41 @@ test('unusable receipts warn without blocking a healthy provider', async () => {
 
 afterEach(() => clearRegistry());
 
+test('a current-protocol stock provider receipt directs operators to provider add', async () => {
+  const dir = tempRoot(await mkdtemp(join(tmpdir(), 'provider-stock-')));
+  const stockId = `${UPSTREAM_REPO}/plugins/provider-claude`;
+  const file = receiptPath(dir, stockId);
+  const executable = 'archon-provider-claude';
+  const contents = JSON.stringify({
+    ...receipt,
+    id: stockId,
+    manifest: { ...receipt.manifest, executable },
+    files: [{ ...receipt.files[0], path: executable }],
+    descriptor: { ...descriptor, id: 'claude', protocol: PROVIDER_PLUGIN_PROTOCOL },
+  });
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, contents);
+  const logger = paths.createLogger('test');
+  const warning = spyOn(logger, 'warn').mockImplementation(() => undefined);
+  const loggerFactory = spyOn(paths, 'createLogger').mockReturnValue(logger);
+  try {
+    expect(await loadProviderPlugins(dir, { maintained: 'installed' })).toEqual([]);
+    expect(warning).toHaveBeenCalledTimes(1);
+    expect(warning.mock.calls[0]).toEqual([
+      { receipt: file, reason: 'maintained provider receipt is not first-party' },
+      expect.stringContaining('Run archon provider add claude.'),
+    ]);
+    expect(warning.mock.calls[0][1]).not.toContain('archon plugin update');
+    expect(await readFile(file, 'utf8')).toBe(contents);
+  } finally {
+    loggerFactory.mockRestore();
+    warning.mockRestore();
+  }
+});
+
 test('stale first-party providers are unavailable with the versioned install command', async () => {
   const dir = tempRoot(await mkdtemp(join(tmpdir(), 'provider-stale-')));
-  const firstPartyId = 'coleam00/Archon/plugins/provider-claude';
+  const firstPartyId = `${FORK_REPO}/plugins/provider-claude`;
   const file = receiptPath(dir, firstPartyId);
   await mkdir(dirname(file), { recursive: true });
   await writeFile(

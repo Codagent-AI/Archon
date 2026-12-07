@@ -402,6 +402,20 @@ nodes:
     ]);
   });
 
+  it('names the node each schema problem belongs to', () => {
+    const { error } = parseWorkflowWithProviders(
+      withNodes(
+        '  - id: a\n    prompt: work\n    timeout: 5\n  - id: ok\n    bash: "true"\n  - id: b\n    bash: ""\n'
+      ),
+      'test.yaml',
+      providerRegistry
+    );
+    expect(error?.problems?.map(p => p.nodeId)).toEqual(['a', 'b']);
+    expect(error?.error).toBe(
+      `DAG node validation failed: ${(error?.problems ?? []).map(p => p.message).join('; ')}`
+    );
+  });
+
   it('rejects on_timeout on a non-exec node', () => {
     expect(
       parseError(withNodes('  - id: prompt\n    prompt: "work"\n    on_timeout: skip\n'))
@@ -1809,6 +1823,19 @@ nodes:
     const err = result.errors.find(e => e.filename === 'broken-include.yaml');
     expect(err).toBeDefined();
     expect(err?.error).toContain('not found');
+  });
+
+  it('reports why an include target failed to load instead of calling it missing', async () => {
+    const result = await discoverFiles(root(), {
+      'broken-block.yaml': withNodes('  - id: bad\n    depends_on: [nowhere]\n', 'broken-block'),
+      'includer.yaml': withNodes('  - id: sub\n    include: broken-block\n', 'includer'),
+    });
+    const blockError = result.errors.find(e => e.filename === 'broken-block.yaml');
+    expect(blockError?.workflowName).toBe('broken-block');
+    const err = result.errors.find(e => e.filename === 'includer.yaml');
+    expect(err?.error).toBe(
+      `Node 'sub': include target 'broken-block' failed to load from broken-block.yaml: ${blockError?.error}`
+    );
   });
 
   it('rejects a loop that reaches a budgeted workflow through include: (#2814)', async () => {

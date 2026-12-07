@@ -59,7 +59,7 @@ describe('first-run notice (via captureWorkflowInvoked)', () => {
     delete process.env.ARCHON_TELEMETRY_DISABLED;
     delete process.env.DO_NOT_TRACK;
     delete process.env.CI;
-    delete process.env.POSTHOG_API_KEY;
+    process.env.POSTHOG_API_KEY = 'phc_test';
     originalIsTTY = process.stderr.isTTY;
     resetTelemetryForTests();
   });
@@ -74,6 +74,24 @@ describe('first-run notice (via captureWorkflowInvoked)', () => {
   function setTTY(value: boolean): void {
     Object.defineProperty(process.stderr, 'isTTY', { value, configurable: true });
   }
+
+  test('missing key suppresses capture, notice and install ID by default', async () => {
+    delete process.env.POSTHOG_API_KEY;
+    setTTY(true);
+    const write = spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const fetch = spyOn(globalThis, 'fetch');
+    try {
+      captureWorkflowInvoked({ runId: 'run-1', isChild: false, workflowName: 'w' });
+      await shutdownTelemetry();
+      expect(fetch).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+      expect(existsSync(stampPath())).toBe(false);
+      expect(existsSync(join(tmpHome, 'telemetry-id'))).toBe(false);
+    } finally {
+      write.mockRestore();
+      fetch.mockRestore();
+    }
+  });
 
   test('does not write the notice when stderr is not a TTY', () => {
     setTTY(false);
@@ -192,7 +210,7 @@ async function captureTelemetry(capture: () => void): Promise<WireEvent[]> {
   delete process.env.ARCHON_TELEMETRY_DISABLED;
   delete process.env.DO_NOT_TRACK;
   delete process.env.CI;
-  delete process.env.POSTHOG_API_KEY;
+  process.env.POSTHOG_API_KEY = 'phc_test';
   const bodies: (string | Blob)[] = [];
   const fetchImpl = Object.assign(
     (url: Parameters<typeof fetch>[0], options?: Parameters<typeof fetch>[1]) => {
@@ -219,7 +237,9 @@ async function captureTelemetry(capture: () => void): Promise<WireEvent[]> {
         typeof body === 'string'
           ? body
           : new TextDecoder().decode(Bun.gunzipSync(new Uint8Array(await body.arrayBuffer())));
-      events.push(...(JSON.parse(text) as { batch: WireEvent[] }).batch);
+      const payload = JSON.parse(text) as { api_key: string; batch: WireEvent[] };
+      expect(payload.api_key).toBe('phc_test');
+      events.push(...payload.batch);
     }
     return events;
   } finally {
@@ -361,7 +381,7 @@ describe('new capture functions are fire-and-forget no-throw', () => {
         webAuthEnabled: true,
         githubAuthMode: 'app',
         chatPluginIds: ['slack', 'community-chat'],
-        // multiUser and the remaining adapter booleans intentionally omitted —
+        // multiUser intentionally omitted —
         // absent fields must be omitted from the wire, not sent as undefined.
       });
     });
@@ -376,8 +396,6 @@ describe('new capture functions are fire-and-forget no-throw', () => {
     expect(JSON.stringify(props)).not.toContain('community-chat');
     // Omitted fields must not appear on the wire at all
     expect('multi_user' in props).toBe(false);
-    expect('adapter_telegram' in props).toBe(false);
-    expect('adapter_discord' in props).toBe(false);
     // Privacy invariants ride on every event
     expect(props.$process_person_profile).toBe(false);
     expect(props.$ip).toBe('');

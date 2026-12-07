@@ -1,3 +1,4 @@
+import { FORK_RELEASES_URL, FORK_REPO } from './distribution';
 import { join } from 'path';
 import { readFileSync, writeFileSync, mkdirSync } from 'fs';
 import { getArchonHome } from './home-paths';
@@ -23,7 +24,7 @@ const CACHE_FILE = 'update-check.json';
 const STALENESS_MS = 60 * 60 * 1000; // 1 hour
 const NOTICE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 3000; // 3 seconds
-const GITHUB_API_URL = 'https://api.github.com/repos/coleam00/Archon/releases/latest';
+const GITHUB_API_URL = `https://api.github.com/repos/${FORK_REPO}/releases/latest`;
 
 function getCachePath(): string {
   return join(getArchonHome(), CACHE_FILE);
@@ -41,6 +42,7 @@ function readCache(): UpdateCheckCache | null {
         typeof data.latestVersion === 'string' &&
         'releaseUrl' in data &&
         typeof data.releaseUrl === 'string' &&
+        data.releaseUrl.startsWith(`${FORK_RELEASES_URL}/tag/`) &&
         'checkedAt' in data &&
         typeof data.checkedAt === 'number' &&
         Number.isFinite(data.checkedAt)
@@ -75,18 +77,17 @@ function writeCache(cache: UpdateCheckCache): void {
   }
 }
 
-/**
- * Compare semver strings: returns true if latest > current.
- * Expects plain MAJOR.MINOR.PATCH (no `v` prefix).
- */
+const UPDATE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+codagent\.([1-9]\d*))?$/;
+
+/** Compare the upstream triple, then the fork's numeric revision (zero for source). */
 export function isNewerVersion(current: string, latest: string): boolean {
-  const c = current.split('.').map(Number);
-  const l = latest.split('.').map(Number);
-  for (let i = 0; i < 3; i++) {
-    const cv = c[i] ?? 0;
-    const lv = l[i] ?? 0;
-    if (lv > cv) return true;
-    if (lv < cv) return false;
+  const currentParts = UPDATE_VERSION.exec(current);
+  const latestParts = UPDATE_VERSION.exec(latest);
+  if (!currentParts || !latestParts) return false;
+  for (let i = 1; i <= 4; i++) {
+    const currentPart = BigInt(currentParts[i] ?? '0');
+    const latestPart = BigInt(latestParts[i] ?? '0');
+    if (currentPart !== latestPart) return latestPart > currentPart;
   }
   return false;
 }
@@ -137,7 +138,10 @@ export async function checkForUpdate(currentVersion: string): Promise<UpdateChec
         return null;
       }
       const json: unknown = await res.json();
-      const { version, url } = parseLatestRelease(json);
+      const { version, url: releaseUrl } = parseLatestRelease(json);
+      const url = releaseUrl.startsWith(`${FORK_RELEASES_URL}/tag/`)
+        ? releaseUrl
+        : `${FORK_RELEASES_URL}/tag/v${encodeURIComponent(version)}`;
 
       writeCache({
         latestVersion: version,

@@ -1,3 +1,4 @@
+import { RESUME_EXPORT_MARKER } from '../dag/resume-lineage';
 import type {
   AgentNode,
   DagNode,
@@ -35,10 +36,14 @@ import { indexDependencies } from '../graph-plan';
 import type { IncludeCommandContent } from '../compiled-command';
 import { checkNodeReferences, priorRefIds, type DagScope } from './dag-references';
 
+import { parseWholeInputsRef } from '../output-ref';
+import { resumeSubject } from './session-inputs';
+
 /** What a nested `validateDagStructure` call inherits from the scopes around it. */
 export interface DagContext {
   readonly enclosingNodes?: ReadonlyMap<string, DagNode | IncludeDirective>;
   readonly includeAliases?: ReadonlyMap<string, string>;
+  readonly sessionInputs?: ReadonlySet<string>;
   readonly eligibleResumeSources?: ReadonlyMap<string, DagNode | IncludeDirective>;
   readonly loopBodyIds?: ReadonlySet<string>;
   readonly commandContents?: ReadonlyMap<string, IncludeCommandContent>;
@@ -97,6 +102,7 @@ export function validateDagStructure(
     enclosingNodes,
     includeAliases,
     eligibleResumeSources,
+    sessionInputs: context.sessionInputs,
     loopBodyIds,
     commandContents,
     transitiveDepsOf: transitiveDepsLookup(nodes),
@@ -136,8 +142,10 @@ function indexNodeIds(
     if (enclosingNodes?.has(node.id)) {
       return `Node id '${node.id}' shadows a node id in the enclosing DAG`;
     }
-    if (node.id.includes(COMPOSE_FAN_OUT_STEP_MARKER)) {
-      return `Node id '${node.id}' contains reserved engine namespace '${COMPOSE_FAN_OUT_STEP_MARKER}'`;
+    for (const marker of [COMPOSE_FAN_OUT_STEP_MARKER, RESUME_EXPORT_MARKER]) {
+      if (node.id.includes(marker)) {
+        return `Node id '${node.id}' contains reserved engine namespace '${marker}'`;
+      }
     }
     nodesById.set(node.id, node);
   }
@@ -243,6 +251,16 @@ function checkSuspensionOrdering(
   return null;
 }
 
+function sessionResumeInputError(
+  nodeId: string,
+  input: string,
+  inputs: ReadonlySet<string> | undefined
+): string | null {
+  return inputs?.has(input) === true
+    ? null
+    : `Node '${nodeId}' context.resume names input '${input}', which is not a session input`;
+}
+
 /**
  * A same-scope source must be transitively upstream within the scope; an enclosing source
  * is proven at group entry, separately from output visibility.
@@ -252,12 +270,14 @@ function checkResumeAncestry(node: DagNode | IncludeDirective, scope: DagScope):
   if (!isNodeContextResume(node.context)) return null;
   const { nodesById, enclosingNodes, eligibleResumeSources } = scope;
   const sourceId = node.context.resume;
+  const input = parseWholeInputsRef(sourceId);
+  if (input !== undefined) return sessionResumeInputError(node.id, input, scope.sessionInputs);
   const source = nodesById.get(sourceId) ?? eligibleResumeSources?.get(sourceId);
   if (source === undefined && enclosingNodes?.has(sourceId)) {
-    return `Node '${node.id}' context.resume source '${sourceId}' is not an upstream dependency of the loop_group`;
+    return `${resumeSubject(node)} source '${sourceId}' is not an upstream dependency of the loop_group`;
   }
   if (source === undefined) {
-    return `Node '${node.id}' context.resume references unknown node '${sourceId}'`;
+    return `${resumeSubject(node)} references unknown node '${sourceId}'`;
   }
   // An include names the session of the node its workflow returns. Expansion rebinds the
   // reference to that node and validates the flattened graph again, so the node it
@@ -266,10 +286,10 @@ function checkResumeAncestry(node: DagNode | IncludeDirective, scope: DagScope):
     const alias = scope.includeAliases?.get(sourceId);
     const found =
       alias === undefined ? `'${sourceId}'` : `'${alias}' (include returns '${sourceId}')`;
-    return `Node '${node.id}' context.resume source ${found} is not a session-producing command, prompt, or loop node`;
+    return `${resumeSubject(node)} source ${found} is not a session-producing command, prompt, or loop node`;
   }
   if (nodesById.has(sourceId) && !scope.transitiveDepsOf(node.id).has(sourceId)) {
-    return `Node '${node.id}' context.resume source '${sourceId}' is not an upstream dependency`;
+    return `${resumeSubject(node)} source '${sourceId}' is not an upstream dependency`;
   }
   return null;
 }
@@ -493,6 +513,7 @@ function checkLoopGroupBody(node: DagNode | IncludeDirective, scope: DagScope): 
     enclosingNodes: scopeNodes,
     includeAliases: scope.includeAliases,
     eligibleResumeSources: eligible,
+    sessionInputs: scope.sessionInputs,
     loopBodyIds: priorRefIds(node.loop_group.nodes, scope),
     commandContents: scope.commandContents,
   });

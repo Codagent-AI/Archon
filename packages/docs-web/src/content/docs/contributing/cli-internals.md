@@ -16,11 +16,13 @@ Technical reference for understanding CLI internals.
 ```
 packages/cli/
 ├── src/
-│   ├── cli.ts              # Entry point, argument parsing, routing
+│   ├── cli.ts              # Entry point: process boot (env loading, console, exit)
+│   ├── run-cli.ts          # Argument parsing, project gate, routing, exit codes
 │   ├── commands/
-│   │   ├── workflow.ts     # workflow route module: re-exports every subcommand; reset-sessions/cleanup/event
+│   │   ├── workflow.ts     # workflow route module: loads each subcommand's module on first call; reset-sessions/event
 │   │   ├── workflow-control.ts # workflow resume/abandon/cancel/answer/approve/reject/respond (delegate to @archon/core/operations)
-│   │   ├── workflow-query.ts # workflow list/test/status/get/runs/logs/wait
+│   │   ├── workflow-list.ts # workflow list/test: the commands that discover workflow definitions
+│   │   ├── workflow-query.ts # workflow status/get/runs/logs/wait: run reads, no definition discovery
 │   │   ├── workflow-run-*.ts # workflow run: select, admit, launch, execute
 │   │   ├── isolation.ts    # isolation list/cleanup (list/merged-cleanup delegate to @archon/core/operations)
 │   │   ├── isolation-schedule.ts # isolation cleanup schedule: the merged-cleanup OS timer, installed through triggers/native-schedule
@@ -59,30 +61,30 @@ packages/cli/
                                   │
                                   ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│ cli.ts  Parse arguments                                         │
+│ run-cli.ts  Parse arguments                                     │
 │                 --cwd, --branch, --no-worktree, --help          │
 └─────────────────────────────────┬───────────────────────────────┘
                                   │
                                   ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│ cli.ts  Project resolution                                      │
+│ run-cli.ts  Project resolution                                  │
 │                 Honor folder selection and registered folders;  │
 │                 otherwise resolve the nearest Git checkout      │
 └─────────────────────────────────┬───────────────────────────────┘
                                   │
                                   ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│ cli.ts  Route to command handler                                │
+│ run-cli.ts  Route to command handler                            │
 │                 switch(command) → workflow | isolation | version│
 └─────────────────────────────────┬───────────────────────────────┘
                                   │
                                   ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│ cli.ts  Exit with code, always closeDatabase()                  │
+│ run-cli.ts  Return the exit code, always closeDatabase()        │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-**Code:** `packages/cli/src/cli.ts`
+**Code:** `packages/cli/src/cli.ts` (boot), `packages/cli/src/run-cli.ts` (dispatch)
 
 Repository env normally overrides home env. The CLI preserves the user-scope `GH_CONFIG_DIR` (including its absence), so repository env cannot redirect the stored gh login. Inside a workflow, and in the start-time forge check of a pack that declares `forge:` (the check spawns the CLI with `ARCHON_RUN_GITHUB_IDENTITY=1`), inherited GitHub identity values take precedence over both env files, including empty values that disable host credentials. See [forge plugin configuration](/reference/forge/#plugin-configuration).
 
@@ -106,7 +108,7 @@ Repository env normally overrides home env. The CLI preserves the user-scope `GH
                                │
                                ▼
 ┌──────────────────────────────────────────────────────────────────┐
-│ workflow-query.ts  workflowListCommand(cwd, { name, full, json })│
+│ workflow-list.ts  workflowListCommand(cwd, { name, full, json }) │
 └──────────────────────────────┬───────────────────────────────────┘
                                │
                                ▼
@@ -135,7 +137,7 @@ Repository env normally overrides home env. The CLI preserves the user-scope `GH
 └──────────────────────────┘   └───────────────────────────────────┘
 ```
 
-**Code:** `packages/cli/src/commands/workflow-query.ts`
+**Code:** `packages/cli/src/commands/workflow-list.ts`
 
 ---
 
@@ -202,7 +204,7 @@ Repository env normally overrides home env. The CLI preserves the user-scope `GH
                                │
                                ▼
 ┌──────────────────────────────────────────────────────────────────┐
-│ cli.ts  Validate --run-id, --type (required)                     │
+│ run-cli.ts  Validate --run-id, --type (required)                 │
 │         Validate --type against WORKFLOW_EVENT_TYPES              │
 │         Parse --data as JSON (warn + skip if invalid)            │
 └──────────────────────────────┬───────────────────────────────────┘
@@ -217,7 +219,7 @@ Repository env normally overrides home env. The CLI preserves the user-scope `GH
 └──────────────────────────────────────────────────────────────────┘
 ```
 
-**Code:** `packages/cli/src/cli.ts` (case 'event'), `packages/cli/src/commands/workflow.ts:workflowEventEmitCommand`
+**Code:** `packages/cli/src/run-cli.ts` (case 'event'), `packages/cli/src/commands/workflow.ts:workflowEventEmitCommand`
 
 **Contract:** The shared `isNodeStateEventType` predicate routes node-state events through
 `persistWorkflowEvent`, which propagates storage failures. The CLI prints `Event persisted`
@@ -273,9 +275,12 @@ archon isolation cleanup [days] (default: 7)
   │    └─ Filter provider = 'worktree'
   │         └─ For each stale worktree:
   │              ├─ Skip environments owned by resumable runs
-  │              ├─ Skip any with a commit on no remote (getCleanupRunLock)
-  │              └─ provider.destroy(path, options)
-  │                   └─ Mark destroyed only after complete removal
+  │              ├─ Skip any with a commit no ref the remote advertises reaches
+  │              │    (getCleanupRunLock; one fetch and ls-remote per repository, never tracking refs)
+  │              └─ withWorktreeRegistration (removal claim)
+  │                   ├─ Skip if a run started since (getActiveUseBlocker re-read)
+  │                   └─ provider.destroy(path, options)
+  │                        └─ Mark destroyed only after complete removal
   │
   └─ cleanupContainerEnvironments(days), even when no worktrees are stale
        ├─ Skip containers owned by resumable runs
@@ -293,14 +298,16 @@ archon isolation cleanup [days] (default: 7)
    sweep chat `/worktree cleanup merged` calls. When the codebase's checkout directory does not
    exist, it returns `repository-gone` with the codebase's worktree environments and does not
    sweep them; otherwise it judges each environment as below.
-2. `judgeBranchForRemoval` first checks base ancestry and patch equivalence, requiring
-   coverage of both the branch ref and worktree HEAD. Otherwise it checks the branch-name PR. A merged PR authorizes
+2. `judgeBranchForRemoval` first gathers its evidence: base ancestry and patch
+   equivalence, requiring coverage of both the branch ref and worktree HEAD, then the
+   branch-name PR and the PRs associated with each tip (step 3). An open PR among them
+   produces `open-pr`, and a failed lookup `pr-unavailable`, before Git integration or
+   any PR can authorize removal. Then Git integration produces `merged`. A merged PR authorizes
    removal only if its head covers every existing local tip: worktree HEAD and
    recorded branch ref (`isRevCoveredBy`). With neither tip left, its state suffices.
-3. If branch lookup cannot prove coverage, `getPrsForCommit` discovers candidates
-   from HEAD and then the branch tip, querying equal tips only once. A merged
-   candidate must cover both tips by itself. An open branch PR does not suppress
-   a covering merged candidate, and coverage is never combined across PR heads.
+3. `getPrsForCommit` discovers candidates from HEAD and then the branch tip, querying
+   equal tips only once; the branch PR is judged first. A merged candidate must cover
+   both tips by itself, and coverage is never combined across PR heads.
 4. Missing candidate heads are fetched from the configured remote. A comparison
    failure immediately stops judgment for that environment, reports the error, and
    retains the worktree without trying later candidates. Lookup failure produces
@@ -316,15 +323,28 @@ archon isolation cleanup [days] (default: 7)
    inspection of other tips or covering candidates. Without eligible proof, an unknown
    commit produces `unknown-commit`, reporting that no PR covers all local work because
    a local commit was not found in the configured repository, and preventing scheduled
-   stale deletion. An open PR then produces `open-pr`; the
+   stale deletion. The
    remaining verdicts are `unmerged`, or `unjudgeable` when the branch ref is gone
    and no PR answers.
    Manual merged cleanup reports all of these. Ordinary `unmerged` can still
    proceed through the scheduled age policy and its unpushed-commit checks.
+   On `unmerged` (never `unknown-commit`: a commit the repository lacks is on none
+   of its refs), both sweeps first call `checkOnRemoteRemoval`
+   for a run's own worktree (generated task branch, platform that does not retain
+   workspaces): `checkRemoval` with the `on-remote` settlement, which every owner
+   locks, lets the sweep remove it without touching the remote branch when it is
+   clean and every local tip is reachable from a ref the remote advertises
+   (`sweepRemoteTips`; tracking refs never count). Before the first judgment in a
+   repository, the sweep fetches its remote once through the same reader, so the
+   Git-integration check above reads a current base.
 6. A `merged` or explicitly included `pr-closed` verdict reaches `checkRemoval`: dirty worktrees and running, pending,
    or paused owners stay. A failed run's lock may be released by this settlement.
    `provider.destroy` removes the worktree and local branch, then retires the
-   registration. Remote branches are retained with a warning because ownership
+   registration. Once the removal claim is set, `removeEnvironment` reads use again
+   (`getActiveUseBlocker`): a running, pending or paused run, including one that started
+   after `checkRemoval`, keeps the checkout. From the claim on, claiming a pending run and
+   resuming a failed run are refused (`claimCheckoutReleased`); a failed run's resume locks
+   the checkout's records first, so it and the claim never pass each other. Remote branches are retained with a warning because ownership
    cannot be proved after retirement.
 
 Manual `includeClosed` also authorizes closed PRs whose head covers every local tip,
@@ -432,4 +452,4 @@ Check `ok` when consuming those acknowledgments.
 - **Default: SQLite** at `~/.archon/archon.db` (zero setup, auto-initialized)
 - **Optional: PostgreSQL** when `DATABASE_URL` is set (for cloud/advanced deployments)
 
-**Code:** `packages/cli/src/cli.ts`
+**Code:** `packages/cli/src/run-cli.ts`

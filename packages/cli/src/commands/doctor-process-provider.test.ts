@@ -1,3 +1,4 @@
+import { FORK_REPO } from '@archon/paths/distribution';
 import { expect, test } from 'bun:test';
 import { resolve, join, dirname } from 'node:path';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -84,7 +85,7 @@ test('doctor reports a stale receipt with its versions and reinstall command', a
   const savedHome = process.env.ARCHON_HOME;
   process.env.ARCHON_HOME = root;
   const plugins = getPluginsPath();
-  const id = 'coleam00/Archon/plugins/provider-claude';
+  const id = `${FORK_REPO}/plugins/provider-claude`;
   const file = receiptPath(plugins, id);
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(

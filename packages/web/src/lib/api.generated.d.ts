@@ -1868,7 +1868,7 @@ export interface paths {
     put?: never;
     /**
      * Run a workflow via the orchestrator (JSON or multipart with file uploads)
-     * @description Accepts `application/json` with `{ conversationId, message, inputs?, config?, tiers?, aliases? }` or `multipart/form-data` with `conversationId`, `message`, optional `inputs` and `config` fields holding their objects JSON-encoded, optional `tiers` and `aliases` JSON object fields, and optional file attachments (max 5 files, 10 MB each). `message` may be empty: what a run needs to start is decided by the workflow's declared inputs, not by this route. `inputs` supplies values for the workflow's declared `inputs:` (#2554). A start the engine refuses returns HTTP 400 with its reason before anything is written or queued: a workflow that does not resolve, a missing required input, an undeclared key, or an unmet `requires:`. For the input refusals the reason is the text `archon workflow run` prints. A start that names `adopt_run_id`, whose conversation sits in a worktree, or that continues a paused run of the same workflow in the conversation, is judged by the dispatch on the definition it will run and is answered on conversation SSE after an HTTP 200. `config` supplies a sparse runtime layer; `tiers` and `aliases` rebind named model presets above it. Caller-supplied filesystem config paths are rejected. JSON requests may supply `adopt_run_id` or `supersedes_run_id`, but not both. Unique prefixes resolve in the conversation selected project; full IDs select the exact run. Missing project scope for a prefix, unknown or ambiguous IDs, and non-terminal targets return HTTP 400 before queuing; ambiguity errors list candidates. Execution rechecks targets after queuing. If dispatch would continue an existing run, either declaration is refused before continuation or its fresh fallback. Execution-time refusals arrive on conversation SSE after an HTTP 200 accepted response. The refusal names the existing run: resume it with `/workflow resume <id>`, abandon it with `/workflow abandon <id>` before retrying, or use a conversation with no open run. An accepted fresh supersede records `adopted_from_run_id` and `metadata.continuation.mode: "supersede"` on the new run.
+     * @description Accepts `application/json` with `{ conversationId, message, inputs?, config?, tiers?, aliases? }` or `multipart/form-data` with `conversationId`, `message`, optional `inputs` and `config` fields holding their objects JSON-encoded, optional `tiers` and `aliases` JSON object fields, and optional file attachments (max 5 files, 10 MB each). `message` may be empty: what a run needs to start is decided by the workflow's declared inputs, not by this route. `inputs` supplies values for the workflow's declared `inputs:` (#2554). A start the engine refuses returns HTTP 400 with its reason before anything is written or queued: a workflow that does not resolve, a missing required input, an undeclared key, or an unmet `requires:`. For the input refusals the reason is the text `archon workflow run` prints. A start that names `adopt_run_id`, whose conversation sits in a worktree, or that continues a paused run of the same workflow in the conversation, is judged by the dispatch on the definition it will run and is answered on conversation SSE after an HTTP 200. `config` supplies a sparse runtime layer; `tiers` and `aliases` rebind named model presets above it. Caller-supplied filesystem config paths are rejected. JSON requests may supply `adopt_run_id` or `supersedes_run_id`, but not both. Unique prefixes resolve in the conversation selected project; full IDs select the exact run. Missing project scope for a prefix, unknown or ambiguous IDs, and non-terminal targets return HTTP 400 before queuing; ambiguity errors list candidates. Execution rechecks targets after queuing. If the conversation holds a run of the same workflow that dispatch would continue, or several it would list, either declaration returns HTTP 400 before anything is written or queued, and execution refuses it again before any of those runs is resumed. Other execution-time refusals arrive on conversation SSE after an HTTP 200 accepted response. The refusal names the existing runs: resume one with `/workflow resume <id>`, abandon it with `/workflow abandon <id>` before retrying, or use a conversation with no open run. An accepted fresh supersede records `adopted_from_run_id` and `metadata.continuation.mode: "supersede"` on the new run.
      */
     post: {
       parameters: {
@@ -2391,6 +2391,8 @@ export interface paths {
           states?: string;
           /** @description Keep only the items that count for this pack (standing.pack), by pack key. Ordered and counted as with states. Name it on every page. */
           pack?: string;
+          /** @description true answers every item of the window in one answer, with next null. With states or pack, each page places every item of the window again, so a reader that wants them all reads them this way to place each once. Not with after or limit. */
+          all?: 'true' | 'false';
         };
         header?: never;
         path?: never;
@@ -3052,6 +3054,100 @@ export interface paths {
         };
         /** @description Not found */
         404: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['Error'];
+          };
+        };
+        /** @description Server error */
+        500: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['Error'];
+          };
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/workflows/runs/{runId}/end-turn': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Record a request to end stalled tool turns without cancelling the run */
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          runId: string;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          'application/json': {
+            stalls: {
+              streamId: string;
+              toolCallId: string;
+              /** Format: date-time */
+              raisedAt: string;
+            }[];
+          };
+        };
+      };
+      responses: {
+        /** @description End-turn request recorded */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['WorkflowRunActionResponse'];
+          };
+        };
+        /** @description Run has no stalled tools or background work to end */
+        400: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['Error'];
+          };
+        };
+        /** @description Run action forbidden */
+        403: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['Error'];
+          };
+        };
+        /** @description Not found */
+        404: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['Error'];
+          };
+        };
+        /** @description The run stopped, its stalls changed, or its attention became unreadable */
+        409: {
           headers: {
             [name: string]: unknown;
           };
@@ -4306,7 +4402,9 @@ export interface paths {
     /** Validate a workflow definition without saving */
     post: {
       parameters: {
-        query?: never;
+        query?: {
+          cwd?: string;
+        };
         header?: never;
         path?: never;
         cookie?: never;
@@ -5083,54 +5181,6 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  '/api/providers/opencode/credentials': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /**
-     * Introspect OpenCode's backend providers and auth state
-     * @description Proxies the embedded OpenCode server's provider introspection (catalog, env var names, install-wide connected state). Heavyweight: starts the embedded server when not already running — call on demand from the settings card, never on passive page load (#1955).
-     */
-    get: {
-      parameters: {
-        query?: never;
-        header?: never;
-        path?: never;
-        cookie?: never;
-      };
-      requestBody?: never;
-      responses: {
-        /** @description OpenCode backend providers (metadata only, no secrets) */
-        200: {
-          headers: {
-            [name: string]: unknown;
-          };
-          content: {
-            'application/json': components['schemas']['OpencodeCredentialListResponse'];
-          };
-        };
-        /** @description Embedded OpenCode runtime unavailable */
-        503: {
-          headers: {
-            [name: string]: unknown;
-          };
-          content: {
-            'application/json': components['schemas']['Error'];
-          };
-        };
-      };
-    };
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
   '/api/codebases/{id}/environments': {
     parameters: {
       query?: never;
@@ -5170,6 +5220,83 @@ export interface paths {
         };
         /** @description Server error */
         500: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['Error'];
+          };
+        };
+      };
+    };
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/codebases/{id}/forge': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** A project's repository on its forge: facts, counts and the newest open items */
+    get: {
+      parameters: {
+        query?: {
+          /** @description 'true' reads the forge again instead of answering from a read of the last minute, and later requests get the new answer. */
+          refresh?: 'true' | 'false';
+        };
+        header?: never;
+        path: {
+          id: string;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description The forge state. A project with no forge and a failed forge read are states of this resource, not errors. */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['ProjectForge'];
+          };
+        };
+        /** @description Authentication required */
+        401: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['Error'];
+          };
+        };
+        /** @description Codebase not found */
+        404: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['Error'];
+          };
+        };
+        /** @description Server error */
+        500: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['Error'];
+          };
+        };
+        /** @description The caller could not be identified */
+        503: {
           headers: {
             [name: string]: unknown;
           };
@@ -6406,12 +6533,15 @@ export interface components {
       requires?: 'github'[];
       inputs?: {
         [key: string]: {
+          session?: boolean;
           required?: boolean;
           default?: unknown;
           description?: string;
           result_of?: string;
           /** @enum {string} */
           at?: 'checkout';
+          history_of?: string;
+          reset_on?: string;
         };
       };
       returns?: string;
@@ -6764,6 +6894,7 @@ export interface components {
       mutates_checkout?: boolean;
       persist_session?: boolean;
       output_type?: string;
+      asks?: boolean;
       command?: string;
       with?: unknown;
       prompt?: string;
@@ -6988,6 +7119,9 @@ export interface components {
       answerRefusals: {
         [key: string]: string;
       };
+      lines: {
+        [key: string]: string[];
+      };
       degraded?: {
         /** @enum {string} */
         type: 'degraded';
@@ -7073,7 +7207,11 @@ export interface components {
           }
         | unknown;
       item_id: string | null;
+      /** Format: date-time */
+      files_retired_at: string | null;
       codebase_name: string | null;
+      item_key: string | null;
+      item_title: string | null;
       platform_type: string | null;
       worker_platform_id: string | null;
       parent_platform_id: string | null;
@@ -7119,6 +7257,7 @@ export interface components {
        * @enum {string|null}
        */
       owner_observation: 'reachable' | 'unreachable' | 'unknown' | null;
+      progress: components['schemas']['RunProgress'];
     };
     WorkflowRunMetadata: {
       tool_call_attention?: {
@@ -7154,18 +7293,15 @@ export interface components {
             sessionId: string;
             provider: string;
             model?: string;
-            key?: string;
             checkpoint?: string;
             lineage?: {
               key: string;
               sessionId: string;
+              provider: string;
+              model?: string;
               checkpoint?: string;
-              merged?: {
-                key: string;
-                sessionId: string;
-                checkpoint?: string;
-              }[];
             }[];
+            resolves?: string[];
           };
         };
         bodySessionCursorAncestry?: {
@@ -7174,18 +7310,15 @@ export interface components {
               sessionId: string;
               provider: string;
               model?: string;
-              key?: string;
               checkpoint?: string;
               lineage?: {
                 key: string;
                 sessionId: string;
+                provider: string;
+                model?: string;
                 checkpoint?: string;
-                merged?: {
-                  key: string;
-                  sessionId: string;
-                  checkpoint?: string;
-                }[];
               }[];
+              resolves?: string[];
             };
           };
         };
@@ -7727,6 +7860,7 @@ export interface components {
       );
       wait?: components['schemas']['WorkflowWaitContext'];
       stop_reason?: components['schemas']['RunStopReason'];
+      cancelled_by_node?: components['schemas']['CancelledByNodeMetadata'];
       total_cost_usd?: number;
     } & {
       [key: string]: unknown;
@@ -7843,18 +7977,15 @@ export interface components {
               sessionId: string;
               provider: string;
               model?: string;
-              key?: string;
               checkpoint?: string;
               lineage?: {
                 key: string;
                 sessionId: string;
+                provider: string;
+                model?: string;
                 checkpoint?: string;
-                merged?: {
-                  key: string;
-                  sessionId: string;
-                  checkpoint?: string;
-                }[];
               }[];
+              resolves?: string[];
             };
           };
           bodySessionCursorAncestry?: {
@@ -7863,18 +7994,15 @@ export interface components {
                 sessionId: string;
                 provider: string;
                 model?: string;
-                key?: string;
                 checkpoint?: string;
                 lineage?: {
                   key: string;
                   sessionId: string;
+                  provider: string;
+                  model?: string;
                   checkpoint?: string;
-                  merged?: {
-                    key: string;
-                    sessionId: string;
-                    checkpoint?: string;
-                  }[];
                 }[];
+                resolves?: string[];
               };
             };
           };
@@ -7899,18 +8027,15 @@ export interface components {
               sessionId: string;
               provider: string;
               model?: string;
-              key?: string;
               checkpoint?: string;
               lineage?: {
                 key: string;
                 sessionId: string;
+                provider: string;
+                model?: string;
                 checkpoint?: string;
-                merged?: {
-                  key: string;
-                  sessionId: string;
-                  checkpoint?: string;
-                }[];
               }[];
+              resolves?: string[];
             };
           };
           bodySessionCursorAncestry?: {
@@ -7919,18 +8044,15 @@ export interface components {
                 sessionId: string;
                 provider: string;
                 model?: string;
-                key?: string;
                 checkpoint?: string;
                 lineage?: {
                   key: string;
                   sessionId: string;
+                  provider: string;
+                  model?: string;
                   checkpoint?: string;
-                  merged?: {
-                    key: string;
-                    sessionId: string;
-                    checkpoint?: string;
-                  }[];
                 }[];
+                resolves?: string[];
               };
             };
           };
@@ -7959,18 +8081,15 @@ export interface components {
               sessionId: string;
               provider: string;
               model?: string;
-              key?: string;
               checkpoint?: string;
               lineage?: {
                 key: string;
                 sessionId: string;
+                provider: string;
+                model?: string;
                 checkpoint?: string;
-                merged?: {
-                  key: string;
-                  sessionId: string;
-                  checkpoint?: string;
-                }[];
               }[];
+              resolves?: string[];
             };
           };
           bodySessionCursorAncestry?: {
@@ -7979,18 +8098,15 @@ export interface components {
                 sessionId: string;
                 provider: string;
                 model?: string;
-                key?: string;
                 checkpoint?: string;
                 lineage?: {
                   key: string;
                   sessionId: string;
+                  provider: string;
+                  model?: string;
                   checkpoint?: string;
-                  merged?: {
-                    key: string;
-                    sessionId: string;
-                    checkpoint?: string;
-                  }[];
                 }[];
+                resolves?: string[];
               };
             };
           };
@@ -8065,6 +8181,40 @@ export interface components {
       /** @enum {string} */
       signal?: 'SIGINT' | 'SIGTERM';
     };
+    CancelledByNodeMetadata: {
+      node_id: string;
+      reason: string;
+    };
+    /** @description What an active run is doing: its steps, when it last recorded anything (the later of its heartbeat and its newest event), its last agent message and its branch. */
+    RunProgress: {
+      steps: {
+        node_id: string;
+        /** @enum {string} */
+        state: 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
+        /** Format: date-time */
+        started_at?: string;
+        duration_ms?: number;
+        /** @enum {boolean} */
+        command?: true;
+        provider?: string;
+        model?: string;
+        /** @enum {string} */
+        tier?: 'small' | 'medium' | 'large';
+        /** @enum {string} */
+        effort?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
+      }[];
+      last_observed_at: string | null;
+      silent_by_design: boolean;
+      last_message: {
+        node_id: string;
+        at: string;
+        text: string;
+        /** @enum {boolean} */
+        truncated?: true;
+      } | null;
+      branch: string | null;
+      base_branch: string | null;
+    } | null;
     AttentionQueueItem:
       | {
           /** @enum {string} */
@@ -8451,6 +8601,10 @@ export interface components {
               bindingId: string;
               workflow: string;
             };
+            atLimit?: {
+              receiptId: string;
+              workflow: string;
+            };
             fileSetting?: {
               setting: string;
               path: string;
@@ -8518,6 +8672,40 @@ export interface components {
             hostId: string;
             behind: number;
           };
+        }
+      | {
+          /** @enum {string} */
+          kind: 'no_waker';
+          ref: string;
+          project: {
+            key: string;
+            codebaseId: string | null;
+            name: string;
+          } | null;
+          item?: {
+            id: string;
+            projectKey: string;
+            key: string;
+            title?: string | null;
+          };
+          priority: boolean;
+          revision: number;
+          labels: {
+            [key: string]: string;
+          };
+          /** Format: date-time */
+          pausedAt: string | null;
+          continuations: {
+            runId: string;
+            workflow: string;
+            project: {
+              key: string;
+              codebaseId: string | null;
+              name: string;
+            } | null;
+          }[];
+          lastPass: string | null;
+          wakeWith: string[];
         };
     AttentionQueueCountsResponse: {
       counts: components['schemas']['AttentionQueueCounts'];
@@ -8970,6 +9158,10 @@ export interface components {
                 bindingId: string;
                 workflow: string;
               };
+              atLimit?: {
+                receiptId: string;
+                workflow: string;
+              };
               fileSetting?: {
                 setting: string;
                 path: string;
@@ -9038,6 +9230,40 @@ export interface components {
               behind: number;
             };
           }
+        | {
+            /** @enum {string} */
+            kind: 'no_waker';
+            ref: string;
+            project: {
+              key: string;
+              codebaseId: string | null;
+              name: string;
+            } | null;
+            item?: {
+              id: string;
+              projectKey: string;
+              key: string;
+              title?: string | null;
+            };
+            priority: boolean;
+            revision: number;
+            labels: {
+              [key: string]: string;
+            };
+            /** Format: date-time */
+            pausedAt: string | null;
+            continuations: {
+              runId: string;
+              workflow: string;
+              project: {
+                key: string;
+                codebaseId: string | null;
+                name: string;
+              } | null;
+            }[];
+            lastPass: string | null;
+            wakeWith: string[];
+          }
         | unknown;
     };
     LabelAttentionResponse: {
@@ -9082,6 +9308,11 @@ export interface components {
         startedAt: string;
         /** Format: date-time */
         completedAt: string | null;
+        cancelledByNode: {
+          nodeId: string;
+          reason: string;
+        } | null;
+        observes: boolean;
         cause:
           | {
               /** @enum {string} */
@@ -9099,6 +9330,12 @@ export interface components {
               kind: 'run_fired';
               runId: string;
               node: string | null;
+            }
+          | {
+              /** @enum {string} */
+              kind: 'start_limit';
+              limit: string;
+              receiptId: string;
             }
           | {
               /** @enum {string} */
@@ -9164,10 +9401,25 @@ export interface components {
           added: number;
           removed: number;
         } | null;
+        prHead: {
+          pr: {
+            repo: {
+              host: string;
+              path: string;
+              /** @enum {boolean} */
+              hostClaim?: true;
+            };
+            number: number;
+          };
+          commit: string;
+          ref: string;
+        } | null;
       }[];
       queued: {
         requestId: string;
         workflow: string | null;
+        /** @enum {string} */
+        role: 'step' | 'observer';
         resource: string;
         hostId: string;
         /** Format: date-time */
@@ -9638,6 +9890,10 @@ export interface components {
                 bindingId: string;
                 workflow: string;
               };
+              atLimit?: {
+                receiptId: string;
+                workflow: string;
+              };
               fileSetting?: {
                 setting: string;
                 path: string;
@@ -9705,6 +9961,40 @@ export interface components {
               hostId: string;
               behind: number;
             };
+          }
+        | {
+            /** @enum {string} */
+            kind: 'no_waker';
+            ref: string;
+            project: {
+              key: string;
+              codebaseId: string | null;
+              name: string;
+            } | null;
+            item?: {
+              id: string;
+              projectKey: string;
+              key: string;
+              title?: string | null;
+            };
+            priority: boolean;
+            revision: number;
+            labels: {
+              [key: string]: string;
+            };
+            /** Format: date-time */
+            pausedAt: string | null;
+            continuations: {
+              runId: string;
+              workflow: string;
+              project: {
+                key: string;
+                codebaseId: string | null;
+                name: string;
+              } | null;
+            }[];
+            lastPass: string | null;
+            wakeWith: string[];
           }
       )[];
       answers: (
@@ -10096,6 +10386,11 @@ export interface components {
           startedAt: string;
           /** Format: date-time */
           completedAt: string | null;
+          cancelledByNode: {
+            nodeId: string;
+            reason: string;
+          } | null;
+          observes: boolean;
           cause:
             | {
                 /** @enum {string} */
@@ -10113,6 +10408,12 @@ export interface components {
                 kind: 'run_fired';
                 runId: string;
                 node: string | null;
+              }
+            | {
+                /** @enum {string} */
+                kind: 'start_limit';
+                limit: string;
+                receiptId: string;
               }
             | {
                 /** @enum {string} */
@@ -10178,10 +10479,25 @@ export interface components {
             added: number;
             removed: number;
           } | null;
+          prHead: {
+            pr: {
+              repo: {
+                host: string;
+                path: string;
+                /** @enum {boolean} */
+                hostClaim?: true;
+              };
+              number: number;
+            };
+            commit: string;
+            ref: string;
+          } | null;
         }[];
         queued: {
           requestId: string;
           workflow: string | null;
+          /** @enum {string} */
+          role: 'step' | 'observer';
           resource: string;
           hostId: string;
           /** Format: date-time */
@@ -10658,6 +10974,10 @@ export interface components {
                   bindingId: string;
                   workflow: string;
                 };
+                atLimit?: {
+                  receiptId: string;
+                  workflow: string;
+                };
                 fileSetting?: {
                   setting: string;
                   path: string;
@@ -10725,6 +11045,40 @@ export interface components {
                 hostId: string;
                 behind: number;
               };
+            }
+          | {
+              /** @enum {string} */
+              kind: 'no_waker';
+              ref: string;
+              project: {
+                key: string;
+                codebaseId: string | null;
+                name: string;
+              } | null;
+              item?: {
+                id: string;
+                projectKey: string;
+                key: string;
+                title?: string | null;
+              };
+              priority: boolean;
+              revision: number;
+              labels: {
+                [key: string]: string;
+              };
+              /** Format: date-time */
+              pausedAt: string | null;
+              continuations: {
+                runId: string;
+                workflow: string;
+                project: {
+                  key: string;
+                  codebaseId: string | null;
+                  name: string;
+                } | null;
+              }[];
+              lastPass: string | null;
+              wakeWith: string[];
             }
         )[];
         answers: (
@@ -11599,6 +11953,10 @@ export interface components {
                     bindingId: string;
                     workflow: string;
                   };
+                  atLimit?: {
+                    receiptId: string;
+                    workflow: string;
+                  };
                   fileSetting?: {
                     setting: string;
                     path: string;
@@ -11666,6 +12024,40 @@ export interface components {
                   hostId: string;
                   behind: number;
                 };
+              }
+            | {
+                /** @enum {string} */
+                kind: 'no_waker';
+                ref: string;
+                project: {
+                  key: string;
+                  codebaseId: string | null;
+                  name: string;
+                } | null;
+                item?: {
+                  id: string;
+                  projectKey: string;
+                  key: string;
+                  title?: string | null;
+                };
+                priority: boolean;
+                revision: number;
+                labels: {
+                  [key: string]: string;
+                };
+                /** Format: date-time */
+                pausedAt: string | null;
+                continuations: {
+                  runId: string;
+                  workflow: string;
+                  project: {
+                    key: string;
+                    codebaseId: string | null;
+                    name: string;
+                  } | null;
+                }[];
+                lastPass: string | null;
+                wakeWith: string[];
               };
         }
       | (
@@ -11964,6 +12356,7 @@ export interface components {
       message: string;
       files: {
         removedBytes: number;
+        removedSourceEntries: number;
         failed: {
           path: string;
           error: string;
@@ -12054,6 +12447,8 @@ export interface components {
           }
         | unknown;
       item_id: string | null;
+      /** Format: date-time */
+      files_retired_at: string | null;
       /** @description The inputs the run was invoked with (`--input`, the run route's `inputs`, a parent's `with:`), as text by name: not the pack settings and declared defaults `metadata.inputs` also holds. What re-running the run supplies again. Empty for a run started before runs recorded it. */
       supplied_inputs: {
         [key: string]: string;
@@ -12513,6 +12908,111 @@ export interface components {
                   | 'unobserved';
               };
         } | null;
+        usage: {
+          totals: {
+            usd: number | null;
+            inputTokens: number | null;
+            outputTokens: number | null;
+          };
+          coverage: {
+            usd?: {
+              /** @enum {string} */
+              state: 'complete' | 'partial' | 'unknown' | 'not_applicable';
+              recordedNodes: number;
+              expectedNodes: number | null;
+              gaps: {
+                path?: string;
+                /** @enum {string} */
+                reason:
+                  | 'unsupported'
+                  | 'not_reported'
+                  | 'unknown'
+                  | 'not_applicable'
+                  | 'invalid'
+                  | 'incomplete'
+                  | 'history_unavailable'
+                  | 'history_absent'
+                  | 'record_unreadable'
+                  | 'measurement_source_absent'
+                  | 'node_kind_unavailable'
+                  | 'unfinished_execution'
+                  | 'total_unavailable'
+                  | 'total_invalid'
+                  | 'total_mismatch'
+                  | 'scope_unattributed'
+                  | 'child_unavailable'
+                  | 'child_usage_mismatch'
+                  | 'child_cycle'
+                  | 'partial_measurement';
+                runId?: string;
+              }[];
+            };
+            inputTokens?: {
+              /** @enum {string} */
+              state: 'complete' | 'partial' | 'unknown' | 'not_applicable';
+              recordedNodes: number;
+              expectedNodes: number | null;
+              gaps: {
+                path?: string;
+                /** @enum {string} */
+                reason:
+                  | 'unsupported'
+                  | 'not_reported'
+                  | 'unknown'
+                  | 'not_applicable'
+                  | 'invalid'
+                  | 'incomplete'
+                  | 'history_unavailable'
+                  | 'history_absent'
+                  | 'record_unreadable'
+                  | 'measurement_source_absent'
+                  | 'node_kind_unavailable'
+                  | 'unfinished_execution'
+                  | 'total_unavailable'
+                  | 'total_invalid'
+                  | 'total_mismatch'
+                  | 'scope_unattributed'
+                  | 'child_unavailable'
+                  | 'child_usage_mismatch'
+                  | 'child_cycle'
+                  | 'partial_measurement';
+                runId?: string;
+              }[];
+            };
+            outputTokens?: {
+              /** @enum {string} */
+              state: 'complete' | 'partial' | 'unknown' | 'not_applicable';
+              recordedNodes: number;
+              expectedNodes: number | null;
+              gaps: {
+                path?: string;
+                /** @enum {string} */
+                reason:
+                  | 'unsupported'
+                  | 'not_reported'
+                  | 'unknown'
+                  | 'not_applicable'
+                  | 'invalid'
+                  | 'incomplete'
+                  | 'history_unavailable'
+                  | 'history_absent'
+                  | 'record_unreadable'
+                  | 'measurement_source_absent'
+                  | 'node_kind_unavailable'
+                  | 'unfinished_execution'
+                  | 'total_unavailable'
+                  | 'total_invalid'
+                  | 'total_mismatch'
+                  | 'scope_unattributed'
+                  | 'child_unavailable'
+                  | 'child_usage_mismatch'
+                  | 'child_cycle'
+                  | 'partial_measurement';
+                runId?: string;
+              }[];
+            };
+          };
+        };
         /** @description The engine's node states: the terminal record's when present, otherwise the engine fold over the events recorded so far. A loop body node holds its latest round. */
         nodes: {
           node_id: string;
@@ -12777,6 +13277,12 @@ export interface components {
             structured_output?: unknown;
           }[];
         }[];
+        /** @description Directories the run's record names, for display only: derived per request and never stored, so a client can shorten them in the run log. `worktree` is the run's working path, `run_artifacts` its artifacts directory, `artifact_runs` the directory that holds the artifacts of the project's runs, and `workflow_source` its captured workflow source. A kind is absent when the run does not record that directory. */
+        known_paths: {
+          /** @enum {string} */
+          kind: 'worktree' | 'run_artifacts' | 'artifact_runs' | 'workflow_source';
+          path: string;
+        }[];
       };
       events: components['schemas']['WorkflowEvent'][];
     };
@@ -12841,6 +13347,8 @@ export interface components {
             toolCallId: string;
             /** @enum {string} */
             status: 'completed' | 'failed' | 'cancelled';
+            /** @enum {boolean} */
+            refused?: true;
             output?: string;
             /** @enum {boolean} */
             outputTruncated?: true;
@@ -12926,6 +13434,7 @@ export interface components {
           instrument: string | null;
           measured_by: string[];
           value: number;
+          median?: number;
           n: number;
           interval: {
             low: number;
@@ -13255,6 +13764,15 @@ export interface components {
               metric: string;
               cost_of?: string;
             }
+          | {
+              /** @enum {string} */
+              shape: 'score';
+              title: string;
+              metric: string;
+              /** @enum {string} */
+              statistic: 'mean' | 'median';
+              unit: string;
+            }
         )[];
       }[];
       errors: {
@@ -13275,6 +13793,7 @@ export interface components {
             path: string;
           };
           label: string;
+          labellers?: string[];
         }[];
         unserved: {
           bindingId: string;
@@ -13284,6 +13803,7 @@ export interface components {
       lastPass: {
         at: string;
         pid: number;
+        host?: string;
         ok: boolean;
         parts: {
           wake?: {
@@ -13295,6 +13815,23 @@ export interface components {
             at: string;
             ok: boolean;
             errors: string[];
+          };
+          retention?: {
+            at: string;
+            ok: boolean;
+            errors: string[];
+            runs?: number;
+            bytes?: number;
+            kept?: {
+              runId: string;
+              reason: string;
+              detail?: string;
+            }[];
+            unlocated?: {
+              runId: string;
+              reason: string;
+            }[];
+            events?: number;
           };
         };
         lastFailure?: {
@@ -13489,6 +14026,15 @@ export interface components {
               metric: string;
               cost_of?: string;
             }
+          | {
+              /** @enum {string} */
+              shape: 'score';
+              title: string;
+              metric: string;
+              /** @enum {string} */
+              statistic: 'mean' | 'median';
+              unit: string;
+            }
         )[];
         problem: string | null;
       } | null;
@@ -13541,6 +14087,7 @@ export interface components {
                 [key: string]: string;
               };
             } | null;
+            atLimit?: string;
             /** @enum {boolean} */
             active: true;
             declared: {
@@ -13576,6 +14123,7 @@ export interface components {
                 [key: string]: string;
               };
             } | null;
+            atLimit?: string;
             /** @enum {boolean} */
             active: false;
             declared: {
@@ -13614,6 +14162,15 @@ export interface components {
     ValidateWorkflowResponse: {
       valid: boolean;
       errors?: string[];
+      issues?: components['schemas']['WorkflowValidationIssue'][];
+    };
+    WorkflowValidationIssue: {
+      /** @enum {string} */
+      level: 'error' | 'warning';
+      nodeId?: string;
+      field: string;
+      message: string;
+      hint?: string;
     };
     ValidateWorkflowBody: {
       definition: {
@@ -13796,21 +14353,6 @@ export interface components {
       };
       contextWindow: number;
     };
-    OpencodeCredentialListResponse: {
-      providers: components['schemas']['OpencodeCredentialProvider'][];
-    };
-    OpencodeCredentialProvider: {
-      id: string;
-      name: string;
-      env: string[];
-      connected: boolean;
-      modelCount: number;
-      authMethods: {
-        /** @enum {string} */
-        type: 'oauth' | 'api';
-        label: string;
-      }[];
-    };
     CodebaseEnvironmentsResponse: {
       environments: components['schemas']['IsolationEnvironment'][];
     };
@@ -13824,6 +14366,211 @@ export interface components {
       updated_at: string;
       days_since_activity: number;
     };
+    ProjectForge:
+      | {
+          /** @enum {string} */
+          kind: 'none';
+        }
+      | {
+          /** @enum {string} */
+          kind: 'unresolved';
+          error: {
+            /** @enum {string} */
+            kind:
+              | 'unavailable'
+              | 'rate_limited'
+              | 'no_plugin_for_host'
+              | 'unsupported_op'
+              | 'no_credential'
+              | 'authorization'
+              | 'not_found'
+              | 'conflict'
+              | 'forge_error'
+              | 'invalid_request'
+              | 'invalid_response'
+              | 'duplicate_host'
+              | 'process_failed'
+              | 'timeout';
+            message: string;
+          };
+        }
+      | {
+          /** @enum {string} */
+          kind: 'forge';
+          forge: {
+            name: string;
+            icon?: string;
+          };
+          repo: {
+            host: string;
+            path: string;
+          };
+          plugin: {
+            name: string;
+            version: string;
+          };
+          overview:
+            | {
+                /** @enum {string} */
+                status: 'ok';
+                /** Format: date-time */
+                syncedAt: string;
+                value: {
+                  repo: {
+                    host: string;
+                    path: string;
+                    /** @enum {boolean} */
+                    hostClaim?: true;
+                  };
+                  /** Format: date-time */
+                  since: string;
+                  /** Format: uri */
+                  url: string;
+                  name: string;
+                  description?: string | null;
+                  stars?: number;
+                  forks?: number;
+                  default_branch?: string;
+                  latest_release?: {
+                    name: string;
+                    /** Format: uri */
+                    url: string;
+                  } | null;
+                  actor?: {
+                    login: string;
+                  };
+                  stats: {
+                    issues_open?: {
+                      count: number;
+                      /** Format: uri */
+                      url: string;
+                    };
+                    issues_unlabeled?: {
+                      count: number;
+                      /** Format: uri */
+                      url: string;
+                    };
+                    issues_bugs?: {
+                      count: number;
+                      /** Format: uri */
+                      url: string;
+                    };
+                    issues_assigned_to_actor?: {
+                      count: number;
+                      /** Format: uri */
+                      url: string;
+                    };
+                    prs_open?: {
+                      count: number;
+                      /** Format: uri */
+                      url: string;
+                    };
+                    prs_draft?: {
+                      count: number;
+                      /** Format: uri */
+                      url: string;
+                    };
+                    prs_review_requested_from_actor?: {
+                      count: number;
+                      /** Format: uri */
+                      url: string;
+                    };
+                    prs_merged_since?: {
+                      count: number;
+                      /** Format: uri */
+                      url: string;
+                    };
+                    issues_closed_since?: {
+                      count: number;
+                      /** Format: uri */
+                      url: string;
+                    };
+                  };
+                  pull_requests?: {
+                    ref: {
+                      repo: {
+                        host: string;
+                        path: string;
+                        /** @enum {boolean} */
+                        hostClaim?: true;
+                      };
+                      number: number;
+                    };
+                    /** @enum {string} */
+                    kind: 'issue' | 'pr';
+                    /** Format: uri */
+                    url: string;
+                    /** @enum {string} */
+                    state: 'open' | 'closed';
+                    title: string;
+                    /** Format: date-time */
+                    updatedAt: string;
+                    author?: {
+                      host: string;
+                      id: string;
+                      login: string | null;
+                      /** @enum {string|null} */
+                      type?: 'user' | 'bot' | 'organization' | null;
+                    } | null;
+                    labels?: string[];
+                    is_draft?: boolean;
+                  }[];
+                  issues?: {
+                    ref: {
+                      repo: {
+                        host: string;
+                        path: string;
+                        /** @enum {boolean} */
+                        hostClaim?: true;
+                      };
+                      number: number;
+                    };
+                    /** @enum {string} */
+                    kind: 'issue' | 'pr';
+                    /** Format: uri */
+                    url: string;
+                    /** @enum {string} */
+                    state: 'open' | 'closed';
+                    title: string;
+                    /** Format: date-time */
+                    updatedAt: string;
+                    author?: {
+                      host: string;
+                      id: string;
+                      login: string | null;
+                      /** @enum {string|null} */
+                      type?: 'user' | 'bot' | 'organization' | null;
+                    } | null;
+                    labels?: string[];
+                    is_draft?: boolean;
+                  }[];
+                };
+              }
+            | {
+                /** @enum {string} */
+                status: 'failed';
+                error: {
+                  /** @enum {string} */
+                  kind:
+                    | 'unavailable'
+                    | 'rate_limited'
+                    | 'no_plugin_for_host'
+                    | 'unsupported_op'
+                    | 'no_credential'
+                    | 'authorization'
+                    | 'not_found'
+                    | 'conflict'
+                    | 'forge_error'
+                    | 'invalid_request'
+                    | 'invalid_response'
+                    | 'duplicate_host'
+                    | 'process_failed'
+                    | 'timeout';
+                  message: string;
+                };
+                remedy?: string;
+              };
+        };
     WebPushKey: {
       publicKey: string;
     };

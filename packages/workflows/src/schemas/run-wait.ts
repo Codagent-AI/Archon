@@ -126,49 +126,67 @@ const workflowWaitNodeOwnerFields = {
   owner: z.literal('node'),
   nodeId: z.string().min(1),
 } as const;
+/** One session a named-resume session descends from: the handle key it was forked under. */
+export const sessionLineageEntrySchema = z.object({
+  key: z.string().min(1),
+  sessionId: z.string().min(1),
+  provider: z.string().min(1),
+  model: z.string().min(1).optional(),
+  // Fork-only: the provider's marker for the session's turn at this point (see the cursor).
+  checkpoint: z.string().min(1).optional(),
+});
+export type SessionLineageEntry = z.infer<typeof sessionLineageEntrySchema>;
+
 export const sessionCursorSchema = z.object({
   sessionId: z.string().min(1),
   provider: z.string().min(1),
   // The model the session ran on, when it resolved one. A `context: same` node does not
   // continue a session from another model. Absent in metadata written by older binaries.
   model: z.string().min(1).optional(),
+  // Fork-only: the provider's marker for the end of this session's latest turn, when it
+  // reports one (Codex). A named resume continues the session from exactly this point: in
+  // place while it is still the session's latest turn, else as a fork through it. One session
+  // id can then hold several points, so lineage compares points (`sessionPointId`), not ids.
+  checkpoint: z.string().min(1).optional(),
+  // The sessions a named-resume session was forked from, oldest first (#6470). Every point
+  // recorded is immutable: a fork never changes, and an in-place continuation only appends
+  // after the point. So a shared entry is a real shared turn.
+  // Absent for other sessions and in metadata written by older binaries.
+  lineage: z.array(sessionLineageEntrySchema).optional(),
+  // Session points (`sessionPointId`) of parallel resumer branches this session's chain
+  // joined and gave up, as the top-level rule gives them up at a join: a group never exports
+  // them past it.
+  resolves: z.array(z.string().min(1)).optional(),
 });
 export type SessionCursor = z.infer<typeof sessionCursorSchema>;
 
 /**
- * A completed step on a named session's lineage: the step's record key (its path with loop
- * iterations), its provider session, and the provider's marker for the step's last turn,
- * when the provider reports one.
+ * One point of a session: its id, and its checkpoint when the provider reports one. Two
+ * points of one session continued in place differ only by checkpoint.
  */
-export const namedSessionBranchSchema = z.object({
-  key: z.string().min(1),
-  sessionId: z.string().min(1),
-  checkpoint: z.string().min(1).optional(),
-});
-export type NamedSessionBranch = z.infer<typeof namedSessionBranchSchema>;
+export function sessionPointId(point: { sessionId: string; checkpoint?: string }): string {
+  return point.checkpoint === undefined
+    ? point.sessionId
+    : `${point.sessionId}@${point.checkpoint}`;
+}
 
 /**
- * A point a step continued from because it was the last point several branches shared also
- * lists the points of those branches (`merged`): the step resolved them, so a later step that
- * continues the step is not sent back to this point by them.
+ * A body's cursors as a pause saved them. A pause written by a fork build before its named
+ * resume moved onto the lineage above recorded `lineage` entries without `provider`; that
+ * lineage is dropped on read, so the cursor still continues its session (and its
+ * `checkpoint`) and a group export treats it as a chain of one.
  */
-export const namedSessionPointSchema = namedSessionBranchSchema.extend({
-  merged: z.array(namedSessionBranchSchema).optional(),
-});
-export type NamedSessionPoint = z.infer<typeof namedSessionPointSchema>;
+export const bodySessionCursorsSchema = z.record(
+  z.string().min(1),
+  z.preprocess(withoutForeignLineage, sessionCursorSchema)
+);
 
-/**
- * A named session a later step can continue: the latest point and the points before it,
- * root first. A cursor saved before lineage existed has only `sessionId` and `provider`.
- */
-export const namedSessionCursorSchema = sessionCursorSchema.extend({
-  key: z.string().min(1).optional(),
-  checkpoint: z.string().min(1).optional(),
-  lineage: z.array(namedSessionPointSchema).optional(),
-});
-export type NamedSessionCursor = z.infer<typeof namedSessionCursorSchema>;
-export const bodySessionCursorsSchema = z.record(z.string().min(1), namedSessionCursorSchema);
-export type BodySessionCursors = z.infer<typeof bodySessionCursorsSchema>;
+function withoutForeignLineage(value: unknown): unknown {
+  if (typeof value !== 'object' || value === null || !('lineage' in value)) return value;
+  return sessionLineageEntrySchema.array().safeParse(value.lineage).success
+    ? value
+    : { ...value, lineage: undefined };
+}
 
 export const bodySessionCursorAncestrySchema = z.record(
   z.string().min(1),
@@ -374,6 +392,21 @@ export type ScheduledWorkflowResume = z.infer<typeof scheduledWorkflowResumeSche
 
 export function isScheduledWorkflowResume(value: unknown): value is ScheduledWorkflowResume {
   return scheduledWorkflowResumeSchema.safeParse(value).success;
+}
+
+/**
+ * The quota schedule a failed run still waits on: valid and not yet triggered, so a wake pass
+ * resumes the run once `resumeAt` passes. Undefined for any other run.
+ */
+export function pendingScheduledResume(
+  run: Pick<WorkflowRun, 'status' | 'metadata'>
+): ScheduledWorkflowResume | undefined {
+  const scheduled = run.metadata.scheduled_resume;
+  return run.status === 'failed' &&
+    isScheduledWorkflowResume(scheduled) &&
+    scheduled.triggeredAt === undefined
+    ? scheduled
+    : undefined;
 }
 
 export type WorkflowDeadlineWaitContext = Extract<WorkflowWaitContext, { resumeAt: string }>;

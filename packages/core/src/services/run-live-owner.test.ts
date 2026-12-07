@@ -1,9 +1,8 @@
 // @archon-test-isolated
-import { describe, expect, expectTypeOf, test } from 'bun:test';
+import { describe, expect, expectTypeOf, spyOn, test } from 'bun:test';
 import type { z } from 'zod';
 import type { ProcessGroupStop } from '@archon/paths/plugin-process';
 import { processGroupStopSchema } from './run-owner-preparation';
-import { testTimeout } from '@archon/paths/test-utils';
 import {
   chmodSync,
   existsSync,
@@ -26,6 +25,7 @@ import {
   withRunLiveOwner,
   type RunLiveOwnerWatchEvent,
 } from './run-live-owner';
+import { HOLD_RETRY_INTERVAL_MS, holdRunLiveOwner } from './run-live-owner-hold';
 
 /**
  * How long an in-process live-owner transition may take to become observable.
@@ -40,12 +40,6 @@ import {
  * to state one and say why rather than inherit this.
  */
 const LIVE_OWNER_EVENT_DEADLINE_MS = 3_000;
-
-/**
- * Several times the idle lease timeout that used to cut a slow stop off (#3516), and on the
- * scale of the slowest stop a lease has had to outlive.
- */
-const SLOW_STOP_IDLE_MS = 9_000;
 
 async function waitFor(check: () => boolean, timeoutMs: number): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -122,6 +116,107 @@ describe('run live owner', () => {
       await owner.close();
     }
     expect(isRunOwnedByThisProcess(runId)).toBe(false);
+  });
+
+  test('overlapping holds share one endpoint that outlives the first release', async () => {
+    const runId = `hold-${crypto.randomUUID()}`;
+    const path = runLiveOwnerPath(runId);
+    // The second continuation starts while the first is still opening the endpoint.
+    const [first, second] = await Promise.all([holdRunLiveOwner(runId), holdRunLiveOwner(runId)]);
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+    expect(isRunOwnedByThisProcess(runId)).toBe(true);
+    expect(await canConnectToRunLiveOwner(path)).toBe(true);
+    // The continuation that opened it loses the resume claim; the other one runs the parent.
+    await first?.();
+    await first?.();
+    expect(isRunOwnedByThisProcess(runId)).toBe(true);
+    expect(await canConnectToRunLiveOwner(path)).toBe(true);
+    await second?.();
+    expect(isRunOwnedByThisProcess(runId)).toBe(false);
+    expect(await canConnectToRunLiveOwner(path)).toBe(false);
+  });
+
+  test('a continuation inside the run own owner keeps that owner and does not wait', async () => {
+    const runId = `hold-owned-${crypto.randomUUID()}`;
+    const owner = await startRunLiveOwner(runId);
+    try {
+      const started = Date.now();
+      const release = await holdRunLiveOwner(runId, { insideOwner: true });
+      expect(release).not.toBeNull();
+      await release?.();
+      expect(Date.now() - started).toBeLessThan(HOLD_RETRY_INTERVAL_MS);
+      expect(isRunOwnedByThisProcess(runId)).toBe(true);
+    } finally {
+      await owner.close();
+    }
+  });
+
+  test('a finishing sub-run waits out an in-process owner that closes, then publishes its own endpoint', async () => {
+    const runId = `hold-outside-${crypto.randomUUID()}`;
+    const path = runLiveOwnerPath(runId);
+    const outside = await startRunLiveOwner(runId);
+    const closeLater = Bun.sleep(250).then(() => outside.close());
+    const release = await holdRunLiveOwner(runId);
+    await closeLater;
+    expect(release).not.toBeNull();
+    // The outside owner is gone, and the parent is still reachable.
+    expect(await canConnectToRunLiveOwner(path)).toBe(true);
+    await release?.();
+    expect(await canConnectToRunLiveOwner(path)).toBe(false);
+
+    // An outside owner that never closes is given up on: the caller goes on to the claim.
+    const stuck = await startRunLiveOwner(`hold-stuck-outside-${crypto.randomUUID()}`);
+    try {
+      expect(await holdRunLiveOwner(stuck.lease.runId)).toBeNull();
+    } finally {
+      await stuck.close();
+    }
+  });
+
+  test('a new hold waits for the previous release to finish closing, and its endpoint outlasts it', async () => {
+    const runId = `hold-closing-own-${crypto.randomUUID()}`;
+    const path = runLiveOwnerPath(runId);
+    const first = await holdRunLiveOwner(runId);
+    const closingFirst = first?.();
+    const second = await holdRunLiveOwner(runId);
+    await closingFirst;
+    expect(second).not.toBeNull();
+    expect(isRunOwnedByThisProcess(runId)).toBe(true);
+    expect(await canConnectToRunLiveOwner(path)).toBe(true);
+    await second?.();
+    expect(await canConnectToRunLiveOwner(path)).toBe(false);
+  });
+
+  test('waits for another process to close its endpoint, then gives up with null', async () => {
+    const listenForeign = async (runId: string): Promise<Server> => {
+      const server = createServer();
+      await new Promise<void>(resolve => server.listen(runLiveOwnerPath(runId), resolve));
+      return server;
+    };
+    const closeForeign = async (runId: string, server: Server): Promise<void> => {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      rmSync(runLiveOwnerPath(runId), { force: true });
+    };
+
+    // The original owner closes just after the child's hold started.
+    const closingId = `hold-closing-${crypto.randomUUID()}`;
+    const closing = await listenForeign(closingId);
+    const closeLater = Bun.sleep(250).then(() => closeForeign(closingId, closing));
+    const release = await holdRunLiveOwner(closingId);
+    await closeLater;
+    expect(release).not.toBeNull();
+    expect(isRunOwnedByThisProcess(closingId)).toBe(true);
+    await release?.();
+
+    // One that never closes is given up on, so the caller goes on to the resume claim.
+    const stuckId = `hold-stuck-${crypto.randomUUID()}`;
+    const stuck = await listenForeign(stuckId);
+    try {
+      expect(await holdRunLiveOwner(stuckId)).toBeNull();
+    } finally {
+      await closeForeign(stuckId, stuck);
+    }
   });
 
   // The store resumes a running run only under a held lease for it (`requireOwnerlessLease`).
@@ -229,28 +324,39 @@ describe('run live owner', () => {
     expect(events).toEqual(['control_handoff', 'attention']);
   });
 
-  test(
-    'holds a committed stop lease for as long as both ends are alive, however slow the stop',
-    async () => {
-      // A stop can wait seconds terminating and confirming the tree with nothing sent on
-      // the lease (#3516). An idle timer on either end used to close the lease during that
-      // wait, and the stop then refused a live owner. Idle past that window, then prove
-      // both ends still hold the lease.
-      const runId = `slow-stop-${crypto.randomUUID()}`;
-      const owner = await startRunLiveOwner(runId, { detachedProcessPid: process.pid });
-      const lease = await requestRunLiveOwnerStop(runId);
-      try {
-        await lease.commit();
-        await Bun.sleep(SLOW_STOP_IDLE_MS);
-        expect(lease.isLive()).toBe(true);
-        expect(owner.isStopRequested()).toBe(true);
-      } finally {
-        lease.release();
-        await owner.close();
-      }
-    },
-    testTimeout(SLOW_STOP_IDLE_MS + 5_000)
-  );
+  test('holds a committed stop lease for as long as both ends are alive, however slow the stop', async () => {
+    // A stop can wait seconds terminating and confirming the tree with nothing sent on
+    // the lease (#3516). An idle timeout on either end's socket used to close the lease
+    // during that wait, and the stop then refused a live owner. Rather than idle past the
+    // window, record every socket timeout armed and prove that, once committed, neither
+    // end of the lease is left with one.
+    const runId = `slow-stop-${crypto.randomUUID()}`;
+    const armed = new Map<Socket, number>();
+    const realSetTimeout = Socket.prototype.setTimeout;
+    const setTimeoutSpy = spyOn(Socket.prototype, 'setTimeout').mockImplementation(function (
+      this: Socket,
+      ...args: Parameters<Socket['setTimeout']>
+    ) {
+      armed.set(this, args[0]);
+      return realSetTimeout.apply(this, args);
+    });
+    const owner = await startRunLiveOwner(runId, { detachedProcessPid: process.pid });
+    const lease = await requestRunLiveOwnerStop(runId);
+    try {
+      await lease.commit();
+      await waitForOwnerEvent(() => owner.isStopRequested());
+      const leaseEnds = [...armed].filter(([socket]) => !socket.destroyed);
+      // The controller's end and the owner's end of the one lease.
+      expect(leaseEnds).toHaveLength(2);
+      expect(leaseEnds.map(([, timeout]) => timeout)).toEqual([0, 0]);
+      expect(lease.isLive()).toBe(true);
+      expect(owner.isStopRequested()).toBe(true);
+    } finally {
+      setTimeoutSpy.mockRestore();
+      lease.release();
+      await owner.close();
+    }
+  });
 
   test('reads the Windows job an owner reports, and refuses one that is not a name', async () => {
     const runId = `windows-job-${crypto.randomUUID()}`;

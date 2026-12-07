@@ -12,7 +12,7 @@ import type { WORKFLOW_SOURCES } from './workflow-source';
 
 /**
  * Bumped when the captured property set changes (documented in README). 7 is
- * skipped: a fork shipping this embedded key already sends it.
+ * skipped because it was already used by another distribution.
  */
 export const TELEMETRY_SCHEMA_VERSION = 14;
 
@@ -195,10 +195,6 @@ export interface DeploymentShapeProperties {
   githubAuthMode?: 'app' | 'pat' | 'none' | 'conflict';
   /** Hosted chat plugin ids, sent only as a count and `adapter_slack`; ids never leave. */
   chatPluginIds?: readonly string[];
-  adapterTelegram?: boolean;
-  adapterDiscord?: boolean;
-  adapterGitea?: boolean;
-  adapterGitlab?: boolean;
 }
 
 /** Where an install keeps runs: the file store (CLI only) or a database. */
@@ -426,10 +422,6 @@ export function archonSurfaceEventProperties(props: ArchonStartedProperties): Ev
       github_auth_mode: props.githubAuthMode,
       chat_plugins: props.chatPluginIds?.length,
       adapter_slack: props.chatPluginIds?.includes('slack'),
-      adapter_telegram: props.adapterTelegram,
-      adapter_discord: props.adapterDiscord,
-      adapter_gitea: props.adapterGitea,
-      adapter_gitlab: props.adapterGitlab,
     }),
   };
 }

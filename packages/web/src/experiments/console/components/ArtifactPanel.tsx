@@ -8,6 +8,7 @@ import { K } from '../store/keys';
 import * as skill from '../skills';
 import { HttpError } from '../lib/http';
 import type { ArtifactFile } from '../skills/runs';
+import { withBasePath } from '@/lib/base-path';
 
 interface ArtifactPanelProps {
   runId: string;
@@ -166,10 +167,12 @@ const REMARK_PLUGINS = [remarkGfm, remarkBreaks];
 const REHYPE_PLUGINS = [rehypeHighlight];
 
 function artifactUrlFor(runId: string, path: string): string {
-  return `/api/artifacts/${encodeURIComponent(runId)}/${path
-    .split('/')
-    .map(encodeURIComponent)
-    .join('/')}`;
+  return withBasePath(
+    `/api/artifacts/${encodeURIComponent(runId)}/${path
+      .split('/')
+      .map(encodeURIComponent)
+      .join('/')}`
+  );
 }
 
 function ArtifactViewer({ runId, path }: ViewerProps): ReactElement {

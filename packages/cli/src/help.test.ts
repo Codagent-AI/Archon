@@ -8,6 +8,7 @@ import { convertOutputSchema } from '@archon/workflows/output-types/schema-to-ts
 import { formatSpecLine, helpEntries, renderHelp, renderHelpFor } from './help';
 import { forgeRequestHelp } from './help-table/forge-request';
 import { cliArgOptions } from './args';
+import { orderedFlags } from './help-table/options';
 import { attachmentCommands } from './attachment-commands';
 
 const CLI_ENTRY = join(import.meta.dir, 'cli.ts');
@@ -63,6 +64,13 @@ it('renders every scopedFlags entry in its own scoped --help Options block', () 
         formatSpecLine(flag.spec, flag.description)
       );
     }
+  }
+});
+
+it('advertises only flags the strict parser accepts', () => {
+  for (const { spec } of orderedFlags) {
+    const name = spec.slice(2).split(/[ ,<]/)[0];
+    expect(cliArgOptions[name], `${spec} is missing from cliArgOptions`).toBeDefined();
   }
 });
 
@@ -319,6 +327,7 @@ Commands:
   state <get|put|patch|log|delete|list|claim>
                              Read and audit durable project or install JSON documents
   metrics [name]             Aggregate metric records by name, window and instrument
+  home status                Show what the home holds per project and what the next retention pass frees
   tracker sync               Bring every tracked project's item tracker up to date in one pass (no server needed)
   tracker release <project>  Let go of a project's tracker pass held by a process this host cannot prove gone
   forge resolve              Resolve an explicit remote through optional forge plugins
@@ -334,7 +343,7 @@ Commands:
   pack graph <pack>          Show a pack's stages, their outcomes and the run-ended arrows between them,
                              each active in this install or declared and inactive (--json for the read)
   pack bindings <pack>       Write a pack's recommended trigger bindings as files for one repository;
-                             registers and schedules nothing. Needs --repo, --host, --run-as and --out
+                             registers and schedules nothing. Needs --repo; prints each default it uses
   chat <message>             Send a message to the orchestrator
   setup [--scope <home|project>] Interactive setup wizard for credentials and config
   workflow list [name] [--full] [--json]
@@ -386,6 +395,9 @@ Commands:
                              duplicate_of, read from --item to --to. Recording it again leaves one link; prints the link's id
   workflow items             This project's items with a run started in a window (default the last 30 days),
                              each with all its runs, questions, answers and merge, ordered by item id
+  workflow result <run-id> --project-of <run-id>
+                             A run's returned result and outcome, read only in the project of the run
+                             --project-of names (archon:script runResult())
   workflow merged --item <key> --change <ref> --at <ISO>
                              Record that an item's change merged, as the forge reported it. Recorded once:
                              a second report keeps the first
@@ -396,6 +408,10 @@ Commands:
                              Record the branch an item's change lands on. Every fresh run on the item, and on
                              an item part_of it that records none, is cut from it and proposes against it.
                              Recording again replaces it. With --from, first create the branch on the remote
+  workflow change --item <key> --change <ref>
+                             Record the change proposed for an item, such as its pull request URL. A run's end on
+                             the item records a merge the forge reports for it, however it was merged.
+                             Recording again replaces it
   workflow priority --item <key> [--clear]
                              Give an item priority. Its queued starts, and those of items part_of it, go ahead of
                              ordinary queued starts on each resource at the next drain; a held slot is never taken
@@ -419,7 +435,7 @@ Commands:
                              test a workflow script outside a run: bun --preload <file> script.ts
   isolation list             List all active worktrees/environments
   isolation cleanup [days]   Remove eligible worktrees by inactivity, containers by creation age (default: 7 days)
-  isolation cleanup --merged [--json] Remove worktrees covered by Git integration or a merged PR
+  isolation cleanup --merged [--json] Remove merged worktrees, and ended runs' worktrees whose commits are all on the remote
   isolation cleanup schedule install|remove|status
                              Manage the OS timer that runs the merged cleanup
   complete <branch> [...]    Remove worktree and local branch; retain remote branch
@@ -452,7 +468,7 @@ Commands:
   telemetry no-match         Record an agent decision that no workflow fits
   validate workflows [name]  Validate workflow definitions and their references
   validate commands [name]   Validate command files
-  version, --version, -V     Show version info (also -v when used alone)
+  version [--json], --version, -V Show version info (also -v when used alone)
   help                       Show this help message
 
 Options:
@@ -478,7 +494,8 @@ Options:
   --config <path>            Load a sparse YAML config layer for one fresh workflow run
   --config-from-run <run-id> Start a fresh run with the run config another run was started with
   --adopt <run-id>           Start a new run adopting a terminal run's worktree/branch + artifacts ($ADOPTED_RUN_DIR)
-  --supersedes <run-id>      Record this fresh run as replacing the prior run's open item; with a workflow name, no lane inheritance.
+  --supersedes <run-id>      Record this fresh run as replacing the prior run's open item; with a workflow name, no lane inheritance,
+                             and when it names the same workflow, the prior run's recorded inputs, each --input replacing the one it names.
                              With no name, start that run again from its record: project, workflow, source, base, inputs and
                              checkout hand-off; an explicit --base wins over the recorded base
   --dry-run                  Simulate workflow DAG control flow without creating a run or contacting a provider
@@ -486,16 +503,16 @@ Options:
   --stubs-init <path>        Write a dry-run stub scaffold and exit; omits child workflows.
                              Reached child workflows need authored stubs unless fan-out items resolve to [].
   --default-stubs            Fill missing reached AI, bash, and script nodes with validated placeholders during --dry-run.
-                             With --exec-code, unstubbed bash/script nodes execute locally instead. Explicit stubs win.
+                             With --exec-code, unstubbed bash/script nodes execute locally instead. Explicit stubs suppress bodies, not probes.
                              Reached child workflows need authored stubs unless fan-out items resolve to [].
-  --exec-code                Execute trusted unstubbed bash/script nodes locally during --dry-run, even with --default-stubs.
-                             Explicit stubs win; default is no code execution.
+  --exec-code                Execute trusted unstubbed bash/script bodies and loop until_bash probes locally during --dry-run, even with --default-stubs.
+                             Explicit stubs suppress bodies, not probes; default is no code execution.
   --pause-at-gates           Stop a dry-run at approval gates instead of auto-approving
   --providers <ids>          Add comma-separated maintained providers, skipping the setup provider question
   --spawn                    Open setup wizard in a new terminal window (for setup command)
   --quiet, -q                Log warnings and errors only (the default except for serve)
   --verbose, -v              Show debug-level logs (on stderr; on stdout for serve)
-  --json                     Output machine-readable JSON (list/status/get/artifacts/wait/attention/runs/approve/reject/respond/answer/cancel/pause/abandon/resume, project list/add/config)
+  --json                     Output machine-readable JSON (list/status/get/artifacts/wait/attention/runs/approve/reject/respond/answer/cancel/pause/abandon/resume, project list/add/config, version)
   --events                   For verbose JSON status/get: output raw event rows instead of node summaries
   --occurrence <id>          For 'workflow approve/reject/respond/answer/attention label': refuse the write unless the run is still
                              paused at this occurrence (the 'occurrence' that 'workflow wait --json' reports; required by answer
@@ -506,12 +523,13 @@ Options:
   --no-wait                  For 'workflow run': refuse instead of waiting, naming the resource when the workflow's
                              resource is full, or the holding run when another run of the workflow on the same --item
                              is not terminal (with or without a resource:), or who set the install hold while it is set
+  --lost                     For 'workflow status': show only active runs reported unreachable: their recorded owner on this host does not answer
   --all                      For 'workflow status/runs': list across all projects (ignore cwd scope)
   --status <status>          For 'workflow runs': filter to one status (running, completed, failed, ...)
-  --item <key>               The item a 'workflow run' or 'trigger fire' start belongs to; for 'workflow runs': read the item's runs, open questions and answers; for 'workflow rule': the item the ruling is on; for 'workflow end': the item to end; for 'workflow merged': the item whose change merged; for 'workflow landing': the item whose landing branch is recorded; for 'workflow title': the item the title is set on; for 'workflow priority': the item to give priority or clear it on; for 'workflow link': the item the link is from; for 'workflow wait/cancel/abandon': the item whose runs to wait on or act on
+  --item <key>               The item a 'workflow run' or 'trigger fire' start belongs to; for 'workflow runs': read the item's runs, open questions and answers; for 'workflow rule': the item the ruling is on; for 'workflow end': the item to end; for 'workflow merged': the item whose change merged; for 'workflow landing': the item whose landing branch is recorded; for 'workflow change': the item whose change is recorded; for 'workflow title': the item the title is set on; for 'workflow priority': the item to give priority or clear it on; for 'workflow link': the item the link is from; for 'workflow wait/cancel/abandon': the item whose runs to wait on or act on
   --no-item                  For 'trigger fire': start the run on no item instead of inheriting the firing run's item
   --priority                 For 'trigger fire': give the start's item priority once, when the fire is accepted
-  --open                     For 'workflow runs': the open-work inbox — failed runs nothing has adopted or superseded
+  --open                     For 'workflow runs': the open-work inbox — failed runs nothing has adopted or superseded; items whose end holds are left out
   --limit <n>                For 'workflow runs': max rows (default 20); for 'workflow items': items a page (default 20, at most 100)
   --timeout <seconds>        For 'workflow wait': give up after N seconds (default: wait indefinitely)
   --follow                   For 'workflow logs': stream appended rows until the run ends
@@ -553,9 +571,14 @@ Examples:
   archon skill add
   archon skill add /path/to/project
   archon skill add --pack owner/repo
-  archon plugin add coleam00/Archon/plugins/forge-github
+  archon plugin add Codagent-AI/Archon/plugins/forge-github
 
 `;
+
+  it("lists --item and --change in 'workflow change --help'", () => {
+    expect(scopedHelpOptions(['workflow', 'change'])).toContain('--item <key>');
+    expect(scopedHelpOptions(['workflow', 'change'])).toContain('--change <ref>');
+  });
 
   it('advertises throughput on the two run-history views', () => {
     expect(scopedHelpOptions(['workflow', 'get'])).toContain('--throughput');
@@ -620,7 +643,7 @@ it('provider and plugin add help exposes the supported commands and plugin examp
   expect(renderHelp('provider', 'add')).toContain('provider add <id...>');
   const plugin = renderHelp('plugin', 'add');
   expect(plugin).toContain('plugin add <owner/repo[/path][@tag]>');
-  expect(plugin).toContain('archon plugin add coleam00/Archon/plugins/forge-github');
+  expect(plugin).toContain('archon plugin add Codagent-AI/Archon/plugins/forge-github');
 });
 
 it('every supported attachment verb has scoped help, with aliases scoped only', () => {

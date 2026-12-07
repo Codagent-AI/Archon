@@ -87,6 +87,8 @@ const mockGetDagResumeSnapshot = mock<(_id: string) => Promise<DagResumeSnapshot
 const mockListWorkflowEvents = mock<IWorkflowStore['listWorkflowEvents']>(async () => []);
 const mockListEventsForRuns = mock<IWorkflowStore['listEventsForRuns']>(async () => new Map());
 mock.module('../db/workflow-events', () => ({
+  listLatestEventTimes: mock(async () => new Map()),
+  listLatestAgentMessages: mock(async () => new Map()),
   insertWorkflowEvent: mock(() => Promise.resolve()),
   listWorkflowEvents: mockListWorkflowEvents,
   listEventsForRuns: mockListEventsForRuns,
@@ -102,9 +104,27 @@ mock.module('../db/codebases', () => ({
   getCodebase: mockGetCodebase,
 }));
 
+// Vendor → env-var names consumed by credentials/delivery (#1955). A realistic subset of
+// the generated map (incl. HF_TOKEN, the upstream var), each in pi-ai's order: delivery
+// writes to the first name.
+const mockPiEnvVars: Record<string, readonly string[]> = {
+  anthropic: ['ANTHROPIC_API_KEY'],
+  openai: ['OPENAI_API_KEY'],
+  'github-copilot': ['COPILOT_GITHUB_TOKEN'],
+  openrouter: ['OPENROUTER_API_KEY'],
+  google: ['GEMINI_API_KEY'],
+  groq: ['GROQ_API_KEY'],
+  huggingface: ['HF_TOKEN'],
+  'google-vertex': ['GOOGLE_CLOUD_API_KEY'],
+};
+
 const credentialCatalog = await import('../../../providers/src/credential-catalog');
 const codexCredentialEnv = await import('../../../providers/src/codex/credential-env');
+const { processScopedProviderSettings } = await import(
+  '../../../providers/src/maintained-descriptors'
+);
 mock.module('@archon/providers', () => ({
+  processScopedProviderSettings,
   CODEX_CREDENTIAL_ENV: codexCredentialEnv.CODEX_CREDENTIAL_ENV,
   providerRegistry: { get: () => undefined, list: () => [] } satisfies ProviderRegistry,
   LEGACY_VENDOR_ALIASES: credentialCatalog.LEGACY_VENDOR_ALIASES,
@@ -120,18 +140,9 @@ mock.module('@archon/providers', () => ({
   isRegisteredProvider: mock((): boolean => false),
   InvalidProviderRunConfigError: class InvalidProviderRunConfigError extends Error {},
   getProviderCapabilities: mock((): { effortControl: boolean } => ({ effortControl: false })),
-  // Vendor → env-var map consumed by credentials/delivery (#1955). A realistic
-  // subset of the generated map (incl. HF_TOKEN, the upstream var).
-  PI_PROVIDER_ENV_VARS: {
-    anthropic: 'ANTHROPIC_API_KEY',
-    openai: 'OPENAI_API_KEY',
-    'github-copilot': 'COPILOT_GITHUB_TOKEN',
-    openrouter: 'OPENROUTER_API_KEY',
-    google: 'GEMINI_API_KEY',
-    groq: 'GROQ_API_KEY',
-    huggingface: 'HF_TOKEN',
-    'google-vertex': 'GOOGLE_CLOUD_API_KEY',
-  },
+  PI_PROVIDER_ENV_VARS: mockPiEnvVars,
+  piEnvVarNames: (vendor: string): readonly string[] => mockPiEnvVars[vendor] ?? [],
+  primaryPiEnvVar: (vendor: string): string | undefined => mockPiEnvVars[vendor]?.[0],
   PI_AMBIENT_VENDORS: ['amazon-bedrock', 'google-vertex'],
 }));
 

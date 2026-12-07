@@ -129,6 +129,7 @@ export function makeWorkflowRun(overrides: Partial<WorkflowRun> = {}): WorkflowR
     adopted_from_run_id: null,
     output_root: null,
     checkout_baseline: null,
+    files_retired_at: null,
     item_id: null,
     ...overrides,
   };
@@ -183,6 +184,8 @@ export function makeDashboardRun(
   return {
     ...makeWorkflowRun(),
     codebase_name: 'Archon',
+    item_key: null,
+    item_title: null,
     platform_type: 'cli',
     worker_platform_id: null,
     parent_platform_id: null,
@@ -355,6 +358,8 @@ mock.module('../../db/workflows', () => ({
 }));
 
 mock.module('../../db/workflow-events', () => ({
+  listLatestEventTimes: mock(async () => new Map()),
+  listLatestAgentMessages: mock(async () => new Map()),
   listWorkflowEvents: mock<typeof WorkflowEventDb.listWorkflowEvents>(async () => []),
   createWorkflowEvent: mockCreateWorkflowEvent,
 }));
@@ -522,6 +527,10 @@ mock.module('../../services/cleanup-service', () => ({
   getWorktreeStatusBreakdown: mockGetWorktreeStatusBreakdown,
 }));
 mock.module('../../services/cleanup/run-lock', () => ({
+  getActiveUseBlocker: mock(async () => null),
+  listRemoteTips: mock(),
+  sweepRemoteTips: mock(),
+  checkOnRemoteRemoval: mock(),
   getUseBlocker: mockGetUseBlocker,
   useBlockerLogFields: () => ({}),
   getCleanupRunLock: mock(),

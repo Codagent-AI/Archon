@@ -14,11 +14,13 @@ import {
 } from '../compiled-command';
 import { IncludeExpansionError } from './expansion-error';
 import { OUTPUT_REF_PATTERN } from './output-refs';
+import { sessionInputNames } from '../workflow-inputs';
+import { referencedSessionInput } from '../loader/session-inputs';
 
 /** One command node inside an included block, and the ids its body may reference. */
 interface BlockCommandScope {
   includeNode: IncludeDirective;
-  child: Pick<WorkflowDefinition, 'name'>;
+  child: Pick<WorkflowDefinition, 'name' | 'inputs'>;
   commandContents: ReadonlyMap<string, IncludeCommandContent>;
   currentIds: ReadonlySet<string>;
   enclosingIds: ReadonlySet<string>;
@@ -40,7 +42,7 @@ interface BlockCommandScope {
 export function materializeBlockCommandPrompts(
   node: DagNode,
   includeNode: IncludeDirective,
-  child: Pick<WorkflowDefinition, 'name'>,
+  child: Pick<WorkflowDefinition, 'name' | 'inputs'>,
   commandContents: ReadonlyMap<string, IncludeCommandContent>,
   currentIds: ReadonlySet<string>,
   enclosingIds: ReadonlySet<string>,
@@ -64,7 +66,7 @@ export function materializeBlockCommandPrompts(
     ];
     if (existing !== undefined) return node;
     const loop = { ...node.loop } as typeof node.loop & LoopWithCompiledCommand;
-    loop[COMPILED_LOOP_COMMAND] = compileBlockCommand(node, node.loop.command, scope);
+    loop[COMPILED_LOOP_COMMAND] = compileBlockCommand(node, node.loop.command, scope, new Set());
     const materialized: DagNode = { ...node, loop };
     setIncludeOutputAliases(materialized, undefined);
     return materialized;
@@ -101,7 +103,12 @@ function materializeCommandAgent(
   source: Extract<AgentNode['source'], { kind: 'command' }>,
   scope: BlockCommandScope
 ): DagNode {
-  const compiled = compileBlockCommand(node, source.name, scope);
+  const compiled = compileBlockCommand(
+    node,
+    source.name,
+    scope,
+    new Set(Object.keys(source.with ?? {}))
+  );
   if (compiled.error !== undefined) {
     const content = scope.commandContents.get(source.name);
     throw new IncludeExpansionError(
@@ -121,10 +128,12 @@ function materializeCommandAgent(
   return materialized;
 }
 
+/** `boundNames`: the node's own `with:` keys, which the executor resolves over block inputs. */
 function compileBlockCommand(
   node: DagNode,
   commandName: string,
-  scope: BlockCommandScope
+  scope: BlockCommandScope,
+  boundNames: ReadonlySet<string>
 ): CompiledLoopCommand {
   const { includeNode, child, nodePath } = scope;
   const content = scope.commandContents.get(commandName);
@@ -142,13 +151,28 @@ function compileBlockCommand(
       error: `Node '${includeNode.id}': included workflow '${child.name}' node '${nodePath}' uses command '${commandName}', but its body could not be resolved during composition through the package-owned, project/configured, user, or enabled bundled command scopes. Included commands must resolve before a fresh execution so their references and declared inputs can be compiled safely.`,
     };
   }
-  if (content.trim().length === 0) {
+  if (content.kind !== 'found') {
+    return {
+      error: `Node '${includeNode.id}': included workflow '${child.name}' node '${nodePath}' command '${commandName}': ${content.message}`,
+    };
+  }
+  const body = content.content;
+  if (body.trim().length === 0) {
     return {
       error: `Node '${includeNode.id}': included workflow '${child.name}' node '${nodePath}' command '${commandName}' is empty. Included commands must contain a non-whitespace prompt body.`,
     };
   }
 
-  const prompt = resolveIncludeOutputAliases(node, content);
+  const sessionNames = new Set(
+    [...sessionInputNames(child.inputs)].filter(name => !boundNames.has(name))
+  );
+  const session = referencedSessionInput(body, sessionNames);
+  if (session !== undefined) {
+    throw new IncludeExpansionError(
+      `Node '${includeNode.id}': included workflow '${child.name}' node '${nodePath}' command '${commandName}' reads session input '${session}' as a value`
+    );
+  }
+  const prompt = resolveIncludeOutputAliases(node, body);
   const offendingRef = firstRefOutsideScope(prompt, scope);
   if (offendingRef !== undefined) {
     return {

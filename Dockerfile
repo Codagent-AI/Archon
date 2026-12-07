@@ -78,7 +78,7 @@ FROM oven/bun:${BUN_VERSION}-slim AS production
 
 # OCI Labels for GHCR
 LABEL org.opencontainers.image.source="https://github.com/coleam00/Archon"
-LABEL org.opencontainers.image.description="Control AI coding assistants remotely from Telegram, Slack, Discord, and GitHub"
+LABEL org.opencontainers.image.description="Control AI coding assistants remotely from Slack, GitHub, and the Web UI"
 LABEL org.opencontainers.image.licenses="MIT"
 
 # Prevent interactive prompts during installation
@@ -201,6 +201,10 @@ RUN gosu appuser git config --global --fixed-value --replace-all safe.directory 
 COPY docker-entrypoint.sh /usr/local/bin/
 RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh \
     && chmod +x /usr/local/bin/docker-entrypoint.sh
+
+# Bind all interfaces inside the container so the published port reaches it.
+# Without HOST the server listens on loopback only, which Docker cannot forward to.
+ENV HOST=0.0.0.0
 
 # Default port (matches .env.example PORT=3000)
 EXPOSE 3000

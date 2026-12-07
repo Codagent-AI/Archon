@@ -1,3 +1,4 @@
+import { FORK_REPO } from '@archon/paths/distribution';
 import { execFileAsync } from '@archon/git';
 import {
   describeIssues,
@@ -58,7 +59,7 @@ export function parsePluginRef(input: string): PluginRef {
   const id = [owner, repo, ...path].join('/');
   if (!isPluginId(id) || (tag !== undefined && !TAG.test(tag))) {
     throw new Error(
-      `Invalid plugin "${input}". Expected owner/repo[/path][@tag], for example coleam00/Archon/plugins/forge-github`
+      `Invalid plugin "${input}". Expected owner/repo[/path][@tag], for example ${FORK_REPO}/plugins/forge-github`
     );
   }
   return { owner, repo, path, id, tag };

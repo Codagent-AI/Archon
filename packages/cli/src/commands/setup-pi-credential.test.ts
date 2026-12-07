@@ -102,7 +102,7 @@ describe('reconcilePiCredential', () => {
     expect(await reconcilePiCredential(login(), target(true), {})).toEqual([]);
   });
 
-  it('names every place outside the target file that still sets the key', async () => {
+  it('names only effective key sources outside the target file', async () => {
     writeFileSync(join(repo, '.archon', '.env'), 'XAI_API_KEY=project\n');
     writeFileSync(
       join(home, 'config.yaml'),
@@ -118,7 +118,7 @@ describe('reconcilePiCredential', () => {
     expect(shown).toContain('your shell environment');
     expect(shown).toContain(join(repo, '.archon', '.env'));
     expect(shown).toContain(`assistants.pi.env in ${join(home, 'config.yaml')}`);
-    expect(shown).toContain(`assistants.pi.env in ${join(repo, '.archon', 'config.yaml')}`);
+    expect(shown).not.toContain(`assistants.pi.env in ${join(repo, '.archon', 'config.yaml')}`);
     expect(shown).toContain(`env in ${join(repo, '.archon', 'config.yaml')}`);
   });
 
@@ -159,5 +159,34 @@ describe('reconcilePiCredential', () => {
   it('does not ask when the pasted key matches the saved one', async () => {
     writeFileSync(join(home, '.env'), 'XAI_API_KEY=same\n');
     expect(await reconcilePiCredential(pasted('same'), target(), {})).toEqual([]);
+  });
+
+  // A vendor can accept several names for its key, and the Pi provider takes the first
+  // with a value, so a hand-set fallback overrides Pi's login just as the written name does.
+  const qwenLogin = (): SetupConfig['ai'] => ({
+    ...login(),
+    piModel: 'qwen-token-plan/qwen3-coder-plus',
+    piApiKeyEnvVar: 'QWEN_TOKEN_PLAN_TEAM_API_KEY',
+    piApiKeyEnvVars: ['QWEN_TOKEN_PLAN_TEAM_API_KEY', 'QWEN_TOKEN_PLAN_API_KEY'],
+  });
+
+  it('warns about a fallback name for the backend that is set in the shell', async () => {
+    confirm.mockResolvedValueOnce(true);
+    expect(
+      await reconcilePiCredential(qwenLogin(), target(), { QWEN_TOKEN_PLAN_API_KEY: 'shell' })
+    ).toEqual([]);
+    expect(note.mock.calls[0]?.[0]).toContain('QWEN_TOKEN_PLAN_API_KEY in your shell environment');
+  });
+
+  it('reports a fallback name saved in the target file, which setup does not rewrite', async () => {
+    writeFileSync(join(home, '.env'), 'QWEN_TOKEN_PLAN_API_KEY=old\n');
+    confirm.mockResolvedValueOnce(true);
+    expect(await reconcilePiCredential(qwenLogin(), target(), {})).toEqual([]);
+    expect(note.mock.calls[0]?.[0]).toContain(`QWEN_TOKEN_PLAN_API_KEY in ${join(home, '.env')}`);
+  });
+
+  it('asks nothing when no name the backend accepts is set', async () => {
+    expect(await reconcilePiCredential(qwenLogin(), target(), {})).toEqual([]);
+    expect(note).not.toHaveBeenCalled();
   });
 });

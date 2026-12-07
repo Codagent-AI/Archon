@@ -12,6 +12,7 @@ import { linkSync, renameSync, rmSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { hostname } from 'node:os';
 import { RUN_LIVE_OWNER_IPC_TIMEOUT_MS, runLiveOwnerPath } from './run-live-owner';
+import { holdRunLiveOwner } from './run-live-owner-hold';
 
 const rows = new Map<string, WorkflowRun>();
 const store = { getWorkflowRun: async (id: string) => rows.get(id) ?? null };
@@ -49,6 +50,7 @@ function runningRun(metadata: Record<string, unknown> = localOwner): WorkflowRun
     adopted_from_run_id: null,
     output_root: null,
     checkout_baseline: null,
+    files_retired_at: null,
     item_id: null,
   };
   rows.set(run.id, run);
@@ -185,6 +187,37 @@ describe('attention wait with a real owner endpoint', () => {
       if (process.platform !== 'win32') rmSync(path, { force: true });
     }
   });
+});
+
+// A paused fan-out parent that a finishing sub-run continues in its own process reads
+// `running` with no endpoint of its own unless the continuation holds one first.
+describe('a parent continued in-process by a finishing sub-run', () => {
+  test(
+    'reads as owner_lost without a held endpoint and as owned with one',
+    async () => {
+      const lost = runningRun();
+      const held = runningRun();
+      const release = await holdRunLiveOwner(held.id);
+      try {
+        expect(await waitForRunAttention(store, lost.id, { deadlineMs: 1000 })).toEqual({
+          kind: 'owner_lost',
+          runId: lost.id,
+          observedStatus: 'running',
+        });
+        expect(release).not.toBeNull();
+        expect(await waitForRunAttention(store, held.id, { deadlineMs: 300 })).toEqual({
+          kind: 'deadline',
+          runId: held.id,
+          observedStatus: 'running',
+        });
+      } finally {
+        await release?.();
+        rows.delete(lost.id);
+        rows.delete(held.id);
+      }
+    },
+    testTimeout(6_000)
+  );
 });
 
 const roots = trackTempRoots();

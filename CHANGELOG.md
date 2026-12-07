@@ -7,6 +7,110 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- A `workflow:` fan-out keeps a text-only child's output as text in its aggregate, even when the text is valid JSON. It parsed such text before, so a child printing `{"v":1}` without declaring structured output put the object `{"v":1}` in `$<id>.output`; it now puts the string `"{\"v\":1}"`, as the composed (`include:` + `fan_out:`) fan-out and the 1:1 `workflow:` node already did. A child that should contribute an object declares it through `output_format` on its `returns:` node. (#6827)
+
+### Deprecated
+
+- The bundled `sdlc` pack is deprecated and will be removed in a future release. Every top-level run of one of its workflows says so once, in its startup message and as a notice, and `archon workflow list` marks its workflows. The Archon software factory replaces it: `archon plugin add dynamous-community/archon-software-factory`. To keep the SDLC pack as it is, install its frozen copy with `archon plugin add Wirasm/archon-sdlc-pack`.
+
+### Added
+
+- A pack can declare `deprecated: <message>` in its `.pack/pack.yaml`. Each top-level run of one of its workflows gives the message once (a `workflow:` sub-run does not), in its startup message and as a `workflow_notice`, and `archon workflow list` (and `--json`, as `deprecated`) marks the pack's workflows. Archon 0.18.0 and earlier refuse the key, so a pack that sets it does not load on them.
+- A binding's start limit can name what starts when it refuses a start on an item: `limit.at_limit: <workflow>` in a pack (`limit.atLimit` in a trigger file). The transaction that refuses the start also starts that workflow on the item with the refused start's inputs, uncounted under the limit; the run's `cause` is `{ kind: "start_limit", limit, receiptId }`. A pack can end a build-and-check loop after N rounds with no script reading the count. (#6201)
+- A workflow input can declare `history_of: <workflow>` to receive every completed run of that workflow on the same item, oldest first, each with its id, when it completed, its result and the asks it left with their answers. `reset_on: <workflow>` counts only the runs since that workflow last completed on the item. A stage reads its earlier rounds from its inputs instead of walking the item's runs through the CLI. (#6627)
+
+### Fixed
+
+- The GitHub adapter retries a comment post by HTTP status only: a 429, 502, 503 or 504, or a request that got no response, is tried up to 3 times; anything else fails at once. A network failure was never retried before, because Octokit reports it as status 500, while an error with no status was retried when its message contained words such as `timeout`.
+- The Settings page and `GET /api/auth/providers` count Codex as authenticated from the server environment when `CODEX_API_KEY` is set, and no longer when only `OPENAI_API_KEY` is set, which Codex ignores. Claude also counts `ANTHROPIC_AUTH_TOKEN`. A provider's credential spec now names the env vars it reads (`envVars`), and this readiness checks only those. Provider plugins that do not declare `envVars` on their credential spec lose the install-env readiness indicator after upgrade; plugin authors should declare the exact env names their plugin reads. (#6804)
+- A failed Codex turn whose HTTP error carries a status of 600 or above, or no status field at all, is classified `unknown` instead of `transient`, so it is retried only under `on_error: all`. Codex now classifies a status through the same table as Claude and Pi; an explicit `null` status (no response arrived) stays `transient`. (#6826)
+- `archon validate workflows` warns for every node field the node's provider will ignore, with the warning a run sends: `effort` (declared or from a tier), `maxBudgetUsd`, `fallbackModel`, `sandbox`, `settingSources`, configured env vars and `webSearchMode`, besides hooks, inline agents and tool restrictions. It warned only for the last three before, so a Codex node with `maxBudgetUsd` validated clean and ran without its budget cap. The validator now asks the run's own provider resolution and capability decisions instead of keeping copies. (#6789)
+- A GitHub token refresh that finishes after the user disconnected or reconnected no longer writes the old grant back. Disconnect stays disconnected, and a reconnect as another account keeps that account's row. (#6796)
+- In GitHub App mode the Console's forge tab reads with the installation token a run of the project gets, through the App's `gh` refresh shim where a run uses it, so the server needs no `gh` login of its own. It read as the server's own `gh` login before, and failed on a server without one. `archon forge` and CLI wake select credentials as before. (#6625)
+### Removed
+
+- The bundled Copilot and OpenCode providers are removed, with their SDKs, the embedded OpenCode runtime and its `GET /api/providers/opencode/credentials` route, their console model pickers, and the provider deprecation notices (`archon doctor`'s Provider support check and the `archon ai default` notice). A config, workflow or tier that names `copilot` or `opencode` now fails with a message that the provider was removed and that a community provider plugin can register it again. The `github-copilot` credential vendor and its subscription login stay, for Pi. (#6786)
+
+### Changed
+
+- When chat or conversation titles cannot resolve a model tier, the error names the tier each uses (`large` for chat, `small` for titles) and points to the console Settings page (`/console/settings` -> Model Tiers). `archon setup` says the same for a provider without built-in tiers, and no longer implies its chosen default model serves chat. (#6638)
+- An item's `standing.state` (`archon workflow runs --item`, the item API and the console board) reads `failed` or `stopped` only when `archon workflow attention` lists a stop for the item. A failed item that a later run moved on, even one deleted since, now reads `resting`, and a failed run waiting for a scheduled resume reads `waiting`. (#6856)
+
+### Removed
+
+- The bundled Telegram, Discord, Gitea and GitLab adapters are gone; Archon now supports Slack (the `chat-slack` plugin) for chat and GitHub for forges. The `/webhooks/gitea` and `/webhooks/gitlab` routes, the Telegram step of `archon setup` and the Telegram check in `archon doctor` are removed. An install that still sets `TELEGRAM_BOT_TOKEN`, `DISCORD_BOT_TOKEN`, `GITLAB_TOKEN` with `GITLAB_WEBHOOK_SECRET`, or `GITEA_URL` with `GITEA_TOKEN` and `GITEA_WEBHOOK_SECRET` boots and logs `platform.bundled_adapter_removed`, which points to the plugin guide and the `plugins/chat-slack` and `plugins/forge-github` examples. `GITLAB_TOKEN`, `GITLAB_URL`, `GITEA_TOKEN`, `GITEA_URL` and `FORGEJO_URL` still authenticate clones. Stored conversations from those platforms still read; resuming a run that started on one reports that its adapter was removed. A community chat plugin can now claim the `telegram`, `discord`, `gitlab` or `gitea` id. This also ends the open-by-default Discord and Telegram allowlist (#6777). (#6782)
+
+## [0.18.0] - 2026-12-02
+
+Ended runs' files are removed after 14 days by default, the home reports what it holds, item merges are recorded however a change was merged, and an install can limit who starts work with a label.
+
+This is a minor release: retention is on by default, and it adds stored shapes (`files_retired_at` on runs, the shared workflow-source store, the item-change table), all additive, so an older binary can still open the same database. The software factory pack 0.18.0 needs this version: it calls `runResult()`, `repository()` and `recordChange()` from `archon:script` and writes its label bindings with `--labellers`.
+
+### Breaking
+
+- Retention is on by default at 14 days; `retention.days: false` turns it off. Runs that ended more than `retention.days` ago lose their frozen workflow-source snapshot, artifacts directory and JSONL log, and keep their row and events. `archon serve` and `archon workflow wake --watch` run the pass on their own; `archon workflow cleanup --retention` lists what it would free per project and frees it with `--yes`. A run that has not ended, is inside the window, has open asks or waits, a live sub-run, or a live run continuing from it is never touched, and nothing that links out of the Archon home is removed, even when its target is gone. Resuming a run whose files were retired is refused with that reason. (#6538, #6563, #6604)
+
+### Security
+
+- An install limits who may start work on it with a label. `archon pack bindings <pack> --labellers <login,...>` writes label bindings that only those logins start; a label anyone else adds selects no binding, so no run starts and nothing is refused or stopped. `archon trigger check` shows who can start each observed label binding. Without `--labellers` the bindings are written as before. (#6591)
+
+### Added
+
+- `archon home status [--json]` reports what the Archon home holds, for the home and each project: the bytes of frozen workflow sources, artifacts, logs and worktrees, each split into what the next retention pass frees, orphans, recent and held, plus the database's size and event rows per project, the runs retention keeps and why, and every path that links elsewhere. It changes nothing. (#6558)
+- Retention also deletes ended runs' streamed provider events (blocks of reply and reasoning text, and heartbeats) from the events table and the archive. Every other event stays, including tool calls, asks, answers and audit records. `workflow cleanup --retention` reports the row count. (#6562)
+- The engine records an item's merge however the change was merged: by `archon forge pr.merge`, `gh pr merge`, the forge's web UI or a merge queue. When a run on an item ends and the item has a recorded change (its pull request) but no merge, the engine reads the merge from the forge and records the commit, time and landing branch. `archon forge pr.create` records the change by itself; `archon workflow change --item <key> --change <url>` and `recordChange()` in `archon:script` record one made another way. Forge plugins can report `merge_commit` on `pr.view`. A merge made after an item's last run has ended is recorded when the next run on it ends. (#6580)
+- A script node reads another run's returned result with `runResult(id)` from `archon:script`: the run's status, its outcome, and the value its `returns:` node gave, or why it has none (still active, did not complete, no `returns:`). It reads only runs of the script's own project, through the new `archon workflow result <run-id> --project-of <run-id>`, so a pack no longer needs to spawn `archon workflow get` and parse its terminal record. (#6560, #6577)
+- A script node asks for its project's forge repository with `repository()` from `archon:script`, and host bash and script nodes get the same fact as `ARCHON_RUN_REPOSITORY`. It reads the pack's `forge.repository` inputs, then the project's registered repository; it never reads checkout remotes. (#6581)
+- `archon workflow attention` shows one install-level `no_waker` item when continuations are due and the wakers' records prove that none can pass, naming each due run and the commands that start a waker. (#6594)
+- `archon workflow status` shows each active run's owner as reachable, unreachable or unknown, and `--lost` lists only the unreachable runs, with the resume and abandon commands for each. (#6459)
+- A workflow pack's manifest may declare `"owner"`. A pack run from its own folder then reads the installed pack's project settings (`.archon/packs/<owner>.<name>.yaml`), and `archon validate workflows` warns when a settings file sits under another key for a pack of the same name. (#6589)
+- The Console shows a project's repository on its forge: the repository, open pull requests and issues, and recent activity, read with the viewing user's own forge identity, never a shared server credential. (#6464)
+- Packs can show the median of a score as well as the mean, and `archon metrics` prints it. (#6437)
+
+### Changed
+
+- Each run's frozen workflow source is stored once per content key under `workflow-source/store/` and linked from the run, so ten runs of an unchanged pack add one copy instead of ten. Existing per-run copies keep working and go away through retention. (#6535, #6566)
+- `archon` in an agent's shell, a bash node, a script node or a loop shell runs the engine that runs the workflow, whatever `archon` is first on `PATH`. (#6532, #6564)
+- A script or bash node may write up to 64 MiB to stdout and to stderr; past that it fails with a message naming the limit and how many bytes arrived. The limit was 1 MiB and failed with a bare buffer error. (#6565)
+- `archon serve` with no `ARCHON_TRIGGER_HOST` serves this machine's host name, the same host `archon pack bindings` writes by default, so answering an ask in the Web UI starts the next stage with nothing to configure. (#6518)
+- Workflow commands that read no workflow definition (`workflow get`, `runs`, `status`, and `answer`, `approve`, `respond`, `reject` with `--json`) no longer load workflow discovery or the executor, and `workflow list` compiles each output schema once. (#6592)
+- A `--supersedes` start that names the superseded run's own workflow begins from that run's recorded inputs; each `--input` replaces or adds the one it names. (#6526)
+- Native schedules (`archon trigger schedule`, `archon workflow wake schedule` and `archon isolation cleanup schedule`) name one job per install whatever the spelling of `ARCHON_HOME` (a trailing slash, a symlink), so `status` and `remove` find it and an `install` under another spelling is refused instead of adding a second job, naming the spelling the job was installed with and the remove and install commands that replace it once; `archon trigger check` sees the wake watcher under any spelling. The jobs start in the resolved home, and the recovery commands printed on Windows are PowerShell syntax. A job an earlier version installed under a spelling that is not the home's real path is not found by this version under any spelling: remove it with the earlier version before upgrading, or afterwards through the scheduler as the CLI reference's trigger schedules section describes, then install it again. (#6264, #6539, #6557)
+- The embedded Pi SDK is 1.7.0, and an OpenAI-compatible endpoint that is not OpenAI's own receives a `system` message instead of `developer`. (#6358)
+- Each SQLite connection gets a 64 MB page cache, so repeated run-list reads stay in memory. (#6468)
+- The workflow-language reference says that a resumed AI node starts a new provider session. (#6483)
+
+### Fixed
+
+- Release binaries find Claude Code on `PATH` when no path is pinned and nothing is at the native installer path, and `archon doctor` reports it. (#6531)
+- A resumed `loop_group` runs again a round that failed or was killed after an answer let it past `max_iterations`, instead of completing with the previous round's output. (#6482)
+- Two worktree creates on one clone no longer fail each other: a `git worktree list` that catches another add halfway waits briefly and reads again. (#6584)
+- A `checks.settled` wait that cannot settle because the base branch's required checks cannot be read says why, in `workflow wake` and the server log. (#6514, #6571)
+- The host refuses a `checks.state` answer for a different commit than the one asked for. (#6513)
+- A run can no longer be recorded with both a parent run and its own item. (#6540)
+- A Bash tool call in chat and run streams shows `BASH` as its header and the command as written, not an uppercased copy of the command. (#6524)
+- Chat no longer shows an empty agent card for a message with no text. (#6485)
+
+## [0.17.2] - 2026-11-30
+
+A release install can be set up by a coding agent end to end: the installer needs no `sudo`, `pack bindings` needs only the repository, and label intake needs no source checkout.
+
+### Added
+
+- A stage can wait for a pull request's checks to settle and is woken once, when every required and visible check on its head has finished. The new `checks.settled` forge event carries the result (`green`, `red`, `gated` or `unknown`), and Archon observes it on every install by default. When the base branch's required checks cannot be read, the commit does not settle and the wait says why, and ordinary `checks.state` reads keep working. (#6445)
+- A webhook sources entry can name `"module": "archon:github"` or `"module": "archon:standard-webhooks"`. The binary carries both plugins, so label intake works on a release or Homebrew install without cloning Archon or installing Bun, and the plugin always matches the Archon that loads it. A `module` given as an absolute path loads as before. (#6507)
+
+### Changed
+
+- `archon pack bindings <pack> --repo <repo>` fills in the rest and prints each value it chose: `--host` from `ARCHON_TRIGGER_HOST` or the machine's host name, `--run-as` from the user `archon trigger whoami` reports, `--cwd` from the checkout you run it in when one of its remotes is the repository, and `--out` as `~/.archon/bindings/<owner>/<name>`. A flag you pass always wins. Run outside such a checkout without `--cwd`, it now refuses instead of using the current folder. (#6509)
+- The `archon-cli` skill's setup guide works from an agent's shell: it asks which providers to install and passes `--providers`, covers the `sudo` case, installing and logging in to the agent CLIs, the default provider, the forge plugin and installing skills for the user with `archon skill add ~`, and drops wrong flags, dead links and engine internals. (#6508)
+
+### Fixed
+
+- The curl installer no longer stops at a `sudo` prompt it cannot answer. When `/usr/local/bin` would need `sudo`, it installs into `~/.local/bin` or `~/bin` when that folder is on the PATH and says so. When neither works it prints both choices before any password prompt, and with no terminal it stops before downloading. An `archon` already in `/usr/local/bin` is upgraded in place, and an explicit `INSTALL_DIR` is used exactly. (#6506)
+
 ## [0.17.1] - 2026-11-28
 
 The Console's project map loads, and `archon trigger check` finishes in about a minute, on a project with a pack's bindings installed.

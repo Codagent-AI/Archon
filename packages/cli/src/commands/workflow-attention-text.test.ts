@@ -1,12 +1,12 @@
 import { expect, test } from 'bun:test';
 import type { AttentionQueueItem, AttentionQueueScope } from '@archon/workflows/attention-queue';
+import { refusedStartLines } from '@archon/workflows/attention-text';
 import type { AttentionStreamLine } from '@archon/workflows/attention-watch';
 import { workflowEventCursor } from '@archon/workflows/store';
 import {
   attentionItemLines,
   attentionListBlocks,
   attentionStreamText,
-  refusedStartLines,
 } from './workflow-attention-text';
 
 const scope: AttentionQueueScope = { kind: 'all' };
@@ -206,6 +206,20 @@ test('an unreadable item, a failed run and a lost owner say which run and what s
   expect(
     text({ type: 'terminal', ...run, status: 'completed', outcome: 'built', cause: null })
   ).toContain('Run run-1 completed (built).');
+});
+
+test('a launch failure says so under its run line and points at the full read', () => {
+  const launch = text({
+    type: 'terminal',
+    ...run,
+    status: 'failed',
+    outcome: null,
+    cause: null,
+    reason: ['launch failed before the first node'],
+  });
+  expect(launch).toContain('run-1');
+  expect(launch).toContain('launch failed before the first node');
+  expect(launch).toContain('archon workflow get run-1');
 });
 
 test('the close of an ask is one line that says who answered when that was recorded', () => {

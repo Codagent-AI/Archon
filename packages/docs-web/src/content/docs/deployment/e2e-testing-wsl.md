@@ -38,8 +38,8 @@ The Windows host IP for this system is `172.18.64.1`.
 ### 2. Start dev servers on Windows (bound to all interfaces)
 
 ```bash
-# Backend (Hono on port 3090) - already binds to 0.0.0.0 by default
-bun run dev:server &
+# Backend (Hono on port 3090) - binds to 127.0.0.1 by default; HOST=0.0.0.0 exposes it to Windows
+HOST=0.0.0.0 bun run dev:server &
 
 # Frontend (Vite on port 5173) - needs --host flag
 cd packages/web && bun x vite --host 0.0.0.0 &
@@ -97,5 +97,5 @@ wsl -d Ubuntu -- bash -c '
 - **`localhost` doesn't work from WSL2** - must use the Windows host IP (`172.18.64.1`)
 - **Vite must bind to `0.0.0.0`** - default `localhost` isn't reachable from WSL
 - **Git Bash path expansion** - `/status` gets expanded to `C:/Program Files/Git/status` when passed through Git Bash. Not an agent-browser issue; it's the shell expanding `/` paths
-- **SSE `Connected` indicator** - only shows for `web` platform conversations; Telegram/Slack conversations show `Disconnected` (expected)
+- **SSE `Connected` indicator** - only shows for `web` platform conversations; Slack conversations show `Disconnected` (expected)
 - **Daemon startup** - if `agent-browser open` fails with "Daemon failed to start", kill stale daemons: `wsl -d Ubuntu -- pkill -f daemon.js` and retry

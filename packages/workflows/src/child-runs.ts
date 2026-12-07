@@ -31,6 +31,7 @@ import type {
   WorkflowSource,
   WorkflowWithSource,
 } from './schemas';
+import { runFilesRetiredMessage } from './schemas/workflow-run';
 import { findWorkflowLoadError } from './schemas/workflow';
 import { SUBRUN_METADATA_KEYS, runInputsMetadata } from './schemas';
 import type { WorkflowRunConfigInput } from './schemas/run-config';
@@ -41,7 +42,6 @@ import {
   WorkflowSourceUnavailableError,
   isSourceReadFailure,
   isSystemError,
-  recordSelectedWorkflow,
   resolveChildBaseDefinitions,
   resolveChildDiscoveryRoot,
   resolveChildInstalledPacks,
@@ -188,6 +188,10 @@ export async function runChildWorkflow(
   };
   const held = await heldByUnknownOutcome(launch);
   if (held !== undefined) return held;
+  // A child whose files retention retired has no source to run again from; say so before
+  // preparing it from its recorded configuration.
+  const retired = args.resumeChild && runFilesRetiredMessage(args.resumeChild.run);
+  if (retired) return failedOutcome(retired, args.resumeChild?.run.id);
   const parentSource = await readParentSource(launch);
   // Refusals and recursive execution share one owner until adoption or disposal.
   return withCapturedSource(async owner => {
@@ -369,9 +373,6 @@ async function resolveChildWorkflow(
     );
     childWorkflow = workflows.find(w => w.workflow === resolved);
     if (!childWorkflow) loadError = findWorkflowLoadError(errors, childWorkflowName);
-    if (childWorkflow) {
-      await recordSelectedWorkflow(childSource.anchor.root, childWorkflow.workflow.name);
-    }
   } catch (err) {
     if (isSourceReadFailure(err)) throw parentSourceUnreadable(childSource.anchor.root, err);
     return refuse(`Failed to resolve sub-run '${childWorkflowName}': ${(err as Error).message}`);
@@ -636,10 +637,8 @@ async function recoverCancelledChildRun(
 ): Promise<ChildRunStart> {
   const { deps } = launch;
   const inspection = await inspectResumableRun(deps, childRun);
-  const completedNodeIds = new Set(inspection.priorCompletedNodes.keys());
-  const priorNodeSessions = (await deps.store.listWorkflowRunNodeSessions(childRun.id)).filter(
-    row => completedNodeIds.has(row.node_id)
-  );
+  // `restoreRunState` decides which rows survive, as it does for a hydrated resume.
+  const priorNodeSessions = await deps.store.listWorkflowRunNodeSessions(childRun.id);
   const preCreatedRun = await deps.store.recoverCancelledFanOutRun(childRun.id);
   return {
     opts: {
@@ -674,6 +673,7 @@ async function createChildRun(launch: ChildLaunch, plan: ChildRunPlan): Promise<
       ...inheritedChildOptions(launch, plan.source),
       ...(runConfig ? { runConfig } : {}),
       resolvedBaseBranch: childBaseBranch(isolationEnv, parentBaseBranch),
+      ...(isolationEnv ? { worktreeEnvId: isolationEnv.envId } : {}),
       ...(isolationEnv?.cutFromCommit !== undefined
         ? { cutFromCommit: isolationEnv.cutFromCommit }
         : {}),

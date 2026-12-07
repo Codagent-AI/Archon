@@ -5,6 +5,7 @@ import {
   getRegistration,
   InvalidProviderRunConfigError,
   isRegisteredProvider,
+  processScopedProviderSettings,
 } from '@archon/providers';
 import {
   rawAliasesConfigSchema,
@@ -16,6 +17,7 @@ import {
   attentionNoticeRoutesSchema,
   itemTrackerConfigSchema,
   platformStreamingSchema,
+  retentionConfigSchema,
   workflowContinuationConfigSchema,
 } from './config-types';
 import {
@@ -89,9 +91,9 @@ export function isConfigRecord(value: unknown): value is Record<string, unknown>
 }
 
 /**
- * Validate `assistants.<provider>` through that provider's own strict parser —
- * the same one an explicitly selected `--config` run layer uses, so a value is
- * accepted or refused identically on both paths.
+ * Validate `assistants.<provider>` through that provider's own strict install-scope
+ * parser — the scope the contract gives both global and repository defaults, so a
+ * provider whose install and run schemas differ keeps accepting what it always did.
  *
  * A setting the provider would drop must refuse to load, because the run
  * reports it as the value the node ran at (#2582). Values are checked, not rewritten — narrowing
@@ -135,6 +137,50 @@ function validateProviderDefaults(provider: string, defaults: unknown, configPat
       label,
       configPath,
       `'assistants.${provider}${suffix}': ${error.message}.`
+    );
+  }
+}
+
+/**
+ * Repository `assistants.<provider>` defaults: install-scope acceptance for every
+ * provider, plus a refusal of any setting the provider itself declares process-scoped,
+ * which a repository layer cannot honour. The refusal runs first: a process-scoped key
+ * can never work in a repository layer, so it names the global file whatever its value,
+ * instead of an invalid-value error that sends the operator to fix a value no value can
+ * satisfy.
+ */
+export function validateRepositoryAssistantDefaults(parsed: unknown, configPath: string): void {
+  refuseProcessScopedSettings(parsed, configPath);
+  validateAssistantDefaults(parsed, configPath);
+}
+
+/**
+ * Refuse every process-scoped `assistants.<provider>` setting in a repository layer. The
+ * check reads the provider's descriptor rather than the registry, so a host without the
+ * provider's executable refuses the setting instead of loading a config it would later
+ * fail on.
+ */
+function refuseProcessScopedSettings(parsed: unknown, configPath: string): void {
+  if (!isConfigRecord(parsed)) return;
+  const { assistants } = parsed;
+  if (!isConfigRecord(assistants)) return;
+  for (const [provider, defaults] of Object.entries(assistants)) {
+    if (isConfigRecord(defaults)) refuseProviderProcessSettings(provider, defaults, configPath);
+  }
+}
+
+/** One provider's process-scoped keys in a repository layer, each refused with its reason. */
+function refuseProviderProcessSettings(
+  provider: string,
+  defaults: Record<string, unknown>,
+  configPath: string
+): void {
+  for (const [key, reason] of processScopedProviderSettings(provider)) {
+    if (!Object.hasOwn(defaults, key)) continue;
+    throw new InvalidConfigError(
+      'Invalid assistants config',
+      configPath,
+      `'assistants.${provider}.${key}': ${reason}.`
     );
   }
 }
@@ -194,6 +240,20 @@ export function validateItemTrackerConfig(parsed: unknown, configPath: string): 
   parsed.itemTracker = result.data;
 }
 
+/** `retention.days`: a positive whole number of days, or `false` for off. */
+export function validateRetentionConfig(parsed: unknown, configPath: string): void {
+  if (!isConfigRecord(parsed) || parsed.retention == null) return;
+  const result = retentionConfigSchema.safeParse(parsed.retention);
+  if (!result.success) {
+    throw new InvalidConfigError(
+      'Invalid retention config',
+      configPath,
+      "'retention' takes only 'days': a positive whole number of days, or false to turn retention off."
+    );
+  }
+  parsed.retention = result.data;
+}
+
 export function validateConversationConcurrencyConfig(parsed: unknown, configPath: string): void {
   if (!isConfigRecord(parsed) || parsed.concurrency == null) return;
   if (!isConfigRecord(parsed.concurrency)) {
@@ -247,6 +307,7 @@ export function validateGlobalConfigBlocks(parsed: unknown, configPath: string):
   validateStreamingConfig(parsed, configPath);
   validateAttentionNoticesConfig(parsed, configPath);
   validateItemTrackerConfig(parsed, configPath);
+  validateRetentionConfig(parsed, configPath);
   validateConversationConcurrencyConfig(parsed, configPath);
   validateGlobalWorktreeConfig(parsed, configPath);
 }

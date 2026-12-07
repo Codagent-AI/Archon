@@ -11,10 +11,8 @@
  * config-validation.ts.
  */
 import { validateWorktreeConfig } from '@archon/isolation';
-import type { OpencodeProviderDefaults } from '@archon/providers/types';
 import { readFile as fsReadFile, writeFile, mkdir } from 'fs/promises';
 import { join, dirname } from 'path';
-import { isDeepStrictEqual } from 'util';
 import { YAMLParseError } from 'yaml';
 import { createLogger, getArchonConfigPath } from '@archon/paths';
 import { buildAiProfile, TIER_NAMES } from '@archon/workflows/model-validation';
@@ -27,7 +25,6 @@ import type {
   AssistantDefaults,
   ClaudeProviderDefaults,
   CodexProviderDefaults,
-  CopilotProviderDefaults,
   PiProviderDefaults,
   RawTiersConfig,
 } from './config-types';
@@ -40,9 +37,10 @@ import {
   validateGlobalConfigBlocks,
   validateModelBindingConfig,
   validateProviderConcurrencyConfig,
+  validateRepositoryAssistantDefaults,
   validateWorkflowContinuationConfig,
 } from './config-validation';
-import { patchYamlText } from './config-yaml-patch';
+import { patchYamlText, yamlTextReadsAs } from './config-yaml-patch';
 import {
   applyEnvOverrides,
   getDefaults,
@@ -97,18 +95,14 @@ const SAFE_ASSISTANT_FIELDS: {
   codex: ['model', 'modelReasoningEffort', 'webSearchMode'],
   // community providers — list each field we're confident is safe to
   // show in the web UI. Unknown providers fall through with no fields.
-  opencode: ['model'],
   pi: ['model'],
-  copilot: ['model'],
 };
 
 /** Each listed field must be a key of its provider's schema-derived defaults. */
 interface SafeFieldOwners {
   claude: ClaudeProviderDefaults;
   codex: CodexProviderDefaults;
-  opencode: OpencodeProviderDefaults;
   pi: PiProviderDefaults;
-  copilot: CopilotProviderDefaults;
 }
 
 const safeFieldsByProvider: Partial<Record<string, readonly string[]>> = SAFE_ASSISTANT_FIELDS;
@@ -207,8 +201,6 @@ const DEFAULT_CONFIG_CONTENT = `# Archon Global Configuration
 
 # Streaming mode per platform (stream or batch)
 # streaming:
-#   telegram: stream
-#   discord: batch
 #   slack: batch
 
 # Concurrency settings
@@ -217,6 +209,11 @@ const DEFAULT_CONFIG_CONTENT = `# Archon Global Configuration
 #   providers:        # optional cap on simultaneous attempts per provider; unlisted = unlimited
 #     pi: 1
 #   runs: 6           # optional number of run trees this install executes at once; unset = no limit
+
+# Days an ended run keeps its workflow source snapshot, artifacts, log and streamed
+# provider text; its row and every other event stay
+# retention:
+#   days: 14          # the default; false turns retention off
 `;
 
 /**
@@ -256,7 +253,7 @@ async function readConfigFileIfPresent(configPath: string): Promise<string | und
  * Read ~/.archon/config.yaml. A missing file loads as empty and, unless
  * `readOnly`, is created from the documented template. Every other failure throws, naming the file:
  * permissions, YAML syntax, a top level that is not a mapping, or a rejected `tiers`/`aliases`, `streaming`,
- * `attentionNotices`, `itemTracker`, `concurrency` or `workflows` block.
+ * `attentionNotices`, `itemTracker`, `retention`, `concurrency` or `workflows` block.
  */
 async function readGlobalConfig(configPath: string, readOnly: boolean): Promise<GlobalConfig> {
   const content = await readConfigFileIfPresent(configPath);
@@ -366,7 +363,7 @@ export async function loadRepoConfig(repoPath: string): Promise<RepoConfig> {
   if (parsed.env !== undefined && !isConfigRecord(parsed.env)) {
     throw new InvalidConfigError('Invalid env config', configPath, 'env must be a map of names');
   }
-  validateAssistantDefaults(parsed, configPath);
+  validateRepositoryAssistantDefaults(parsed, configPath);
   return parsed;
 }
 
@@ -546,10 +543,7 @@ function patchInPlace(
     }
     throw refuse(error);
   }
-  // Compare with what a plain dump of `merged` loads as, so both sides go through Bun's
-  // parser and an undefined key counts as absent.
-  const expected = parseYaml(Bun.YAML.stringify(merged)) ?? {};
-  if (!isDeepStrictEqual(parseYaml(patched) ?? {}, expected)) throw refuse();
+  if (!yamlTextReadsAs(patched, merged)) throw refuse();
   return patched;
 }
 

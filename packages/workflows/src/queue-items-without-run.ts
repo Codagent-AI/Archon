@@ -16,6 +16,7 @@ import { isOwnerProvablyGone } from '@archon/paths/process-owner';
 import { projectKeyForCodebase } from '@archon/paths/archon-paths';
 import {
   askItemRef,
+  NO_WAKER_REF,
   preparingItemRef,
   refusedStartRef,
   stoppedItemRef,
@@ -33,6 +34,7 @@ import {
   type AttentionQueueItemSources,
   type AttentionQueueItemWithoutRun,
   type CodebaseCache,
+  type AttentionQueueItem,
   type OverdueWaitQueueItem,
   type PreparationLostQueueItem,
   type RefusedStartQueueItem,
@@ -43,6 +45,7 @@ import { readDependsOn, waitsOn } from './item-depends-on';
 import { readHoldingItemEnd, type ItemEndStore } from './item-end';
 import { readItemStopped, type ItemStopped } from './schemas/run-metadata';
 import { readOwnClose } from './work-order';
+import { stoppedRunsScope, type AttentionScope } from './attention-scope';
 import type { WorkflowEventRow } from './schemas/workflow-event';
 import { getTerminalRecord, terminalReason } from './terminal-record';
 import type { TerminalRecord } from './schemas/terminal-record';
@@ -56,7 +59,7 @@ import type { StoredItemAsk } from './schemas/item-ask';
 import type { StoredItemWait } from './schemas/item-wait';
 import { OTHER_ATTENTION_OPTION } from './schemas/wait-node';
 import { stateProjectKeySchema } from './state-document-store';
-import type { IWorkflowStore } from './store';
+import type { IWorkflowStore, WorkflowStoreKind } from './store';
 
 /** The store reads an ask's queue item needs. */
 export type AskItemStore = Pick<
@@ -237,6 +240,7 @@ export type StoppedItemStore = Pick<
   | 'getCodebase'
   | 'getItemMerge'
   | 'listItemLinks'
+  | 'getWorkflowRunItemIds'
 > &
   ItemEndStore;
 
@@ -323,14 +327,16 @@ function failedStop(
  * The items runs stopped, for `AttentionQueueSource.itemsWithoutRun`, but for an item whose
  * end holds (`readHoldingItemEnd`), where an operator said nothing more happens on it, or
  * whose merge is recorded (`getItemMerge`), where its change landed. Neither compares times:
- * a run that failed after the merge leaves the item done.
+ * a run that failed after the merge leaves the item done. With `scope`, only the stops it covers
+ * (`AttentionScope`).
  */
 export async function stoppedItems(
-  store: StoppedItemStore
+  store: StoppedItemStore,
+  scope?: AttentionScope
 ): Promise<AttentionRead<StoppedQueueItem>[]> {
   const codebases: CodebaseCache = new Map();
   const items: AttentionRead<StoppedQueueItem>[] = [];
-  const runs = await store.listStoppedItemRuns();
+  const runs = await store.listStoppedItemRuns(await stoppedRunsScope(store, scope));
   const failedIds = runs.flatMap(run =>
     !isAttentionDegraded(run) && run.status === 'failed' ? [run.id] : []
   );
@@ -387,7 +393,7 @@ async function waitsOnOpenItem(store: StoppedItemStore, run: WorkflowRun): Promi
   if (run.status !== 'completed' || run.item_id === null) return false;
   const stopped = readItemStopped(run.metadata);
   if (stopped?.limit !== undefined || stopped?.refused !== undefined) return false;
-  const links = await store.listItemLinks(run.item_id);
+  const links = await store.listItemLinks(run.item_id, { active: true });
   return waitsOn(await readDependsOn(store, run.item_id, links)).length > 0;
 }
 
@@ -510,4 +516,77 @@ export async function refusedStartItems(
     });
   }
   return items;
+}
+
+/** The command that installs the install's wake watcher job. */
+export const WAKE_SCHEDULE_INSTALL_COMMAND = 'archon workflow wake schedule install';
+
+/**
+ * The commands that start a waker on a store of `kind`: the wake watcher job, or a server's
+ * scheduler, which runs on the database store only (the server refuses `store: files`).
+ */
+function wakerCommands(kind: WorkflowStoreKind): string[] {
+  return kind === 'files'
+    ? [WAKE_SCHEDULE_INSTALL_COMMAND]
+    : [WAKE_SCHEDULE_INSTALL_COMMAND, 'archon serve'];
+}
+
+/**
+ * That this install provably has no waker that can pass, as a host judges it from the
+ * records wakers write: `lastPass` is when the gone watch or server last recorded a pass, or
+ * null when no watch or server record exists.
+ */
+export interface WakerAbsence {
+  lastPass: string | null;
+}
+
+/** What a host supplies for the `no_waker` item. */
+export interface NoWakerSource {
+  /** Undefined while a waker may still pass, which lists nothing. */
+  absence(now: Date): Promise<WakerAbsence | undefined>;
+  /** Every due continuation a wake pass would take, in its order: the pass's own rule. */
+  due(now: Date): Promise<WorkflowRun[]>;
+  /** The store this install runs, which decides the commands that start a waker. */
+  storeKind(): Promise<WorkflowStoreKind>;
+}
+
+/** The install's due continuations no waker passes, as one queue item. */
+type NoWakerQueueItem = Extract<AttentionQueueItem, { kind: 'no_waker' }>;
+
+/**
+ * The due continuations no waker resumes, as the install's one queue item, for
+ * `AttentionQueueSource.itemsWithoutRun`. Due is every continuation a wake pass would take,
+ * by the pass's own rule (`NoWakerSource.due`), so the two cannot disagree; it is read only
+ * once no waker passes. Once a waker passes, or resumes the runs, the next read lists nothing.
+ */
+export async function noWakerItems(
+  store: Pick<IWorkflowStore, 'getCodebase'>,
+  source: NoWakerSource,
+  now = new Date()
+): Promise<NoWakerQueueItem[]> {
+  const absent = await source.absence(now);
+  if (absent === undefined) return [];
+  const codebases: CodebaseCache = new Map();
+  const continuations: NoWakerQueueItem['continuations'] = [];
+  for (const run of await source.due(now))
+    continuations.push({
+      runId: run.id,
+      workflow: run.workflow_name,
+      project: await runProject({ store }, run, codebases),
+    });
+  if (continuations.length === 0) return [];
+  return [
+    {
+      kind: 'no_waker',
+      ref: NO_WAKER_REF,
+      project: null,
+      priority: false,
+      revision: 1,
+      labels: {},
+      pausedAt: null,
+      continuations,
+      lastPass: absent.lastPass,
+      wakeWith: wakerCommands(await source.storeKind()),
+    },
+  ];
 }

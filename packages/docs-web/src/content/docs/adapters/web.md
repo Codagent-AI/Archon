@@ -37,7 +37,13 @@ bun run build
 bun run start
 ```
 
-The backend binds to `0.0.0.0` by default. The Vite development server binds to
+The backend binds to `127.0.0.1` by default, so only this machine can reach it.
+It binds to `0.0.0.0` by default only when the [web login](#authentication) gates
+the API, which needs Postgres. Set `HOST` to choose the address yourself; `HOST`
+always wins. For example, `HOST=0.0.0.0` makes it reachable from other devices.
+Without a login, anyone who can reach the port can answer and approve your runs,
+so open it up only on a network you trust. Startup logs the bound address and why
+it was chosen (`server_bind`). The Vite development server binds to
 localhost; pass `--host 0.0.0.0` only when you intentionally want to expose it:
 
 ```bash

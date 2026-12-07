@@ -3,7 +3,7 @@
 # Install Archon CLI from GitHub releases
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/coleam00/Archon/main/scripts/install.sh | bash
+#   curl -fsSL https://github.com/Codagent-AI/Archon/releases/latest/download/install.sh | bash
 #
 # Options:
 #   --providers <ids> - Comma-separated providers to add (claude, codex, pi).
@@ -13,13 +13,17 @@
 #
 # Options (via environment variables):
 #   VERSION          - Specific version to install (default: latest)
-#   INSTALL_DIR      - Installation directory (default: /usr/local/bin)
+#   INSTALL_DIR      - Installation directory, used exactly as given. Without it the
+#                      installer uses /usr/local/bin when it can write there without
+#                      sudo, else ~/.local/bin or ~/bin when that folder is on PATH,
+#                      else /usr/local/bin with sudo. An archon already in
+#                      /usr/local/bin is upgraded there.
 #   SKIP_CHECKSUM    - Set to "true" to skip checksum verification (not recommended)
 #   ARCHON_PROVIDERS - Same as --providers; the flag wins
 #
 # Examples:
 #   # Install latest
-#   curl -fsSL https://raw.githubusercontent.com/coleam00/Archon/main/scripts/install.sh | bash
+#   curl -fsSL https://github.com/Codagent-AI/Archon/releases/latest/download/install.sh | bash
 #
 #   # Install specific version
 #   curl -fsSL ... | VERSION=v0.2.0 bash
@@ -37,10 +41,13 @@
 set -euo pipefail
 
 # Configuration
-REPO="coleam00/Archon"
+REPO="Codagent-AI/Archon"
+INSTALL_URL="https://github.com/${REPO}/releases/latest/download/install.sh"
 BINARY_NAME="archon"
 VERSION="${VERSION:-latest}"
-INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
+INSTALL_DIR="${INSTALL_DIR:-}"
+# ARCHON_DEFAULT_INSTALL_DIR lets scripts/test-install.sh stand in for /usr/local/bin.
+DEFAULT_INSTALL_DIR="${ARCHON_DEFAULT_INSTALL_DIR:-/usr/local/bin}"
 # Must match MAINTAINED_PROVIDER_IDS in packages/provider-contract/src/registration.ts;
 # scripts/test-install.sh enforces it.
 PROVIDER_IDS="claude codex pi"
@@ -133,26 +140,17 @@ check_cpu_compatibility() {
   printf '%s\n' "$cpu_features" | grep -Eiq '(^|[[:space:]])avx2([[:space:]]|$)'
 }
 
-# Get download URL for the binary
-get_download_url() {
-  local platform="$1"
-  local version="$2"
-
-  if [ "$version" = "latest" ]; then
-    echo "https://github.com/${REPO}/releases/latest/download/${BINARY_NAME}-${platform}"
-  else
-    echo "https://github.com/${REPO}/releases/download/${version}/${BINARY_NAME}-${platform}"
-  fi
-}
-
-# Get checksums URL
-get_checksums_url() {
+# Build an asset URL for the latest release or a pinned tag.
+get_asset_url() {
   local version="$1"
+  local asset="$2"
+  local releases="https://github.com/${REPO}/releases"
 
   if [ "$version" = "latest" ]; then
-    echo "https://github.com/${REPO}/releases/latest/download/checksums.txt"
+    echo "${releases}/latest/download/${asset}"
   else
-    echo "https://github.com/${REPO}/releases/download/${version}/checksums.txt"
+    version="${version#v}"
+    echo "${releases}/download/v${version//+/%2B}/${asset}"
   fi
 }
 
@@ -175,7 +173,7 @@ verify_checksum() {
   if ! checksums=$(curl -fsSL "$checksums_url" 2>/dev/null); then
     error "Could not download checksums file from $checksums_url"
     error "Cannot verify binary integrity."
-    error "To install anyway (not recommended): SKIP_CHECKSUM=true curl -fsSL ... | bash"
+    error "To install anyway (not recommended): curl -fsSL ${INSTALL_URL} | SKIP_CHECKSUM=true bash"
     exit 1
   fi
 
@@ -185,7 +183,7 @@ verify_checksum() {
   if [ -z "$expected_hash" ]; then
     error "Could not find checksum for ${BINARY_NAME}-${platform} in checksums file"
     error "This may indicate a corrupted or incomplete release."
-    error "To install anyway (not recommended): SKIP_CHECKSUM=true curl -fsSL ... | bash"
+    error "To install anyway (not recommended): curl -fsSL ${INSTALL_URL} | SKIP_CHECKSUM=true bash"
     exit 1
   fi
 
@@ -197,7 +195,7 @@ verify_checksum() {
   else
     error "No sha256sum or shasum available for checksum verification"
     error "Please install sha256sum (coreutils) or use shasum"
-    error "To install anyway (not recommended): SKIP_CHECKSUM=true curl -fsSL ... | bash"
+    error "To install anyway (not recommended): curl -fsSL ${INSTALL_URL} | SKIP_CHECKSUM=true bash"
     exit 1
   fi
 
@@ -231,13 +229,75 @@ normalize_providers() {
   echo "$normalized"
 }
 
+# True when a terminal is attached. Under `curl | bash` stdin is the script, and an
+# agent's shell has no terminal at all, so a password prompt there cannot be answered.
+has_terminal() {
+  ( : <"${ARCHON_TTY:-/dev/tty}" ) 2>/dev/null
+}
+
+# True when this user can create or write the folder without sudo: the folder, or
+# the nearest folder above it that exists, is writable.
+writable_without_sudo() {
+  local dir="$1"
+  while [ ! -d "$dir" ]; do
+    [ ! -e "$dir" ] || return 1
+    dir=$(dirname "$dir")
+  done
+  [ -w "$dir" ]
+}
+
+on_path() {
+  case ":$PATH:" in
+    *":$1:"* | *":$1/:"*) return 0 ;;
+  esac
+  return 1
+}
+
+# Choose INSTALL_DIR and set NEED_SUDO before anything is downloaded. An explicit
+# INSTALL_DIR is used as given. Otherwise a folder the user owns that is already on
+# PATH beats a sudo prompt for the system folder. When sudo is still needed, both
+# ways out are printed before sudo can ask for a password, and a run with no
+# terminal stops instead of waiting on a prompt nobody can answer.
+choose_install_dir() {
+  if [ -z "$INSTALL_DIR" ]; then
+    INSTALL_DIR="$DEFAULT_INSTALL_DIR"
+    # An archon already there is upgraded in place: a second copy elsewhere could
+    # lose to the old one on PATH, and the upgrade would silently not take effect.
+    if ! writable_without_sudo "$INSTALL_DIR" && [ ! -e "$INSTALL_DIR/$BINARY_NAME" ]; then
+      local dir
+      for dir in "${HOME:-}/.local/bin" "${HOME:-}/bin"; do
+        if on_path "$dir" && writable_without_sudo "$dir"; then
+          info "$INSTALL_DIR needs sudo, so installing to $dir, which you own and is on your PATH."
+          info "To install elsewhere, set INSTALL_DIR: curl -fsSL ${INSTALL_URL} | INSTALL_DIR=<dir> bash"
+          INSTALL_DIR="$dir"
+          break
+        fi
+      done
+    fi
+  fi
+
+  NEED_SUDO=false
+  writable_without_sudo "$INSTALL_DIR" && return 0
+  NEED_SUDO=true
+
+  warn "Writing to $INSTALL_DIR needs sudo. You can:"
+  echo "  - run the installer from a terminal and enter your password when sudo asks, or"
+  echo "  - install to a folder you own and add it to your PATH:"
+  echo "      curl -fsSL ${INSTALL_URL} | INSTALL_DIR=\"\$HOME/.local/bin\" bash"
+  echo "      export PATH=\"\$HOME/.local/bin:\$PATH\"   # add this line to ~/.zshrc or ~/.bashrc"
+  if ! has_terminal && ! sudo -n true 2>/dev/null; then
+    error "No terminal to enter a sudo password on, so nothing was installed."
+    exit 1
+  fi
+}
+
 # Ask on the terminal, not stdin: under `curl | bash` stdin is the script itself.
 # Returns 1 when there is no terminal to ask.
 prompt_providers() {
   local tty="${ARCHON_TTY:-/dev/tty}"
   local answer normalized
 
-  ( : <"$tty" ) 2>/dev/null || return 1
+  has_terminal || return 1
   while true; do
     printf 'Which providers should Archon add? (%s, comma-separated; empty for none): ' \
       "${PROVIDER_IDS// /, }" >&2
@@ -323,7 +383,7 @@ main() {
   if [ "$cpu_compatibility_status" -eq 1 ]; then
     error "The compiled Archon x64 binary requires a CPU with AVX2 support."
     error "No binary was downloaded, installed, or replaced."
-    error "Install Archon from source instead: https://archon.diy/getting-started/installation/#from-source"
+    error "Install Archon from source instead: https://github.com/${REPO}/blob/dev/packages/docs-web/src/content/docs/getting-started/installation.md#from-source"
     exit 1
   elif [ "$cpu_compatibility_status" -ne 0 ]; then
     # Indeterminate is NOT the same as unsupported: the CPU may well have AVX2,
@@ -340,15 +400,17 @@ main() {
       error "Could not determine whether this x64 CPU supports AVX2."
       error "No binary was downloaded, installed, or replaced."
       error "If you know it does, re-run with ARCHON_SKIP_CPU_CHECK=1."
-      error "Otherwise install Archon from source: https://archon.diy/getting-started/installation/#from-source"
+      error "Otherwise install Archon from source: https://github.com/${REPO}/blob/dev/packages/docs-web/src/content/docs/getting-started/installation.md#from-source"
       exit 1
     fi
   fi
 
+  choose_install_dir
+
   # Get download URL
   local download_url checksums_url
-  download_url=$(get_download_url "$platform" "$VERSION")
-  checksums_url=$(get_checksums_url "$VERSION")
+  download_url=$(get_asset_url "$VERSION" "${BINARY_NAME}-${platform}")
+  checksums_url=$(get_asset_url "$VERSION" checksums.txt)
 
   info "Version: $VERSION"
   info "Download URL: $download_url"
@@ -387,18 +449,12 @@ main() {
   # Install
   info "Installing to $INSTALL_DIR/$BINARY_NAME..."
 
-  # Create install directory if needed
-  if [ ! -d "$INSTALL_DIR" ]; then
-    if ! mkdir -p "$INSTALL_DIR" 2>/dev/null; then
-      warn "Need sudo to create $INSTALL_DIR"
-      sudo mkdir -p "$INSTALL_DIR"
-    fi
-  fi
-
-  # Install binary
-  if ! mv "$binary_path" "$INSTALL_DIR/$BINARY_NAME" 2>/dev/null; then
-    warn "Need sudo to install to $INSTALL_DIR"
+  if [ "$NEED_SUDO" = true ]; then
+    sudo mkdir -p "$INSTALL_DIR"
     sudo mv "$binary_path" "$INSTALL_DIR/$BINARY_NAME"
+  else
+    mkdir -p "$INSTALL_DIR"
+    mv "$binary_path" "$INSTALL_DIR/$BINARY_NAME"
   fi
 
   success "Installed to $INSTALL_DIR/$BINARY_NAME"
@@ -417,8 +473,9 @@ main() {
   echo "$installed_output"
   success "Installation complete!"
 
-  # Check if in PATH
-  if ! command -v "$BINARY_NAME" >/dev/null 2>&1; then
+  # Check the folder, not `command -v archon`: another archon earlier on PATH would
+  # hide that this one is unreachable.
+  if ! on_path "$INSTALL_DIR"; then
     echo ""
     warn "$INSTALL_DIR is not in your PATH"
     echo "Add it with:"

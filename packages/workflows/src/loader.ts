@@ -1,7 +1,6 @@
 /**
  * Workflow loader - parses and validates a workflow YAML file
  */
-import { LineCounter, parseDocument } from 'yaml';
 import type { ProviderRegistry } from '@archon/provider-contract';
 import type { WorkflowDefinition, WorkflowLoadError, DagNode, IncludeDirective } from './schemas';
 import type { WorkflowPack } from './schemas/pack-settings';
@@ -51,15 +50,12 @@ import {
   unknownProviderError,
 } from './loader/provider-checks';
 import { validateDagStructure } from './loader/dag-structure';
+import { locateYamlError, parseYaml } from './loader/yaml';
+import { resolveNamedSchemas, type PackParseContext } from './pack-schemas';
+import { sessionInputNames } from './workflow-inputs';
+import { sessionValueError, unusedSessionInputWarnings } from './loader/session-inputs';
 
-/**
- * Parse workflow YAML with Bun's parser. Every reader of a workflow file goes through here.
- * CRLF is normalized first: Bun keeps the line break of a multi-line quoted scalar in a CRLF
- * file where the YAML spec (and LF input) folds it to a space.
- */
-export function parseYaml(content: string): unknown {
-  return Bun.YAML.parse(content.replaceAll('\r\n', '\n'));
-}
+export { parseYaml } from './loader/yaml';
 
 export type ParseResult =
   | { workflow: WorkflowDefinition; error: null; warnings: string[] }
@@ -120,9 +116,10 @@ function parseWorkflowHeader(
 /** The first graph-level error in the parsed nodes: structure, output formats, prose completion. */
 function nodeGraphError(
   dagNodes: readonly (DagNode | IncludeDirective)[],
-  filename: string
+  filename: string,
+  sessionInputs: ReadonlySet<string>
 ): string | null {
-  const structureError = validateDagStructure(dagNodes);
+  const structureError = validateDagStructure(dagNodes, { sessionInputs });
   if (structureError) {
     getLog().debug({ filename, structureError }, 'dag_structure_invalid');
     return structureError;
@@ -153,7 +150,7 @@ export function parseWorkflow(
   filename: string,
   providers: ProviderRegistry,
   configuredEnvNames?: ReadonlySet<string>,
-  pack?: WorkflowPack
+  pack?: PackParseContext
 ): ParseResult {
   try {
     const raw = parseYaml(content) as Record<string, unknown>;
@@ -169,23 +166,61 @@ function parseWorkflowDocument(
   filename: string,
   providers: ProviderRegistry,
   configuredEnvNames: ReadonlySet<string> | undefined,
-  pack: WorkflowPack | undefined
+  pack: PackParseContext | undefined
 ): ParseResult {
-  const reject = (error: string): ParseResult => ({
+  const reject = (error: string, workflowName?: string): ParseResult => ({
     workflow: null,
-    error: { filename, error, errorType: 'validation_error' },
+    error: {
+      filename,
+      error,
+      errorType: 'validation_error',
+      ...(workflowName !== undefined ? { workflowName } : {}),
+    },
   });
 
   const header = parseWorkflowHeader(raw, filename);
   if (typeof header === 'string') return reject(header);
+  // Once the header parses, an error keeps the authored name, so an include, a run or a
+  // child run that names this workflow reports why it failed rather than "not found".
+  const rejectNamed = (error: string): ParseResult => reject(error, header.name);
 
+  const schemaError = resolveNamedSchemas(header.nodes, pack);
+  if (schemaError !== null) {
+    // Named for its declared name too: a surface that refuses the workflow (the Web UI
+    // builder has no pack to resolve names in) finds it by that name.
+    return {
+      workflow: null,
+      error: {
+        filename,
+        workflowName: header.name,
+        error: schemaError,
+        errorType: 'validation_error',
+      },
+    };
+  }
   const parsedNodes = parseDagNodes(header.nodes, filename);
-  if (typeof parsedNodes === 'string') return reject(parsedNodes);
+  if ('error' in parsedNodes) {
+    return {
+      workflow: null,
+      error: {
+        filename,
+        workflowName: header.name,
+        error: parsedNodes.error,
+        errorType: 'validation_error',
+        problems: parsedNodes.problems,
+      },
+    };
+  }
   const { nodes: dagNodes, warnings: parseWarnings } = parsedNodes;
 
-  const graphError = nodeGraphError(dagNodes, filename);
-  if (graphError !== null) return reject(graphError);
+  const inputs = parseInputs(raw.inputs, filename);
+  if ('error' in inputs) return rejectNamed(inputs.error);
+  const sessionInputs = sessionInputNames(inputs.value);
+  const graphError =
+    sessionValueError(dagNodes, sessionInputs) ?? nodeGraphError(dagNodes, filename, sessionInputs);
+  if (graphError !== null) return rejectNamed(graphError);
 
+  parseWarnings.push(...unusedSessionInputWarnings(header.name, dagNodes, sessionInputs));
   collectConditionalJoinWarnings(dagNodes, parseWarnings);
   collectLegacyPauseWarnings(dagNodes, header.nodes, parseWarnings);
   warnInteractiveDeprecated(raw, header.name, filename, parseWarnings);
@@ -196,17 +231,20 @@ function parseWorkflowDocument(
     dagNodes,
     filename,
     providers,
-    parseWarnings
+    parseWarnings,
+    inputs.value
   );
-  if (typeof fields === 'string') return reject(fields);
+  if (typeof fields === 'string') return rejectNamed(fields);
 
   collectUnknownWorkflowKeys(raw, header.name, parseWarnings);
 
-  const words = withoutDisplayProblems(buildWorkflowDefinition(header, dagNodes, fields, pack));
+  const words = withoutDisplayProblems(
+    buildWorkflowDefinition(header, dagNodes, fields, pack?.pack)
+  );
   parseWarnings.push(...words.warnings);
   const workflow = words.workflow;
   const contractError = workflowContractError(workflow, configuredEnvNames, parseWarnings);
-  if (contractError !== null) return reject(contractError);
+  if (contractError !== null) return rejectNamed(contractError);
 
   return {
     workflow,
@@ -266,7 +304,8 @@ function parseWorkflowFields(
   dagNodes: readonly (DagNode | IncludeDirective)[],
   filename: string,
   providers: ProviderRegistry,
-  parseWarnings: string[]
+  parseWarnings: string[],
+  inputs: WorkflowDefinition['inputs']
 ): WorkflowFields | string {
   const provider =
     typeof raw.provider === 'string' && raw.provider.length > 0 ? raw.provider : undefined;
@@ -310,8 +349,6 @@ function parseWorkflowFields(
   if ('error' in resource) return resource.error;
   const tags = parseTags(raw.tags, filename);
   const requires = parseRequires(raw.requires, filename);
-  const inputs = parseInputs(raw.inputs, filename);
-  if ('error' in inputs) return inputs.error;
   const returns = parseReturns(raw.returns, dagNodes, filename);
   if ('error' in returns) return returns.error;
   const observes = parseObserves(raw.observes);
@@ -347,7 +384,7 @@ function parseWorkflowFields(
     budget: budget.value,
     tags,
     requires,
-    inputs: inputs.value,
+    inputs,
     returns: returns.value?.node,
     result: returns.value?.result,
     observes: observes.value,
@@ -449,23 +486,6 @@ function yamlParseFailure(filename: string, content: string, err: Error): ParseR
     ? `${filename}:${location.line}:${location.col}: YAML syntax error: ${location.reason}\n  ${location.sourceLine}\n  ${' '.repeat(location.col - 1)}^`
     : `${filename}: YAML syntax error: ${err.message}`;
   return { workflow: null, error: { filename, error, errorType: 'parse_error' } };
-}
-
-function locateYamlError(
-  content: string
-): { line: number; col: number; reason: string; sourceLine: string } | undefined {
-  // Normalized as parseYaml does, so positions match the text Bun saw.
-  const normalized = content.replaceAll('\r\n', '\n');
-  const lineCounter = new LineCounter();
-  const first = parseDocument(normalized, { prettyErrors: false, lineCounter }).errors[0];
-  if (first === undefined) return undefined;
-  const { line, col } = lineCounter.linePos(first.pos[0]);
-  return {
-    line,
-    col,
-    reason: first.message,
-    sourceLine: normalized.split('\n')[line - 1] ?? '',
-  };
 }
 
 /**

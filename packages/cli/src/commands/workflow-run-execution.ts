@@ -8,6 +8,7 @@ import {
 } from '@archon/workflows/engine-port';
 import {
   leasedResumeCursor,
+  ResumeCheckoutReleasedError,
   RunLimitError,
   WorkflowItemHeldError,
   WorkflowResourceBusyError,
@@ -367,6 +368,11 @@ async function resumeRun(
       throw new Error(`Cannot resume workflow '${workflowName}' now: ${error.message}`, {
         cause: error,
       });
+    // The run stays failed; its worktree was released, so this is no load failure.
+    if (error instanceof ResumeCheckoutReleasedError)
+      throw new Error(`Cannot resume workflow '${workflowName}': ${error.message}`, {
+        cause: error,
+      });
     const err = error as Error;
     if (admitted) {
       getLog().error(
@@ -437,6 +443,8 @@ function submitRun(
     cutFromCommit: workspace.cut.cutFromCommit,
     resolvedBaseBranch: workspace.cut.resolvedBaseBranch,
     ownedWorktree: workspace.ownedWorktree,
+    // A container's env id names a container, not a worktree at `workingCwd`.
+    ...(workspace.container ? {} : { worktreeEnvId: workspace.isolationEnvId }),
   };
   lease.executionSubmitted = true;
   return request.host.engine.submit({

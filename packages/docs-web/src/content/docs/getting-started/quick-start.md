@@ -16,21 +16,15 @@ Archon runs agents you install yourself. Install at least one and sign in:
 - **Claude Code:** `curl -fsSL https://claude.ai/install.sh | bash` on macOS, Linux or WSL, or `irm https://claude.ai/install.ps1 | iex` in Windows PowerShell. Then run `claude` and sign in with your Claude subscription.
 - **Codex:** install the Codex CLI and run `codex login`.
 
-Archon finds Claude Code at the native installer's path (`~/.local/bin/claude`) on its own. Only an npm or other custom install needs a path; see [Claude Code binary path](/getting-started/ai-assistants/#binary-path-configuration-compiled-binaries-only).
+Archon finds Claude Code at the native installer's path (`~/.local/bin/claude`) or on `PATH` on its own. Only an install in neither place needs a path; see [Claude Code binary path](/getting-started/ai-assistants/#binary-path-configuration-compiled-binaries-only).
 
 ## 2. Install Archon
 
 ```bash
-curl -fsSL https://archon.diy/install | bash        # macOS / Linux
-irm https://archon.diy/install.ps1 | iex             # Windows (PowerShell)
+curl -fsSL https://github.com/Codagent-AI/Archon/releases/latest/download/install.sh | bash        # macOS / Linux
 ```
 
-The installer asks which providers to add (`claude`, `codex`, `pi`) and runs `archon provider add` for them. With Homebrew, install and then add providers yourself:
-
-```bash
-brew install coleam00/archon/archon
-archon setup        # or: archon provider add claude
-```
+The installer asks which providers to add (`claude`, `codex`, `pi`) and runs `archon provider add` for them.
 
 Check the install:
 
@@ -39,7 +33,7 @@ archon version
 archon doctor       # lists installed providers and their diagnostics
 ```
 
-Docker, source installs and older x64 CPUs without AVX2 are covered in [Installation](/getting-started/installation/).
+Source installs and older x64 CPUs without AVX2 are covered in [Installation](/getting-started/installation/).
 
 ## 3. Run a workflow
 
@@ -105,7 +99,7 @@ BRIEF
 )" --detach
 ```
 
-`archon-ship` takes an issue or request to a reviewed pull request. It reaches GitHub through the forge plugin, so run `archon plugin add coleam00/Archon/plugins/forge-github` first; your `gh auth login` (or `GH_TOKEN`) is the credential it uses. `--detach` starts the run in the background and returns at once.
+`archon-ship` takes an issue or request to a reviewed pull request. It reaches GitHub through the forge plugin, so run `archon plugin add Codagent-AI/Archon/plugins/forge-github` first; your `gh auth login` (or `GH_TOKEN`) is the credential it uses. `--detach` starts the run in the background and returns at once.
 
 ## Next steps
 

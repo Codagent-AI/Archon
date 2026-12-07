@@ -36,6 +36,31 @@ describe('workflowRunCommand — --input declared inputs (#2554)', () => {
     });
   }
 
+  it('CHECK-12 INTEG-3 refuses a session-input block before CLI run dispatch', async () => {
+    const { discoverWorkflowsWithConfig } = await import('@archon/workflows/workflow-discovery');
+    const { executeWorkflow } = await import('@archon/workflows/executor');
+    const { WorkflowInputContractError } = await import('@archon/workflows/workflow-inputs');
+    (discoverWorkflowsWithConfig as ReturnType<typeof mock>).mockResolvedValueOnce({
+      workflows: [
+        makeTestWorkflowWithSource(
+          { name: 'review-block', inputs: { implementor: { session: true } } },
+          'project'
+        ),
+      ],
+      errors: [],
+    });
+    const result = workflowRunCommand(
+      createTestWorkflowHost(),
+      '/repo/root',
+      'review-block',
+      'goal',
+      { noWorktree: true }
+    );
+    await expect(result).rejects.toBeInstanceOf(WorkflowInputContractError);
+    await expect(result).rejects.toThrow(/session input 'implementor'.*must be included/);
+    expect(executeWorkflow).not.toHaveBeenCalled();
+  });
+
   it('runs a required-input workflow when --input supplies the value', async () => {
     const { executeWorkflow } = await import('@archon/workflows/executor');
     await stubInputWorkflow();
@@ -229,5 +254,20 @@ describe('readSuppliedInputs (#5678)', () => {
     const { readSuppliedInputs } = await import('./workflow-run-admission');
     const path = import.meta.path; // this test file: it exists
     expect(await readSuppliedInputs({ inputs: [`big=${path}`] })).toEqual({ big: path });
+  });
+
+  it('starts from the recorded inputs, and --input or --input-file replaces the one it names', async () => {
+    const { readSuppliedInputs } = await import('./workflow-run-admission');
+    const path = import.meta.path;
+    const supplied = await readSuppliedInputs({
+      recordedInputs: { a: 'recorded a', b: 'recorded b', c: 'recorded c' },
+      inputs: ['a=typed'],
+      inputFiles: { b: path },
+    });
+    expect(supplied).toEqual({
+      a: 'typed',
+      b: await Bun.file(path).text(),
+      c: 'recorded c',
+    });
   });
 });

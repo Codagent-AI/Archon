@@ -4,7 +4,7 @@ import type { ContainerPauseBoundary } from './pause';
 import type { InteractionAdmission } from '../interaction-admission';
 import { newNodeInvocation, startNodeExecution } from '../node-execution';
 import { observeCheckout } from '../checkout-observation';
-import { buildAiNodeEnvironment } from '../exec-environment';
+import { buildAiNodeEnvironment, hostCliEnvironment } from '../exec-environment';
 import type { NodeExecutionResult } from '../node-record-serialization';
 import type { FanOutFrame, NodeExecutionRecord, NodeInvocation } from '../schemas/node-execution';
 import type { CheckoutObservation } from '../schemas/checkout-observation';
@@ -27,17 +27,15 @@ import type {
 } from '../schemas';
 import type { DagResumeSnapshot, PersistedNodeOutput, PriorFailedNode } from '../store';
 import type { RunBudgetLedger } from '../run-budget';
+import {
+  isExportedSessionKey,
+  type NamedSessionRecord,
+  type ResumeLineage,
+} from './resume-lineage';
 import type { ModelAliasPreset, ResolvedAiProfile, TierName } from '../model-validation';
 import type { ExecutionContext, ProviderCapabilities, TokenUsage } from '@archon/provider-contract';
 import type { LoopBodyScope } from './loop-scope';
 import type { RunChildWorkflowFn } from './child-run';
-import {
-  namedSessionKey,
-  pathOf,
-  type CheckpointedSession,
-  type NamedSession,
-  type NamedSessionHandle,
-} from './named-session';
 
 /** Workflow-level provider options. The provider options have node-level
  *  counterparts and are resolved as `node.X ?? workflowLevelOptions.X`. Two do
@@ -59,40 +57,13 @@ export interface WorkflowLevelOptions {
 }
 
 export type SequentialSessionCursor = SessionCursor;
-/**
- * How one attempt continues the session it resumes. `ordinary` is the sequential cursor or a
- * persisted scope session (forked); `named` is the conversation `context: { resume }` names;
- * `own` is a `context: same` node's own previous round.
- */
-export type SessionContinuation = { kind: 'ordinary' } | NamedContinuation | OwnContinuation;
+export type SessionResumeIntent = 'ordinary' | 'source-fork' | 'owner-continuation';
 
 /**
- * A `context: same` node continuing, in place, the session it ended its previous loop round
- * on. The session is the node's own: no other node reads it before the node ends.
+ * Makes a provider session durable before its node becomes authoritatively complete, with the
+ * provider's marker for its last turn when the provider reports one (fork-only).
  */
-export interface OwnContinuation {
-  kind: 'own';
-}
-
-/**
- * How an attempt continues its named starting point: in place from the point's checkpoint,
- * which the provider still forks when the point is no longer its session's latest turn, or
- * as a fork of the point's session (through the checkpoint, when the point has one).
- */
-export type NamedContinuation = {
-  kind: 'named';
-  /** The node named in `context: { resume }`. */
-  sourceNodeId: string;
-} & ({ inPlace: true; head: CheckpointedSession } | { inPlace: false; head: NamedSession });
-
-/** The session an attempt ended on, and the provider's marker for its last turn. */
-export interface EndedSession {
-  sessionId: string;
-  checkpoint: string | undefined;
-}
-
-/** Makes a provider session durable before its node becomes authoritatively complete. */
-export type SessionCheckpoint = (ended: EndedSession) => Promise<void>;
+export type SessionCheckpoint = (sessionId: string, checkpoint?: string) => Promise<void>;
 
 /** Per-node result surfaced by a runLayers layer closure. `sessionProvider` tags which
  *  resolved provider created `output.sessionId` (session-producing paths only). */
@@ -100,10 +71,15 @@ export interface LayerNodeResult {
   nodeId: string;
   output: NodeExecutionResult;
   sessionProvider?: string;
-  /** The named session a completed agent node on a session lineage ended on. */
-  namedSession?: NamedSession;
   /** The model the node resolved to, when it resolved one; recorded with its session. */
   sessionModel?: string;
+  /** For a named resume: what its session records on its cursor (`namedStart`). */
+  sessionRecord?: NamedSessionRecord;
+  /**
+   * Fork-only: the provider's marker for the last turn of `output.sessionId`, which a later
+   * named resume continues from. Absent when nothing may continue the session in place.
+   */
+  sessionCheckpoint?: string;
 }
 
 /**
@@ -147,6 +123,14 @@ export interface RunInputs {
   aiProfile?: ResolvedAiProfile;
   workflowPreset?: ModelAliasPreset;
   artifactsDir: string;
+  /**
+   * The run holds its registered worktree alone, so a `mutates_checkout: false` node
+   * whose only change is new untracked files has them moved out instead of failing
+   * (#6750). Computed once per run pass by `executeWorkflow` and read by the top-level
+   * walk only: a loop_group body or composed fan-out instance can run beside other nodes
+   * that write the same checkout, so neither context carries it.
+   */
+  guardedScratchCleanup?: boolean;
   /**
    * `$STATE_DIR` — the per-PROJECT cross-run state directory (#2200), shared by
    * every workflow in the project and pre-created by the executor. A run-level
@@ -284,22 +268,19 @@ export interface RunLayersContext extends RunInputs, RunDerived {
    * those nodes replay their failure instead of running again. Undefined on a retry.
    */
   replayedFailures?: ReadonlyMap<string, PriorFailedNode>;
+  nodeSessionHandles?: Map<string, SequentialSessionCursor>;
+  /** Nodes whose completed session a later named resume may fork; see `collectForkableSessionNodes`. */
+  forkableSessionNodeIds?: ReadonlySet<string>;
   /**
-   * The named sessions this level's nodes may continue: its own nodes' sessions as they
-   * complete, and, in a loop_group body, the sessions of the group's dependencies.
+   * Inside a loop_group body: per source outside the body, the lineage the group was
+   * reached with, which a body owner's first turn continues. Undefined at top level.
    */
-  nodeSessionHandles?: Map<string, NamedSessionHandle>;
-  /** Nodes that name a session in `context: { resume }` or are named by one. */
-  namedSessionNodeIds?: ReadonlySet<string>;
+  resumeEntryLineages?: ReadonlyMap<string, ResumeLineage>;
+  bodySessionCursors?: Map<string, SessionCursor>;
+  bodySessionCursorAncestry?: Map<string, Map<string, SessionCursor>>;
   /**
-   * In a loop_group body, each body node's latest named session across the group's
-   * iterations, saved with the group's pauses.
-   */
-  bodySessionCursors?: Map<string, NamedSession>;
-  bodySessionCursorAncestry?: Map<string, Map<string, NamedSession>>;
-  /**
-   * Sessions a running attempt is continuing in place, run-wide, so a second attempt that
-   * would continue the same session forks it instead.
+   * Fork-only: sessions an attempt is continuing in place, run-wide (a body context shares
+   * its run's set), so a second attempt that would continue the same session forks it.
    */
   sessionsContinuedInPlace?: Set<string>;
   /** Sequential-session threading cursor (mutated by runLayers). Provider-tagged so the
@@ -410,35 +391,46 @@ export function aiNodeEnvironment(
 ): Record<string, string> {
   return buildAiNodeEnvironment(
     execution,
-    ctx.execContext.kind === 'host' ? process.env.ARCHON_CLI_COMMAND : undefined
+    hostCliEnvironment(ctx.execContext, ctx.config.envVars ?? {})
   );
 }
 
 /**
- * The checkpoint through which a node that names a session in `context: { resume }`, or is
- * named by one, records its provider session as soon as the provider reports it, with the
- * lineage it continued. Undefined for every other node.
+ * The checkpoint through which a node whose session a named resume may fork records its
+ * provider session as soon as the provider reports it. Undefined for every other node.
  */
 export function sessionCheckpoint(
   ctx: RunLayersContext,
   node: DagNode,
-  provider: string,
-  head: NamedSession | undefined
+  provider: string
 ): SessionCheckpoint | undefined {
-  if (ctx.nodeSessionHandles === undefined || ctx.namedSessionNodeIds?.has(node.id) !== true) {
+  if (ctx.nodeSessionHandles === undefined || ctx.forkableSessionNodeIds?.has(node.id) !== true) {
     return undefined;
   }
-  const key = namedSessionKey(ctx.loopGroupPath, node.id);
-  return async ({ sessionId, checkpoint }: EndedSession): Promise<void> => {
+  return async (sessionId: string, checkpoint?: string): Promise<void> => {
+    const nodeId = ctx.stepNamePrefix + node.id;
     await ctx.deps.store.upsertWorkflowRunNodeSession({
       workflow_run_id: ctx.workflowRun.id,
-      node_id: ctx.stepNamePrefix + node.id,
+      node_id: nodeId,
       provider,
       provider_session_id: sessionId,
-      session_path: [
-        ...(head === undefined ? [] : pathOf(head)),
-        { key, sessionId, ...(checkpoint !== undefined ? { checkpoint } : {}) },
-      ],
+      // Run resume restores the checkpoint with the handle (`checkpointOfRow`).
+      ...(checkpoint !== undefined
+        ? { session_path: [{ key: nodeId, sessionId, checkpoint }] }
+        : {}),
     });
   };
+}
+
+/**
+ * The session a named resume in this scope may fork under `key`: a completed node's, or a
+ * group's export. Inside a body an export lives with the owner cursors, which every pause
+ * persists; an owner's own cursor is never found this way, so a body walk sees only the
+ * turns of the current iteration.
+ */
+export function forkableHandle(ctx: RunLayersContext, key: string): SessionCursor | undefined {
+  return (
+    ctx.nodeSessionHandles?.get(key) ??
+    (isExportedSessionKey(key) ? ctx.bodySessionCursors?.get(key) : undefined)
+  );
 }

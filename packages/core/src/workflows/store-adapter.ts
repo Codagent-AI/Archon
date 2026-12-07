@@ -13,6 +13,7 @@ import {
   type WorkflowEventCursor,
   type WorkflowEventPage,
   type IWorkflowStore,
+  type StoppedItemRunsScope,
   type WorkflowStoreKind,
 } from '@archon/workflows/store';
 import type { WorkflowConfig, WorkflowDeps } from '@archon/workflows/deps';
@@ -32,16 +33,25 @@ import * as itemRulingsDb from '../db/item-rulings';
 import * as itemEndsDb from '../db/item-ends';
 import * as itemMergesDb from '../db/item-merges';
 import * as itemLandingsDb from '../db/item-landings';
+import * as itemChangesDb from '../db/item-changes';
 import * as itemPrioritiesDb from '../db/item-priorities';
 import * as itemAsksDb from '../db/item-asks';
 import * as itemWaitsDb from '../db/item-waits';
 import * as itemStopsDb from '../db/item-stops';
 import * as workflowDb from '../db/workflows';
+import {
+  countRunEventsPastRetention,
+  deleteRunEventsPastRetention,
+  listRunFilesRetention,
+  retireRunFiles,
+} from '../db/workflow-run-writes';
 import { listUnfinishedRuns } from '../db/unfinished-runs';
 import * as resourceStarts from '../db/resource-starts';
+import { pendingRunSlotFull } from '../db/resource-slots';
 import { acceptStartReceipt } from '../db/start-receipt-writes';
 import { createWakeMapping } from './wake-start';
 import { updateWorkflowRunMetadataIfPending } from '../db/workflow-run-writes';
+import { getWorkflowRunItemIds } from '../db/workflow-run-reads';
 import * as installHold from '../db/install-hold';
 import { queuedItemStarts } from '../db/item-step';
 import { isOutcomeUnknownRun } from '@archon/workflows/unknown-outcome';
@@ -60,6 +70,7 @@ import * as isolationEnvironmentsDb from '../db/isolation-environments';
 import type { IIsolationStore } from '@archon/isolation';
 import * as envVarDb from '../db/env-vars';
 import { getAgentProvider } from '../services/provider-admission';
+import { holdRunLiveOwner } from '../services/run-live-owner-hold';
 import type { WorktreeOwnershipReaders } from '../services/cleanup/run-worktree';
 import { loadConfig as loadMergedConfig } from '../config/config-loader';
 import { createLogger } from '@archon/paths';
@@ -195,13 +206,17 @@ async function listItemStarts(itemId: string): Promise<ItemStart[]> {
 
 /**
  * The runs that stopped their item (`itemStopsDb.listStoppedItemRuns`), less those a start
- * they caused still holds back: a start on the run's own item, caused by its end, its settled
- * asks or one of its nodes, that has no run yet and is not an observer (`ItemStart`). Once
- * that start's run exists, the store's step rule decides. A run whose outcome is unknown is
- * never held back: only resuming or abandoning it closes its entry.
+ * on the item still holds back. An unprepared start holds the stop back whoever caused it:
+ * it names the item and waits for preparation, so the item is one thing to read, under the
+ * `held` listing, not a held start beside a stale stop. A queued start holds it back when
+ * the stopped run caused it (its end, its settled asks or one of its nodes) and it is not an
+ * observer (`ItemStart`). Once the start's run exists, the store's step rule decides. A run
+ * whose outcome is unknown is never held back: only resuming or abandoning it closes it.
  */
-async function listStoppedItemRuns(): ReturnType<IWorkflowStore['listStoppedItemRuns']> {
-  const candidates = await itemStopsDb.listStoppedItemRuns();
+async function listStoppedItemRuns(
+  scope?: StoppedItemRunsScope
+): ReturnType<IWorkflowStore['listStoppedItemRuns']> {
+  const candidates = await itemStopsDb.listStoppedItemRuns(scope);
   const startsOn = new Map<string, Promise<ItemStart[]>>();
   const stopped: Awaited<ReturnType<IWorkflowStore['listStoppedItemRuns']>> = [];
   for (const run of candidates) {
@@ -216,10 +231,11 @@ async function listStoppedItemRuns(): ReturnType<IWorkflowStore['listStoppedItem
     }
     const heldBack = (await read).some(
       start =>
-        start.role !== 'observer' &&
-        start.cause !== null &&
-        start.cause.kind !== 'receipt' &&
-        start.cause.runId === run.id
+        start.phase === 'unprepared' ||
+        (start.role !== 'observer' &&
+          start.cause !== null &&
+          'runId' in start.cause &&
+          start.cause.runId === run.id)
     );
     if (!heldBack) stopped.push(run);
   }
@@ -310,6 +326,7 @@ export function createWorkflowStore(): IWorkflowStore {
     getRunLimit: installHold.getRunLimit,
     admitResourceStart: resourceStarts.admitResourceStart,
     admitPendingRun: resourceStarts.admitPendingRun,
+    pendingRunSlotFull,
     drainResourceStarts: resourceStarts.drainResourceStarts,
     hasStartReceiptForDelivery: resourceStarts.hasStartReceiptForDelivery,
     acceptStartReceipt: input => acceptStartReceipt(input, launchProjectKeyOf, wakes),
@@ -347,6 +364,8 @@ export function createWorkflowStore(): IWorkflowStore {
     recordItemMerge: itemMergesDb.recordItemMerge,
     getItemLanding: itemLandingsDb.getItemLanding,
     recordItemLanding: itemLandingsDb.recordItemLanding,
+    getItemChange: itemChangesDb.getItemChange,
+    recordItemChange: itemChangesDb.recordItemChange,
     recordItemTitle: itemsDb.recordItemTitle,
     getItemPriority: itemPrioritiesDb.getItemPriority,
     setItemPriority: itemPrioritiesDb.setItemPriority,
@@ -367,6 +386,10 @@ export function createWorkflowStore(): IWorkflowStore {
     listUnfinishedRuns,
     findAdoptingRuns: workflowDb.findAdoptingRuns,
     deleteOldWorkflowRuns: workflowDb.deleteOldWorkflowRuns,
+    listRunFilesRetention,
+    retireRunFiles,
+    countRunEventsPastRetention,
+    deleteRunEventsPastRetention,
     getWorkflowEventHead: async () => sqlCursor(await workflowEventDb.getWorkflowEventHead()),
     readWorkflowEventsAfter: async (after, { limit, eventTypes }): Promise<WorkflowEventPage> => {
       const order = sqlCursorOrder(after);
@@ -405,6 +428,7 @@ export function createWorkflowStore(): IWorkflowStore {
     recordWorkflowRunCheckoutBaseline: workflowDb.recordWorkflowRunCheckoutBaseline,
     getWorkflowRun: workflowDb.getWorkflowRun,
     getWorkflowRunsByIds: workflowDb.getWorkflowRunsByIds,
+    getWorkflowRunItemIds,
     getWorkflowRunForAttention: workflowDb.getWorkflowRunForAttention,
     findChildRuns: workflowDb.findChildRuns,
     getRunAncestry: workflowDb.getRunAncestry,
@@ -556,6 +580,7 @@ export function createWorkflowDeps(
   return {
     store,
     credentialStore,
+    holdRunOwner: holdRunLiveOwner,
     runEndedStarts: createRunEndedStarts({
       ...onBindings,
       endedCheckout,

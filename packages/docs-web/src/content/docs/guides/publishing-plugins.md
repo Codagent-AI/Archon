@@ -14,6 +14,7 @@ Place `archon-plugin.json` in your plugin root, either the repository root or a 
   "schemaVersion": 1,
   "kind": "workflow-pack",
   "name": "review-kit",
+  "owner": "acme",
   "description": "Review workflows",
   "compatibility": { "archon": ">=0.11.0" },
   "entrypoints": { "review": "review/review.yaml" },
@@ -22,6 +23,8 @@ Place `archon-plugin.json` in your plugin root, either the repository root or a 
 ```
 
 Use lowercase words joined by hyphens for `name` and entrypoint names. Each entrypoint path is `<workflow folder>/<file>.yaml` (or `.yml`), relative to the plugin root. Other workflows are support workflows and cannot be dispatched directly. See the [pack layout and runtime identity](/guides/global-workflows/#installed-workflow-packs).
+
+`owner` is optional. It is the GitHub owner the pack is published under, so `<owner>/<name>` is the identity it installs as. It matters only when the pack runs from its own folder: a project keeps one settings file for the installed pack, `.archon/packs/<owner>.<name>.yaml`, and a folder run of a pack that declares `owner` reads that same file, so a maintainer trying the pack from its checkout gets the policies the installed pack gets. Without it, a folder run reads `.archon/packs/<name>.yaml`. GitHub owners are case-insensitive, so when the pack is installed under another spelling of the owner, such as `Acme`, the folder run uses the installed spelling and reads the same file. An installed pack is keyed by the owner it was installed from, whatever the field says. A release from 0.15.0 that predates `owner` ignores the field; a release before 0.15.0 refuses the pack.
 
 `skill` is optional. It names a folder in the pack, holding a `SKILL.md` and any reference files, that teaches an operator's agent how to use the pack. Installing the pack refuses it when that folder has no `SKILL.md`, and tells the operator the pack ships a skill; `archon skill add --pack <id>` then copies the folder into a project as `.claude/skills/<name>/` and `.agents/skills/<name>/`. The names `archon-cli`, `archon` and `manage-run` are refused. A release from 0.15.0 that predates `skill` installs the pack and ignores the field; a release before 0.15.0 refuses the pack. See [`skill add --pack`](/reference/cli/#skill-add---pack-id-path).
 
@@ -61,7 +64,7 @@ Git tags are versions. For workflow packs, an untagged install resolves the defa
 archon plugin add acme/tools/packs/review-kit@v1.0.0
 ```
 
-A forge plugin declares an executable instead of workflow entrypoints:
+A forge plugin declares an executable instead of workflow entrypoints. The worked example is the GitHub forge plugin: its manifest is [`plugins/forge-github`](https://github.com/coleam00/Archon/tree/dev/plugins/forge-github) and its executable is built from [`packages/adapters/src/forge/github/plugin.ts`](https://github.com/coleam00/Archon/blob/dev/packages/adapters/src/forge/github/plugin.ts).
 
 ```json
 {
@@ -148,13 +151,16 @@ Remove provider plugins before downgrading to a release without provider-plugin 
 
 ## Chat plugins
 
-Slack is the maintained in-repository example in
+Slack is the worked example: its manifest is
+[`plugins/chat-slack`](https://github.com/coleam00/Archon/tree/dev/plugins/chat-slack) and its source is
 [`packages/chat-slack`](https://github.com/coleam00/Archon/tree/dev/packages/chat-slack).
+The [chat contract README](https://github.com/coleam00/Archon/blob/dev/packages/chat-contract/README.md)
+describes the protocol.
 It uses `@archon/chat-contract` and Slack Bolt, without engine types or database access.
 Outside Docker, install it from an Archon release that publishes the Slack asset:
 
 ```sh
-archon plugin add coleam00/Archon/plugins/chat-slack
+archon plugin add Codagent-AI/Archon/plugins/chat-slack
 ```
 
 Set `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN` in the server environment, then restart
@@ -250,8 +256,9 @@ optional descriptor fields. TypeScript plugins can use
 [`serveChat` from `@archon/chat-contract`](https://github.com/coleam00/Archon/tree/dev/packages/chat-contract)
 to handle initialization and framing.
 
-A platform id cannot belong to two chat installs. `web`, `cli`, `api`, `github`,
-`gitea`, and `gitlab` are reserved for host surfaces and bundled forge adapters.
+A platform id cannot belong to two chat installs. `web`, `cli`, `api`, and `github` are
+reserved for host surfaces and the GitHub forge adapter. The ids of removed bundled
+adapters (`telegram`, `discord`, `gitlab`, `gitea`) are free for a community plugin to claim.
 Collisions name both owners. A rejected initialization or collision leaves existing
 files unchanged; handled publication failures restore the previous install when the
 filesystem permits rollback. A rollback failure reports local recovery and backup paths,

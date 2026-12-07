@@ -27,7 +27,7 @@ import type {
   WorkflowNodeSession,
   WorkflowRunNodeSession,
 } from './schemas';
-import type { NamedSessionPoint } from './schemas';
+import type { SessionPathPoint } from './schemas/workflow-run-node-session';
 import type { IStateDocumentStore } from './state-document-store';
 import type { ItemAct } from './schemas/item-act';
 import type {
@@ -58,6 +58,9 @@ import type { WorkflowRunFailureOptions } from './workflow-run-failure';
 import type {
   DeletedWorkflowRun,
   FanOutCancelReason,
+  RunEventRetention,
+  RunEventRetentionBatch,
+  RunFilesRetention,
   OperatorPauseRequest,
   SourceReleaseWrite,
   WorkflowCancellationEventDetails,
@@ -144,6 +147,17 @@ export interface MetricRecordRow {
 }
 
 /**
+ * What a stopped-item read covers (`IWorkflowStore.listStoppedItemRuns`): the stops among
+ * `runs`, and the stop of each item in `items` whose last step (not an `observes: true` run)
+ * stopped it. A reader names the items whose stops a change may show or hide
+ * (`itemsAffectedBy`).
+ */
+export interface StoppedItemRunsScope {
+  runs: readonly string[];
+  items: readonly string[];
+}
+
+/**
  * Every metric completion on the install, in the order it was recorded, across runs. Rows
  * are raw: which completions count, for which codebase, and what a record means, is
  * decided once in `queryMetrics`.
@@ -159,8 +173,8 @@ export interface IWorkflowRunNodeSessionStore {
     node_id: string;
     provider: string;
     provider_session_id: string;
-    /** The named-session lineage ending with this row's own point; a writer that records none leaves it out, which stores null. */
-    session_path?: readonly NamedSessionPoint[];
+    /** Fork-only: the row's session point with its checkpoint; a writer that records none leaves it out, which stores null. */
+    session_path?: readonly SessionPathPoint[];
   }): Promise<void>;
 }
 
@@ -206,7 +220,11 @@ export interface IWorkflowStore
   findWorkflowRunsByIdPrefix(prefix: string, codebaseId: string): Promise<WorkflowRun[]>;
   listWorkflowRuns(options?: ListDashboardRunsOptions): Promise<DashboardRunsResult>;
 
-  findOpenWorkRuns(options?: { codebaseId?: string; limit?: number }): Promise<WorkflowRun[]>;
+  /** Failed, unadopted open-work candidates, newest first. A null limit reads every candidate. */
+  findOpenWorkRuns(options?: {
+    codebaseId?: string;
+    limit?: number | null;
+  }): Promise<WorkflowRun[]>;
   findAdoptingRuns(runId: string): Promise<WorkflowRun[]>;
   /**
    * The item `itemKey` names in a project, with every run whose `item_id` is that item, in
@@ -306,6 +324,21 @@ export interface IWorkflowStore
   recordItemLanding(
     input: import('./schemas/item-landing').ItemLandingReport
   ): Promise<import('./schemas/item-landing').ItemLanding>;
+  /** The change recorded on an item; null when none is. An unreadable row is reported, not thrown. */
+  getItemChange(
+    itemId: string
+  ): Promise<
+    | import('./schemas/item-change').ItemChange
+    | import('./schemas/item-change').ItemChangeDegraded
+    | null
+  >;
+  /**
+   * Record the change proposed for the item `key` names, such as its pull request URL,
+   * writing the item on first use. Recording again replaces it.
+   */
+  recordItemChange(
+    input: import('./schemas/item-change').ItemChangeReport
+  ): Promise<import('./schemas/item-change').ItemChange>;
   /** Set the title of the item `key` names, writing the item on first use; again replaces it. */
   recordItemTitle(input: {
     projectKey: string;
@@ -326,10 +359,14 @@ export interface IWorkflowStore
     input: import('./schemas/item-priority').ItemPriorityTarget
   ): Promise<{ priority: import('./schemas/item-priority').ItemPriority | null } | null>;
   /**
-   * Every link from or to an item, ended ones included, in recording order. A row that does
-   * not read is reported as unreadable in its place, not thrown.
+   * Every link from or to an item, ended ones included, in recording order; with `active`,
+   * only those not ended. A row that does not read is reported as unreadable in its place,
+   * not thrown.
    */
-  listItemLinks(itemId: string): Promise<import('./schemas/item-link').ItemLinkRead[]>;
+  listItemLinks(
+    itemId: string,
+    filter?: { active: true }
+  ): Promise<import('./schemas/item-link').ItemLinkRead[]>;
   /**
    * Record a link between the items two keys name in a project, writing each on first use.
    * An active link of the same kind and direction is returned with `created: false`.
@@ -392,12 +429,42 @@ export interface IWorkflowStore
   withdrawItemWaits(runId: string): Promise<ItemWaitsWithdrawResult>;
   /**
    * Steps (not `observes: true` runs) that stopped their item while its last step, and every
-   * run that failed with stop reason `outcome_unknown` until resumed or abandoned.
+   * run that failed with stop reason `outcome_unknown` until resumed or abandoned. With
+   * `scope`, only those the whole read would return that it covers, in the whole read's
+   * order; a scope that covers nothing returns none without reading.
    */
-  listStoppedItemRuns(): Promise<AttentionRead<WorkflowRun>[]>;
+  listStoppedItemRuns(scope?: StoppedItemRunsScope): Promise<AttentionRead<WorkflowRun>[]>;
   /** Top-level `pending`, `running` or `paused` runs, oldest first; see `OwnerObserver`. */
   listUnfinishedRuns(): Promise<AttentionRead<WorkflowRun>[]>;
   deleteOldWorkflowRuns(olderThanDays: number): Promise<{ runs: DeletedWorkflowRun[] }>;
+  /**
+   * Runs that ended more than `olderThanDays` days ago whose files were never retired,
+   * split into those whose files may go and those its guards keep. Reads only.
+   */
+  listRunFilesRetention(olderThanDays: number): Promise<RunFilesRetention>;
+  /**
+   * Record `files_retired_at` on each of `runIds` that `listRunFilesRetention` would still
+   * call eligible, re-checking every guard in the write; returns exactly the ids it stamped.
+   * The row and its events stay, and a run it returns can no longer be resumed or adopted,
+   * so the caller may remove its files. A run claimed once is never returned again.
+   */
+  retireRunFiles(runIds: readonly string[], olderThanDays: number): Promise<{ runIds: string[] }>;
+  /**
+   * How many rows retention would delete (`DISPOSABLE_PROVIDER_EVENT_TYPES`), in the events
+   * table or its archive, of every run `listRunFilesRetention` would call eligible, whether
+   * or not its files were retired. Reads only.
+   */
+  countRunEventsPastRetention(olderThanDays: number): Promise<RunEventRetention>;
+  /**
+   * One bounded batch of the deletion `countRunEventsPastRetention` counts, for good: it
+   * examines at most `limit` rows from `after` (null to start), deletes those the rule
+   * matches with their archive copies, and checks the guards again inside its transaction.
+   * A caller repeats with `next` until it is null.
+   */
+  deleteRunEventsPastRetention(
+    olderThanDays: number,
+    batch: { after: string | null; limit: number }
+  ): Promise<RunEventRetentionBatch>;
   /** Event reads use explicit UTC offsets; batched reads preserve durable append order. */
   listWorkflowEvents(
     runId: string,
@@ -426,7 +493,9 @@ export interface IWorkflowStore
     working_path?: string;
     /**
      * Run-tree parent (#2121 Phase 2). Set for a `workflow:` sub-run so its row
-     * links back to the spawning parent run; omitted for top-level runs.
+     * links back to the spawning parent run; omitted for top-level runs. A child belongs
+     * to its root's item, so a run naming a parent cannot also name an item (`item_key`
+     * here, or a prepared start's item): the store refuses that combination.
      */
     parent_run_id?: string;
     /**
@@ -438,7 +507,8 @@ export interface IWorkflowStore
     /**
      * The key of the item this run belongs to, in the project of `codebase_id`, which it
      * needs. The item is created on first use. Absent: a run with `adopted_from_run_id`
-     * belongs to that run's item, and any other run has no item.
+     * belongs to that run's item, and any other run has no item. Refused beside
+     * `parent_run_id`: a run tree's item is its root's.
      */
     item_key?: string;
   }): Promise<WorkflowRun>;
@@ -463,6 +533,11 @@ export interface IWorkflowStore
   getWorkflowRun(id: string): Promise<WorkflowRun | null>;
   /** The runs with these ids, in no particular order; an id with no run is absent. */
   getWorkflowRunsByIds(ids: readonly string[]): Promise<WorkflowRun[]>;
+  /**
+   * The items the runs with these ids belong to (each one's root's `item_id`), each once. Only
+   * the association is read, so a run whose row does not otherwise read still names its item.
+   */
+  getWorkflowRunItemIds(ids: readonly string[]): Promise<string[]>;
   /**
    * Find the workflow run currently holding the lock on `workingPath`.
    *
@@ -519,7 +594,7 @@ export interface IWorkflowStore
     id: string,
     write: AttentionLabelWrite
   ): Promise<{ labeled: true; wait: WorkflowAttentionWaitContext } | { labeled: false }>;
-  /** Batch descendant read: corrupt origins become safe reports; query failures still reject. */
+  /** Point read for attention: unreadable rows become safe reports; query failures still reject. */
   getWorkflowRunForAttention(id: string): Promise<AttentionRead<WorkflowRun> | null>;
   /**
    * Every row the attention queue reads (`isAttentionQueueRow`), most recently started
@@ -763,10 +838,10 @@ export interface IWorkflowStore
    */
   releaseWritebackClaim(id: string): Promise<void>;
   /**
-   * Atomically cancel the run and persist its matching lifecycle event.
-   * `pendingOnly` cancels only a run still pending, so a caller that has not claimed the
-   * run never cancels one another process claimed meanwhile; a mismatch writes nothing.
-   * Reports terminal telemetry after a won commit (see completeWorkflowRun).
+   * Atomically cancel the run and persist its matching lifecycle event; a won `halt_node` cancel also
+   * writes `cancelled_by_node` unless the run failed. `pendingOnly` cancels only a run still pending,
+   * so a caller that has not claimed the run never cancels one another process claimed meanwhile; a
+   * mismatch writes nothing. Reports terminal telemetry after a won commit (see completeWorkflowRun).
    */
   cancelWorkflowRun(
     id: string,

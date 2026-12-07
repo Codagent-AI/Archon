@@ -1,6 +1,6 @@
 /**
  * Remote Coding Agent - Main Entry Point
- * Multi-platform AI coding assistant (Telegram, Discord, GitHub, Gitea, chat plugins)
+ * Multi-platform AI coding assistant (Web UI, GitHub, chat plugins)
  */
 
 // Strip CWD .env keys FIRST — before any application imports read process.env.
@@ -41,9 +41,8 @@ await registerHostProviders();
 
 import { OpenAPIHono } from '@hono/zod-openapi';
 import { validationErrorHook } from './routes/openapi-defaults';
-import type { TelegramAdapter } from '@archon/adapters';
 import { defaultPlatformPolicies } from '@archon/adapters/platform-policies';
-import { retiredAdapterNotices } from '@archon/adapters/retired-adapters';
+import { removedAdapterNotices, retiredAdapterNotices } from '@archon/adapters/retired-adapters';
 import { loadPlatformPolicies, loadChatPlugins } from '@archon/core/platforms/chat-plugins';
 import { createChatHost } from './chat-host/runtime';
 import type { InstalledChatPlugin } from './chat-host/supervisor';
@@ -62,8 +61,10 @@ import {
   loadWebhookSourcePlugins,
 } from '@archon/core/workflows/source-plugins';
 import { hostSourceForgeReader } from '@archon/adapters/forge/source-forge-reader';
+import { bundledSourcePlugins } from '@archon/adapters/sources/bundled';
 import { createServerResourceStartHost } from './services/resource-start-hosting';
 import { createSqlWorkflowHost } from '@archon/core/workflows/sql-host';
+import { defaultTriggerHost, type TriggerHost } from '@archon/core/workflows/trigger-host';
 import { createWorkflowStore } from '@archon/core/workflows/store-adapter';
 import {
   startWorkflowContinuationScheduler,
@@ -97,15 +98,12 @@ import {
 import { selectGitHubAuthMode } from '@archon/core/utils/github-auth-mode';
 import { closeAuth, isWebAuthEnabled, assertWebAuthAtBoot } from './auth';
 // From the pure config module: tests mock './auth', and the header name must stay real.
-import { webAuthHeaderName } from './auth/config';
+import { isApiGateEnabled, webAuthHeaderName } from './auth/config';
+import { resolveBindHost, type BindHostSource } from '@archon/core/utils/port-allocation';
 import {
   NO_PLATFORM_ADAPTERS,
-  giteaEnv,
-  gitlabEnv,
   startPlatformAdapters,
-  startTelegramAdapter,
   type PlatformAdapterContext,
-  type PlatformAdapters,
   type PlatformRegistry,
 } from './platform-adapters';
 import {
@@ -235,6 +233,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
   assertWebAuthAtBoot();
 
   const app = new OpenAPIHono({ defaultHook: validationErrorHook });
+  const bind = resolveBindHost();
+  const hostname = bind.hostname;
   const port = opts.port ?? (await getPort());
   const resourceStarts = await createResourceStarts();
   const api = registerServerRoutes(app, {
@@ -249,7 +249,6 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     commit: await readArchonCommit(),
   });
 
-  const hostname = process.env.HOST || '0.0.0.0';
   assertInternalEndpointBind(hostname, adapters.githubAppAuthProvider);
   warnWebAuthHeaderTrust(hostname);
 
@@ -263,10 +262,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
   if (server.port === undefined) throw new Error('Server is listening without a TCP port');
   // Children must use the bound socket, including explicit overrides and worktree ports.
   process.env.ARCHON_PORT = String(server.port);
-  getLog().info({ port: server.port, hostname }, 'server_listening');
-
-  // Telegram starts after the listener (skipped in CLI serve mode).
-  const telegram = opts.skipPlatformAdapters ? null : await startTelegramAdapter(adapterContext);
+  getLog().info({ port: server.port, hostname, bindSource: bind.source }, 'server_listening');
+  logBindReachability(hostname, bind.source, server.port);
 
   // Web background runs execute against a hidden worker conversation but deliver
   // to their visible parent; other runs use their owning conversation directly.
@@ -274,14 +271,13 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     createSqlWorkflowHost(),
     run => workflowResumeTargetForRun(run, registry.workflowPlatforms),
     () => {
-      resourceStarts.requestDrain?.();
+      resourceStarts.requestDrain();
       resourceStarts.observeWaits?.();
     }
   );
-  if (resourceStarts.hostId)
-    getLog().info({ hostId: resourceStarts.hostId }, 'resource_start_host_enabled');
+  getLog().info(resourceStarts.triggerHost, 'resource_start_host_enabled');
 
-  const shutdown = createShutdown({ web, dashboard, chat, tracker, adapters, telegram });
+  const shutdown = createShutdown({ web, dashboard, chat, tracker });
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
   // Published only once shutdown is wired, so a clean stop always removes it.
@@ -346,10 +342,6 @@ function reportDeploymentShape(chatPlugins: readonly InstalledChatPlugin[]): voi
     multiUser: isPerUserProviderKeysEnabled(),
     githubAuthMode: selectGitHubAuthMode(process.env).kind,
     chatPluginIds: chatPlugins.map(plugin => plugin.descriptor.id),
-    adapterTelegram: Boolean(process.env.TELEGRAM_BOT_TOKEN),
-    adapterDiscord: Boolean(process.env.DISCORD_BOT_TOKEN),
-    adapterGitea: giteaEnv(process.env) !== undefined,
-    adapterGitlab: gitlabEnv(process.env) !== undefined,
   };
   // assertSqlStore refused the file store at boot, so the store is the database.
   captureArchonStarted({ surface: 'server', store: deploymentShape.dbKind, ...deploymentShape });
@@ -486,6 +478,12 @@ function warnRetiredAdapters(installedChatIds: ReadonlySet<string>): void {
       'chat.bundled_adapter_retired'
     );
   }
+  for (const notice of removedAdapterNotices(process.env, installedChatIds)) {
+    getLog().warn(
+      { platform: notice.id, hint: notice.message },
+      'platform.bundled_adapter_removed'
+    );
+  }
 }
 
 interface ChatHosting {
@@ -530,25 +528,29 @@ async function startChatHosting(
 
 async function createResourceStarts(): Promise<{
   webhookSources: Awaited<ReturnType<typeof loadWebhookSourcePlugins>> | undefined;
-  hostId: string | undefined;
-  requestDrain: (() => void) | undefined;
+  triggerHost: TriggerHost;
+  requestDrain: () => void;
   observeWaits: (() => void) | undefined;
 }> {
   const workflowHost = createSqlWorkflowHost();
   const webhookSourcesConfigPath = process.env.ARCHON_WEBHOOK_SOURCES;
   const webhookSources = webhookSourcesConfigPath
-    ? await loadWebhookSourcePlugins(webhookSourcesConfigPath, {
-        acceptReceipt: input => workflowHost.deps.store.acceptStartReceipt(input),
-        isKnownUser: async id => (await workflowHost.records.users.getUserById(id)) !== null,
-        hasDeliveryReceipt: (sourceInstanceId, deliveryId) =>
-          workflowHost.deps.store.hasStartReceiptForDelivery(sourceInstanceId, deliveryId),
-        getReceipt: id => workflowHost.deps.store.getStartReceipt(id),
-      })
+    ? await loadWebhookSourcePlugins(
+        webhookSourcesConfigPath,
+        {
+          acceptReceipt: input => workflowHost.deps.store.acceptStartReceipt(input),
+          isKnownUser: async id => (await workflowHost.records.users.getUserById(id)) !== null,
+          hasDeliveryReceipt: (sourceInstanceId, deliveryId) =>
+            workflowHost.deps.store.hasStartReceiptForDelivery(sourceInstanceId, deliveryId),
+          getReceipt: id => workflowHost.deps.store.getStartReceipt(id),
+        },
+        { bundled: bundledSourcePlugins }
+      )
     : undefined;
-  // Explicit only: bindings choose their execution host, so the server never guesses one.
-  const hostId = process.env.ARCHON_TRIGGER_HOST?.trim();
-  const host = hostId ? createServerResourceStartHost(hostId, workflowHost) : undefined;
-  const requestDrain = host ? (): void => void host.requestDrain() : undefined;
+  // The host `pack bindings` writes for by default, so a default setup's starts run here.
+  const triggerHost = defaultTriggerHost();
+  const host = createServerResourceStartHost(triggerHost.hostId, workflowHost);
+  const requestDrain = (): void => void host.requestDrain();
   const observer =
     webhookSources &&
     createItemWaitObserver({
@@ -563,17 +565,48 @@ async function createResourceStarts(): Promise<{
         void observer
           .pass(new Date())
           .then(reports => {
-            if (reports.some(report => report.receipts.length > 0)) requestDrain?.();
+            if (reports.some(report => report.receipts.length > 0)) requestDrain();
           })
           .catch((error: unknown) => {
             getLog().error({ err: error }, 'source_observe_failed');
           })
     : undefined;
-  return { webhookSources, hostId, requestDrain, observeWaits };
+  return { webhookSources, triggerHost, requestDrain, observeWaits };
 }
 
 const isLoopbackHost = (hostname: string): boolean =>
   hostname === '127.0.0.1' || hostname === 'localhost';
+
+/**
+ * Say, in one line, who can reach the server and why. The usual question is
+ * "why can't I open it from my phone": the answer is the bind address and what
+ * chose it.
+ */
+function logBindReachability(hostname: string, source: BindHostSource, port: number): void {
+  const reason =
+    source === 'HOST'
+      ? 'HOST is set'
+      : source === 'api_gated'
+        ? 'the login gates the API and HOST is not set'
+        : 'HOST is not set and the login does not gate the API';
+  if (isLoopbackHost(hostname)) {
+    getLog().info(
+      { hostname, port, bindSource: source },
+      `server_bind: ${hostname}:${String(port)} is reachable from this machine only (${reason}). ` +
+        'To reach it from other devices, set HOST=0.0.0.0. Without a login, anyone on that network can drive your runs; the login needs Postgres (DATABASE_URL and BETTER_AUTH_SECRET).'
+    );
+  } else if (!isApiGateEnabled()) {
+    getLog().warn(
+      { hostname, port, bindSource: source },
+      `server_bind: ${hostname}:${String(port)} is reachable from the network (${reason}) and the login does not gate the API, so anyone who can reach it can answer or approve runs.`
+    );
+  } else {
+    getLog().info(
+      { hostname, port, bindSource: source },
+      `server_bind: ${hostname}:${String(port)} is reachable from the network (${reason}); the login gates the API.`
+    );
+  }
+}
 
 /**
  * Security guardrail: /internal/git-credential hands out live installation
@@ -639,8 +672,6 @@ interface ServerServices {
   dashboard: DashboardFeed;
   chat: ChatHosting;
   tracker: ItemTracker | undefined;
-  adapters: PlatformAdapters;
-  telegram: TelegramAdapter | null;
 }
 
 /** Graceful shutdown: flush buffered messages, stop services, then close the pool and exit. */
@@ -674,14 +705,7 @@ function createShutdown(services: ServerServices): () => void {
   };
 }
 
-async function stopServices({
-  web,
-  dashboard,
-  chat,
-  tracker,
-  adapters,
-  telegram,
-}: ServerServices): Promise<void> {
+async function stopServices({ web, dashboard, chat, tracker }: ServerServices): Promise<void> {
   try {
     await tracker?.stop();
   } catch (error) {
@@ -695,10 +719,6 @@ async function stopServices({
   }
   // Stop adapters (these should not throw, but be defensive)
   try {
-    telegram?.stop();
-    adapters.discord?.stop();
-    adapters.gitea?.stop();
-    adapters.gitlab?.stop();
     dashboard.pgNotifyListener?.stop();
     dashboard.poller.stop();
     await web.adapter.stop();

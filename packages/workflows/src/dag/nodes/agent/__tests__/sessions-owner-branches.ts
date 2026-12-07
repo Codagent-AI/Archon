@@ -204,11 +204,12 @@ export function setupAddressableTests() {
 export function registerOwnerBranchTests(fixture: ReturnType<typeof setupAddressableTests>) {
   for (const provider of ['claude', 'codex', 'pi']) {
     for (const fresh of [false, true]) {
-      it(`forks the ${provider} owner's latest session across fresh reviews (fresh_context=${String(fresh)})`, async () => {
+      it(`keeps the ${provider} owner branch across fresh reviews (fresh_context=${String(fresh)})`, async () => {
         let reviews = 0;
         let owners = 0;
         mockSendQueryDag.mockImplementation(async function* (prompt, _cwd, session, options) {
           const done = prompt === 'review' && ++reviews === 3;
+          if (prompt === 'owner') owners++;
           yield {
             type: 'agent_message_chunk',
             text: prompt === 'review' ? JSON.stringify({ done }) : prompt,
@@ -216,7 +217,7 @@ export function registerOwnerBranchTests(fixture: ReturnType<typeof setupAddress
           yield {
             type: 'result',
             sessionId:
-              prompt === 'source' ? 'S' : prompt === 'owner' ? `O${++owners}` : `R${reviews}`,
+              prompt === 'source' ? 'S' : prompt === 'owner' ? `O${owners}` : `R${reviews}`,
             ...(options?.outputFormat ? { structuredOutput: { done } } : {}),
             ...(session ? { resumed: true } : {}),
           };
@@ -224,7 +225,6 @@ export function registerOwnerBranchTests(fixture: ReturnType<typeof setupAddress
         const store = await fixture.runAddressableWorkflow(fixture.ownerWorkflow(provider, fresh));
         expect(store.failWorkflowRun).not.toHaveBeenCalled();
         expect(store.completeWorkflowRun).toHaveBeenCalled();
-        // A provider without checkpoints forks the owner's previous iteration each time.
         expect(mockSendQueryDag.mock.calls.map(c => c[2])).toEqual([
           undefined,
           'S',
@@ -234,6 +234,8 @@ export function registerOwnerBranchTests(fixture: ReturnType<typeof setupAddress
           'O2',
           undefined,
         ]);
+        // Each owner turn forks the owner's last completed turn, so a failed attempt
+        // never enters the branch the next turn or a later node continues (#6470).
         expect(
           mockSendQueryDag.mock.calls.filter(c => c[0] === 'owner').map(c => c[3]?.forkSession)
         ).toEqual([true, true, true]);
@@ -247,119 +249,12 @@ export function registerOwnerBranchTests(fixture: ReturnType<typeof setupAddress
           node_id: 'source',
           provider,
           provider_session_id: 'S',
-          session_path: [{ key: 'source', sessionId: 'S' }],
-        });
-        // The completed group hands the owner's latest session on, with its whole lineage.
-        expect(store.upsertWorkflowRunNodeSession).toHaveBeenLastCalledWith({
-          workflow_run_id: 'addressable-run',
-          node_id: 'corrections.owner',
-          provider,
-          provider_session_id: 'O3',
-          session_path: [
-            { key: 'source', sessionId: 'S' },
-            { key: 'corrections[1].owner', sessionId: 'O1' },
-            { key: 'corrections[2].owner', sessionId: 'O2' },
-            { key: 'corrections[3].owner', sessionId: 'O3' },
-          ],
         });
       });
     }
   }
 
-  /**
-   * A provider that reports checkpoints: a call without `forkSession` continues the thread it
-   * resumes, a fork starts a new thread, and every turn reports its own checkpoint. The review
-   * reports `done` on its third run.
-   */
-  function mockCheckpointThreads(): void {
-    let reviews = 0;
-    let threads = 0;
-    let turns = 0;
-    mockSendQueryDag.mockImplementation(async function* (prompt, _cwd, session, options) {
-      const done = prompt === 'review' && ++reviews === 3;
-      const sessionId =
-        session === undefined || options?.forkSession === true ? `T${++threads}` : session;
-      yield {
-        type: 'agent_message_chunk',
-        text: prompt === 'review' ? JSON.stringify({ done }) : prompt,
-      };
-      yield {
-        type: 'result',
-        sessionId,
-        sessionCheckpoint: `turn${++turns}`,
-        ...(options?.outputFormat ? { structuredOutput: { done } } : {}),
-        ...(session ? { resumed: true } : {}),
-      };
-    });
-  }
-
-  function continuations(prompt: string): unknown[][] {
-    return mockSendQueryDag.mock.calls
-      .filter(c => c[0] === prompt)
-      .map(c => [c[2], c[3]?.forkSession, c[3]?.sessionCheckpoint]);
-  }
-
-  it('continues a checkpointed owner in place across iterations', async () => {
-    mockCheckpointThreads();
-    const store = await fixture.runAddressableWorkflow(fixture.ownerWorkflow('codex', true));
-    expect(store.failWorkflowRun).not.toHaveBeenCalled();
-    expect(continuations('owner')).toEqual([
-      ['T1', false, 'turn1'],
-      ['T1', false, 'turn2'],
-      ['T1', false, 'turn4'],
-    ]);
-    const completed = persistedEvents(store).filter(
-      e => e.event_type === 'node_completed' && e.step_name === 'corrections.owner'
-    );
-    expect(completed.map(e => e.data?.session_forked)).toEqual([false, false, false]);
-  });
-
-  it('hands a completed group owner to a later node that names its source', async () => {
-    for (const provider of ['codex', 'claude']) {
-      mockSendQueryDag.mockClear();
-      if (provider === 'codex') {
-        mockCheckpointThreads();
-      } else {
-        let reviews = 0;
-        let owners = 0;
-        mockSendQueryDag.mockImplementation(async function* (prompt, _cwd, session, options) {
-          const done = prompt === 'review' && ++reviews === 3;
-          yield { type: 'agent_message_chunk', text: prompt === 'review' ? '{}' : prompt };
-          yield {
-            type: 'result',
-            sessionId:
-              prompt === 'source'
-                ? 'S'
-                : prompt === 'owner'
-                  ? `O${++owners}`
-                  : prompt === 'final'
-                    ? 'F'
-                    : `R${reviews}`,
-            ...(options?.outputFormat ? { structuredOutput: { done } } : {}),
-            ...(session ? { resumed: true } : {}),
-          };
-        });
-      }
-      const nodes: DagNode[] = [
-        ...fixture.ownerWorkflow(provider, true),
-        {
-          id: 'final',
-          kind: 'agent',
-          provider,
-          depends_on: ['corrections'],
-          source: { kind: 'inline', prompt: 'final' },
-          context: { resume: 'source' },
-        },
-      ];
-      const store = await fixture.runAddressableWorkflow(nodes);
-      expect(store.failWorkflowRun).not.toHaveBeenCalled();
-      expect(continuations('final')).toEqual(
-        provider === 'codex' ? [['T1', false, 'turn6']] : [['O3', true, undefined]]
-      );
-    }
-  });
-
-  it('restores the owner session from serialized interactive pause state in a new execution', async () => {
+  it('restores private ownership from serialized interactive pause state in a new execution', async () => {
     const nodes = fixture.ownerWorkflow('claude', true);
     const group = nodes[1];
     if (!group || group.kind !== 'loop_group') throw new Error('missing group');
@@ -369,13 +264,14 @@ export function registerOwnerBranchTests(fixture: ReturnType<typeof setupAddress
     let owners = 0;
     mockSendQueryDag.mockImplementation(async function* (prompt, _cwd, session, options) {
       const done = prompt === 'review' && ++reviews === 2;
+      if (prompt === 'owner') owners++;
       yield {
         type: 'agent_message_chunk',
         text: prompt === 'review' ? JSON.stringify({ done }) : prompt,
       };
       yield {
         type: 'result',
-        sessionId: prompt === 'source' ? 'S' : prompt === 'owner' ? `O${++owners}` : `R${reviews}`,
+        sessionId: prompt === 'source' ? 'S' : prompt === 'owner' ? `O${owners}` : `R${reviews}`,
         ...(options?.outputFormat ? { structuredOutput: { done } } : {}),
         ...(session ? { resumed: true } : {}),
       };
@@ -383,12 +279,12 @@ export function registerOwnerBranchTests(fixture: ReturnType<typeof setupAddress
     const store = await fixture.runAddressableWorkflow(nodes);
     const pause = (store.pauseWorkflowRun as Mock<IWorkflowStore['pauseWorkflowRun']>).mock
       .calls[0]?.[1];
+    // The owner's first turn forked `source`, and its cursor records that (#6470).
     expect(pause?.bodySessionCursors).toEqual({
       owner: {
         sessionId: 'O1',
         provider: 'claude',
-        key: 'corrections[1].owner',
-        lineage: [{ key: 'source', sessionId: 'S' }],
+        lineage: [{ key: 'source', sessionId: 'S', provider: 'claude' }],
       },
     });
     const resumedStore = createMockStore();
@@ -453,13 +349,14 @@ export function registerOwnerBranchTests(fixture: ReturnType<typeof setupAddress
       );
       let owners = 0;
       mockSendQueryDag.mockImplementation(async function* (prompt, _cwd, session, options) {
+        if (prompt === 'owner') owners++;
         yield {
           type: 'agent_message_chunk',
           text: prompt === 'review' ? '{"done":false}' : prompt,
         };
         yield {
           type: 'result',
-          sessionId: prompt === 'source' ? 'S' : prompt === 'owner' ? `O${++owners}` : 'R',
+          sessionId: prompt === 'source' ? 'S' : prompt === 'owner' ? `O${owners}` : 'R',
           ...(options?.outputFormat ? { structuredOutput: { done: false } } : {}),
           ...(session ? { resumed: true } : {}),
         };
@@ -468,13 +365,11 @@ export function registerOwnerBranchTests(fixture: ReturnType<typeof setupAddress
       await fixture.runAddressableWorkflow(nodes, firstStore);
       const metadata = JSON.parse(JSON.stringify(firstStore.getState().metadata));
       const paused = boundary === 'gate' ? metadata.approval : metadata.wait;
-      const source = { key: 'source', sessionId: 'S' };
       expect(paused.bodySessionCursors).toEqual({
         owner: {
           sessionId: 'O1',
           provider: 'claude',
-          key: 'corrections[1].owner',
-          lineage: [source],
+          lineage: [{ key: 'source', sessionId: 'S', provider: 'claude' }],
         },
       });
       if (boundary === 'gate') paused.resolved = 'approved';
@@ -489,17 +384,6 @@ export function registerOwnerBranchTests(fixture: ReturnType<typeof setupAddress
             workflow: { name: 'addressable', nodes },
             workflowRun: makeWorkflowRun('addressable-run', { metadata: state }),
             priorCompletedNodes: new Map([['source', { output: 'source', sessionId: 'S' }]]),
-            priorNodeSessions: [
-              {
-                workflow_run_id: 'addressable-run',
-                node_id: 'source',
-                provider: 'claude',
-                provider_session_id: 'S',
-                session_path: [source],
-                created_at: new Date().toISOString(),
-                updated_at: new Date().toISOString(),
-              },
-            ],
           })
         );
         expect(store.failWorkflowRun).not.toHaveBeenCalled();
@@ -532,20 +416,13 @@ export function registerOwnerBranchTests(fixture: ReturnType<typeof setupAddress
           : secondStore.getState().metadata.wait;
       expect(second).toMatchObject({
         iteration: 2,
-        bodySessionCursors: {
-          owner: {
-            sessionId: 'O2',
-            provider: 'claude',
-            key: 'corrections[2].owner',
-            lineage: [source, { key: 'corrections[1].owner', sessionId: 'O1' }],
-          },
-        },
+        bodySessionCursors: { owner: { sessionId: 'O2', provider: 'claude' } },
       });
     });
   }
 
   for (const boundary of ['gate', 'interactive'] as const) {
-    it(`restores enclosing owners after a nested ${boundary} and carries inner branches into new invocations`, async () => {
+    it(`restores enclosing owners after a nested ${boundary} and scopes new inner invocations`, async () => {
       const nodes = fixture.ownerWorkflow('claude', true);
       const outer = nodes[1];
       if (outer?.kind !== 'loop_group') throw new Error('missing outer group');
@@ -591,11 +468,11 @@ export function registerOwnerBranchTests(fixture: ReturnType<typeof setupAddress
       ];
       let reviews = 0;
       let innerBranches = 0;
-      let outerBranches = 0;
+      let outerTurns = 0;
       mockSendQueryDag.mockImplementation(async function* (prompt, _cwd, session, options) {
         const done = prompt === 'inner-review' && ++reviews === 2;
-        if (prompt === 'inner-owner' && options?.forkSession) innerBranches++;
-        if (prompt === 'outer-owner' && options?.forkSession) outerBranches++;
+        if (prompt === 'inner-owner') innerBranches++;
+        if (prompt === 'outer-owner') outerTurns++;
         yield {
           type: 'agent_message_chunk',
           text: prompt === 'inner-review' ? JSON.stringify({ done }) : prompt,
@@ -606,7 +483,7 @@ export function registerOwnerBranchTests(fixture: ReturnType<typeof setupAddress
             prompt === 'source'
               ? 'S'
               : prompt === 'outer-owner'
-                ? `O${outerBranches}`
+                ? `O${outerTurns}`
                 : prompt === 'inner-owner'
                   ? `I${innerBranches}`
                   : `R${reviews}`,
@@ -619,23 +496,23 @@ export function registerOwnerBranchTests(fixture: ReturnType<typeof setupAddress
       expect(firstStore.failWorkflowRun).not.toHaveBeenCalled();
       const metadata = JSON.parse(JSON.stringify(firstStore.getState().metadata));
       const pause = metadata.approval;
-      const source = { key: 'source', sessionId: 'S' };
-      const outerOwner = (iteration: number, sessionId: string) => ({
-        key: `outer[${String(iteration)}].owner`,
-        sessionId,
-      });
-      // The inner owner depends on the outer owner, which continued the source, so it
-      // continues the outer owner's conversation.
       expect(pause.bodySessionCursorAncestry).toEqual({
         [JSON.stringify(['outer', []])]: {
-          owner: { provider: 'claude', ...outerOwner(1, 'O1'), lineage: [source] },
+          owner: {
+            sessionId: 'O1',
+            provider: 'claude',
+            lineage: [{ key: 'source', sessionId: 'S', provider: 'claude' }],
+          },
         },
         [JSON.stringify(['outer.inner', [{ groupId: 'outer', iteration: 1 }]])]: {
+          // The inner owner's first turn forked the outer owner, the newest resumer.
           owner: {
             sessionId: 'I1',
             provider: 'claude',
-            key: 'outer[1].inner[1].owner',
-            lineage: [source, outerOwner(1, 'O1')],
+            lineage: [
+              { key: 'source', sessionId: 'S', provider: 'claude' },
+              { key: 'owner', sessionId: 'O1', provider: 'claude' },
+            ],
           },
         },
       });
@@ -722,17 +599,16 @@ export function registerOwnerBranchTests(fixture: ReturnType<typeof setupAddress
         ['O1', true],
         ['O2', true],
       ]);
-      // The resumed inner group continues its own restored branch. Resuming re-ran the outer
-      // owner, so the inner owner's branch and the outer owner's diverged, and the new inner
-      // invocation in outer iteration 2 keeps to the inner owner's branch from iteration 1.
       expect(
         mockSendQueryDag.mock.calls
           .filter(c => c[0] === 'inner-owner')
           .map(c => [c[2], c[3]?.forkSession])
       ).toEqual([
+        // The inner owner's first turn continues the outer owner, the newest upstream
+        // resumer of `source` (#6470).
         ['O1', true],
         ['I1', true],
-        ['I2', true],
+        ['O3', true],
       ]);
       expect(resumedStore.getState().metadata.approval).toMatchObject({
         bodySessionCursorAncestry: {
@@ -763,7 +639,7 @@ export function registerOwnerBranchTests(fixture: ReturnType<typeof setupAddress
       ).toEqual([
         ['O1', true],
         ['I1', true],
-        ['I2', true],
+        ['O3', true],
         ['I3', true],
       ]);
       expect(thirdStore.getState().metadata.approval).toMatchObject({
@@ -854,12 +730,10 @@ export function registerOwnerBranchTests(fixture: ReturnType<typeof setupAddress
     expect(firstStore.failWorkflowRun).not.toHaveBeenCalled();
     expect(fixture.sameBodyConsumerCalls()).toEqual([]);
     const metadata = JSON.parse(JSON.stringify(firstStore.getState().metadata));
-    // The group tracks ancestry so the pause resumes inside iteration 1. It saves the
-    // source's session, which the re-run iteration replaces.
+    // The group tracks ancestry so the pause resumes inside iteration 1, but never
+    // persists the same-body consumer as an owner.
     expect(metadata.approval.bodySessionCursorAncestry).toEqual({
-      [JSON.stringify(['group', []])]: {
-        a: { sessionId: 'A1', provider: 'claude', key: 'group[1].a', lineage: [] },
-      },
+      [JSON.stringify(['group', []])]: {},
       [JSON.stringify(['group.inner', [{ groupId: 'group', iteration: 1 }]])]: {},
     });
     metadata.approval.resolved = 'approved';

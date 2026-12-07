@@ -149,10 +149,12 @@ CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-xxxxx
 | Variable | Default in Docker | Purpose |
 |---|---|---|
 | `PORT` | `3000` | App port, published on the host. Local development defaults to 3090. |
+| `HOST` | `0.0.0.0` | Bind address inside the container. The image sets it so the published port reaches the app. Outside Docker, an unset `HOST` binds `127.0.0.1`, or `0.0.0.0` when the web login gates the API. |
 | `DOMAIN` | none | Public hostname. Required for `--profile cloud`. |
 | `DATABASE_URL` | unset (SQLite) | PostgreSQL connection string. |
 | `POSTGRES_PORT` | `5432` | Host port for the PostgreSQL container, bound to `127.0.0.1`. |
 | `LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug` or `trace`. |
+| `ARCHON_TRIGGER_HOST` | the container's host name | The [trigger host](/guides/workflow-triggers/) the server starts bindings for. A container's host name changes when it is recreated, which strands starts written for the old one, so set a fixed name when you use trigger bindings. |
 
 For the PostgreSQL container, use the service name as the host:
 
@@ -160,7 +162,7 @@ For the PostgreSQL container, use the service name as the host:
 DATABASE_URL=postgresql://postgres:postgres@postgres:5432/remote_coding_agent
 ```
 
-Platform tokens (`TELEGRAM_BOT_TOKEN`, `SLACK_BOT_TOKEN`, `GH_TOKEN`, `WEBHOOK_SECRET` and so on) are covered in each adapter's page under [Adapters](/adapters/). For a GitHub webhook, the payload URL is `https://archon.example.com/webhooks/github`; see [GitHub](/adapters/github/).
+Platform tokens (`SLACK_BOT_TOKEN`, `GH_TOKEN`, `WEBHOOK_SECRET` and so on) are covered in each adapter's page under [Adapters](/adapters/). For a GitHub webhook, the payload URL is `https://archon.example.com/webhooks/github`; see [GitHub](/adapters/github/).
 
 ## Profiles
 

@@ -37,8 +37,8 @@ export interface WorkflowStoreHarness {
     dates: {
       started_at?: Date;
       active_phase_started_at?: Date | null;
-      completed_at?: Date | null;
       last_activity_at?: Date | null;
+      completed_at?: Date | null;
     }
   ): Promise<void>;
   /** A snapshot: tests compare it with a later call to prove no report was emitted. */

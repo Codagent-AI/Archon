@@ -23,7 +23,7 @@ export const metaHelp: HelpGroup = {
     },
     {
       command: 'version',
-      spec: 'version, --version, -V',
+      spec: 'version [--json], --version, -V',
       description: 'Show version info (also -v when used alone)',
     },
     { command: 'help', spec: 'help', description: 'Show this help message' },

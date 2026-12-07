@@ -58,7 +58,7 @@ New runs record their resolved Archon AI configuration at launch preparation: as
 
 Adoption inherits the recorded AI configuration while the selected workflow still owns its graph and scripts. New model bindings or AI-bearing run config are rejected for this adoption. Supersession prepares fresh AI configuration. Older runs without a recorded configuration keep resolving from current configuration and their existing sparse run overrides.
 
-Credentials are checked and delivered freshly. The AI record excludes credential material and provider-native settings and guidance: Claude setting sources, provider binary paths, Codex search and additional directories, and Copilot config directory, discovery, login selection, and logging remain live. Process-owned Pi environment and concurrency settings are also excluded. Non-AI runtime settings continue to load through the normal configuration path.
+Credentials are checked and delivered freshly. The AI record excludes credential material and provider-native settings and guidance: Claude setting sources, provider binary paths, and Codex search and additional directories remain live. Process-owned Pi environment and concurrency settings are also excluded. Non-AI runtime settings continue to load through the normal configuration path.
 
 The last three layers exist only where their setting has a run-time consumer. Archon-managed GitHub and provider credentials remain protected and are injected after user-authored run environment values.
 
@@ -87,7 +87,7 @@ assistants:
       - project       # Project-level <cwd>/.claude/ (CLAUDE.md, skills, commands, agents)
       - user          # User-level ~/.claude/ (CLAUDE.md, skills, commands, agents)
     # Optional: absolute path to the Claude Code executable. Compiled binaries
-    # find the native installer's ~/.local/bin/claude without it.
+    # find the native installer's ~/.local/bin/claude, then claude on PATH, without it.
     # Accepts the native binary (~/.local/bin/claude from the curl installer),
     # the npm-installed cli.js, or the npm platform-package directory
     # (e.g. @anthropic-ai/claude-code-win32-x64 — auto-expanded to claude/claude.exe).
@@ -106,9 +106,7 @@ assistants:
 
 # Streaming preferences per platform
 streaming:
-  telegram: stream # 'stream' or 'batch'
-  discord: batch
-  slack: batch
+  slack: batch # 'stream' or 'batch'
   github: batch
 
 # Chat routes for attention notices (global config only). The platform must be an
@@ -149,6 +147,12 @@ concurrency:
   # See "Run limit" below.
   # runs: 6
 
+# Days an ended run keeps its workflow source snapshot, artifacts, log and streamed
+# provider text (global config only). Its row and every other event stay.
+# See "Run-file retention" below.
+# retention:
+#   days: 14  # the default; false turns retention off
+
 # Live tool attention and the provider-limit wait are both on by default.
 workflows:
   toolCallAttentionMs: 1800000  # 30 minutes; 0 disables tool-call advisories
@@ -182,23 +186,23 @@ These files are persistent layers. For one invocation, use repeatable [`workflow
 
 ### How `assistants:` is validated
 
-Every `assistants.<provider>` block is checked by that provider when the config loads, in both `~/.archon/config.yaml` and a repository `.archon/config.yaml`. A misspelled key, an unsupported value, or a wrong type stops the load with a message naming the file, the provider, the key, and the accepted values. A `--config` run layer is checked by the same provider parser, with one difference: settings that apply to the whole process, such as `assistants.pi.env` and `assistants.pi.maxConcurrent`, are accepted in a config file and refused in a run layer. Values the provider would have quietly discarded used to reach a run and be reported as the setting the node ran at:
+Every `assistants.<provider>` block is checked by that provider when the config loads, in both `~/.archon/config.yaml` and a repository `.archon/config.yaml`. A misspelled key, an unsupported value, or a wrong type stops the load with a message naming the file, the provider, the key, and the accepted values. A `--config` run layer is checked by the same provider parser at run scope. Settings that apply to the whole process, such as `assistants.pi.env` and `assistants.pi.maxConcurrent`, belong only in `~/.archon/config.yaml`. A repository config that sets a setting a bundled provider declares process-scoped is refused with an error naming the key and the provider's own reason, which for Pi names `~/.archon/config.yaml`. That refusal is checked before the provider's own parser, so it reports the repository refusal and the global file whatever the value; it reads the provider's descriptor, so it holds whether or not the provider is installed, and a registered community provider that declares no such setting is not covered by it. The invalid-value diagnostic therefore applies to the settings a repository may specify, and needs the provider registered. A `--config` run layer is refused by the provider's run-scope parser instead, which needs the provider registered, so an unregistered provider fails earlier with a different message. Pi model, extension settings, and `nodes` defaults remain valid in repository config. Values the provider would have quietly discarded used to reach a run and be reported as the setting the node ran at:
 
 ```
 Invalid assistants config in '/Users/you/.archon/config.yaml':
   'assistants.claude.settingSources.0': expected 'project' or 'user'.
 ```
 
-`archon doctor` reports the same failure as the **Config files** check. To repair `~/.archon/config.yaml` through Archon, change the invalid value from the console settings; any other settings, `archon ai tier set`, or `archon ai alias set` change is refused until that value is fixed, because Archon validates the whole file before writing it. An `assistants:` entry for a provider this install has not registered is ignored, as before — there is no provider to validate it.
+`archon doctor` reports the same failure as the **Config files** check. To repair `~/.archon/config.yaml` through Archon, change the invalid value from the console settings; any other settings, `archon ai tier set`, or `archon ai alias set` change is refused until that value is fixed, because Archon validates the whole file before writing it. Ordinary provider validation ignores an `assistants:` entry for a provider this install has not registered, as before — there is no provider to validate it. The repository refusal above is the exception: a bundled provider's process-scoped settings are still refused when that provider is not registered.
 
-The other blocks, `tiers`, `aliases`, `workflows`, `streaming`, `attentionNotices`, `itemTracker` and `concurrency.maxConversations`, fail the same way when their own check refuses a value. So does a file that is not valid YAML, whose top level is not a map of settings, or that Archon cannot read. The failure names the file and stops startup, `archon doctor`, run starts, chat messages and workflow listings such as `archon workflow list`; Archon never loads the file with that block replaced by defaults. Only a missing file falls back: `~/.archon/config.yaml` is created from the template, and a missing repository config uses defaults. Provider caps are checked differently; see [Provider concurrency caps](#provider-concurrency-caps).
+The other blocks, `tiers`, `aliases`, `workflows`, `streaming`, `attentionNotices`, `itemTracker`, `retention` and `concurrency.maxConversations`, fail the same way when their own check refuses a value. So does a file that is not valid YAML, whose top level is not a map of settings, or that Archon cannot read. The failure names the file and stops startup, `archon doctor`, run starts, chat messages and workflow listings such as `archon workflow list`; Archon never loads the file with that block replaced by defaults. Only a missing file falls back: `~/.archon/config.yaml` is created from the template, and a missing repository config uses defaults. Provider caps are checked differently; see [Provider concurrency caps](#provider-concurrency-caps).
 
 ## Provider concurrency caps
 
-`concurrency.providers.<provider-id>: N` limits how many attempts against that provider run at once across every Archon process sharing this database: server, CLI, detached runs, chat, and title generation. There are no default database-wide caps. A provider without an entry has no admission cap unless Pi has `assistants.pi.maxConcurrent` configured. For Pi, the stricter of `concurrency.providers.pi` and `assistants.pi.maxConcurrent` applies, and this admission is the only cap that enforces either. Both are read from `~/.archon/config.yaml` at every attempt, so a changed value takes effect without a restart. A value in a repository `.archon/config.yaml` caps nothing. Set a cap only when the provider cannot take more, such as a local model on one GPU or an account with a hard concurrency limit.
+`concurrency.providers.<provider-id>: N` limits how many attempts against that provider run at once across every Archon process sharing this database: server, CLI, detached runs, chat, and title generation. There are no default database-wide caps. A provider without an entry has no admission cap unless Pi has `assistants.pi.maxConcurrent` configured. For Pi, the stricter of `concurrency.providers.pi` and `assistants.pi.maxConcurrent` applies, and this admission is the only cap that enforces either. Both are read from `~/.archon/config.yaml` at every attempt, so a changed value takes effect without a restart. A repository `.archon/config.yaml` that sets `assistants.pi.maxConcurrent` fails to load, naming the file and key and directing the operator to `~/.archon/config.yaml`, whatever the value. Repository `concurrency.providers` does not apply a cap. Set a cap only when the provider cannot take more, such as a local model on one GPU or an account with a hard concurrency limit.
 
 - **Attempts, not runs.** One attempt holds one slot from the moment the provider starts until its stream has closed. Retry backoff between attempts holds no slot. A rate limit is retried with backoff as before; it never lowers the cap.
-- **Waiting.** An attempt that finds the cap full waits and checks again about once a second. Cancelling the run stops the wait without starting the attempt. Until queue visibility lands, a waiting node looks idle, and a wait longer than the node's `idle_timeout` ends the node like any other idle node.
+- **Waiting.** An attempt that finds the cap full waits and checks again about once a second. Waiting attempts are not queued among themselves: the first check after a slot frees takes it. A slot counts as free once its release commits, wherever the release runs, so a check that overlaps the release can find the slot still full and wait for its next check while a later check takes the slot. Cancelling the run stops the wait without starting the attempt. Time spent waiting for a slot does not count toward the node's `idle_timeout`.
 - **Changes apply immediately.** The cap is re-read on every admission check, including by attempts already waiting. Lowering it blocks new attempts until enough running ones finish; running attempts are never cancelled.
 - **Strict.** A key that is not a registered provider ID, a value that is not a positive integer, or a config file that cannot be parsed refuses every provider attempt with an error naming the problem, instead of silently running uncapped. A settings write refuses such a value and leaves the file unchanged, including an edit to another setting while the file already holds one. Loading a file that already holds a bad `concurrency.providers` entry is permissive: admission is the authority, and refuses the provider attempt.
 - **Process loss.** A slot belongs to the process that took it. When that process dies, the next admission on the same host releases the slot. A holder from another host is never released by time or guesswork: list it with `archon ai capacity` and, once you have verified that process is gone, release it with `archon ai capacity release <attempt-id>`. Hosts that share one PostgreSQL database need distinct hostnames. A recreated Docker container gets a new hostname unless the compose service sets `hostname:`, so holders left by the old container need an explicit release.
@@ -216,11 +220,98 @@ The other blocks, `tiers`, `aliases`, `workflows`, `streaming`, `attentionNotice
 - **Hand starts count.** `archon workflow run`, chat, API and web starts need room when they are claimed, or at resource admission when their workflow declares `resource:`. A hand start waits in the process that started it, prints `Waiting for the run limit`, and starts when a tree ends; with `--no-wait` it is refused.
 - **With resource capacity.** A start needs a free slot on its resource and room under the limit, decided in one admission. The limit is asked only when the resource would admit the start, so a start never holds a slot while it waits for the other. A binding's `overlap` acts on the limit as on its resource: under `queue` a start the limit holds back queues, and under `skip` it is skipped, like a start its resource refuses.
 - **Waiting.** A queued start is admitted by the next drain of its host after a tree ends: the server's scheduler pass, the ending process's own trigger host, or a scheduled trigger pass. A resume of a failed run needs room like a new start; while the limit is full it is refused and the run stays failed. [`workflow runs --item`](/reference/cli/#workflow-runs) and [`trigger list`](/reference/cli/#trigger) say when a queued start waits only for the limit: the next drain of its host would admit it on its resource, counting what that drain admits ahead of it on every resource, and the limit's room goes to those older starts.
-- **Queue order.** A trigger host's queued starts take room in the order they queued, across resources: a drain admits them oldest first, and a new start of that host waits behind its older runnable starts, even when there is room for both. Starts of an item with [priority](/reference/cli/#workflow-priority) go first: a drain considers them before every ordinary queued start of the host, oldest first among themselves, and a new one waits only behind older priority starts. A priority start whose checkout or item another run holds is passed over like any held start, so runnable ordinary starts can take a free slot meanwhile. A slot already held is never taken. A hand start, and a start of another trigger host, does not wait for them: it takes room that is free when it asks, so it can pass an older queued start. That keeps a queue on a host that never drains from blocking hand starts, as resource capacity already treats other hosts. A hand start asks about once a second.
+- **Queue order.** A trigger host's queued starts take room in the order they queued, across resources: a drain admits them oldest first, and a new start of that host waits behind its older runnable starts, even when there is room for both. Starts of an item with [priority](/reference/cli/#workflow-priority) go first: a drain considers them before every ordinary queued start of the host, oldest first among themselves, and a new one waits only behind older priority starts. A priority start whose checkout or item another run holds is passed over like any held start, so runnable ordinary starts can take a free slot meanwhile. A slot already held is never taken. A hand start, and a start of another trigger host, does not wait for them: it takes room that is free when it asks, so it can pass an older queued start. That keeps a queue on a host that never drains from blocking hand starts, as resource capacity already treats other hosts. A hand start asks about once a second. Waiting hand starts are not queued among themselves: the first check after a slot frees takes it. A slot counts as free once its release commits, wherever the release runs, so a check that overlaps the release can find the slot still full and wait for its next check while a later check takes the slot.
 - **Changes apply immediately.** The number is re-read at every admission. Lowering it never stops a run; new starts wait until enough trees end.
 - **Strict.** A value that is not a positive integer, or a config file that cannot be parsed, refuses every new run with an error naming the file, the key and the problem, instead of running without a limit. A hand start is refused with that error.
 - **One install, one number.** The count covers every Archon process sharing this database. On SQLite that is one machine. Machines that share one PostgreSQL database share one limit.
 - **Database storage only.** `store: files` refuses `concurrency.runs` at startup.
+
+## Run-file retention
+
+`retention.days: N` sets how many days an ended run keeps its files: its frozen workflow
+source (`workflow-source/runs/<run-id>/`, a few megabytes per run with the bundled
+workflows), its artifacts directory (`artifacts/runs/<run-id>/`) and its log
+(`logs/<run-id>.jsonl`), under its project's storage root (see
+[a run's files on disk](/reference/database/#a-runs-files-on-disk)). It is on by default,
+at 14 days. `retention.days: false` turns it off; 0, a negative number, a fraction or any
+other value refuses the config with an error naming the key. It is read from the global
+config only, and fresh at every pass, so a change applies to the next one.
+
+- **What it removes.** Only those three paths. The frozen source path is a link into the
+  project's shared source store (`workflow-source/store/`), so the store entry it names
+  goes only when no other run links to it; a dry run counts that entry the same way and
+  moves nothing. The run's row stays, so
+  `archon workflow runs`, run reads, `--item` reads, open items and asks keep working, and
+  the run shows the status and results it ended with. The row records when the pass
+  claimed its files for removal (`files_retired_at`), before it removes them, so a later
+  pass does not scan it again; a removal that then fails leaves the files it could not
+  remove and the run stays retired.
+- **Its events.** The same pass deletes the run's streamed provider events for good: the
+  `provider_event` rows that hold a block of the agent's reply or reasoning text, or a
+  heartbeat. They are the high-volume part of a run's events, and the node's result is
+  recorded apart from them. Each provider attempt keeps its first event, so a saved
+  provider-history cursor still finds its place and continues to the attempts after it. The
+  pass removes the rest from the events table and from the archive, including rows an
+  earlier deletion moved there while the run's row stayed. Every other event stays: the
+  provider's tool calls, hooks and warnings, rows older Archon versions wrote, node state,
+  the run's result, waits, asks and their answers, attention notices, cleanup warnings and
+  other audit records, so the reads above, resume and the item tracker see what they saw
+  before. An event type Archon adds later stays too, unless it is added to the deleted set.
+  Events go on PostgreSQL too, whose runs keep their files. The file store keeps every
+  event: its event log (`runs/<id>/log.jsonl` under the store) never rewrites a line, and
+  retention does not expire it. That log is not the project transcript (`logs/<run-id>.jsonl`)
+  that retention removes with the run's files. Deletion runs in batches that each examine a
+  few thousand rows in a short transaction, starting where the last one stopped, so a pass
+  over millions of rows does not hold the database against live runs. The freed space
+  becomes reusable by new rows; the database still grows with the events retention keeps
+  and with the archive rows of runs deleted earlier. To shrink an existing file once, see
+  [Reclaiming space](/reference/database/#reclaiming-space).
+- **Which runs.** A run that ended (completed, failed or cancelled) more than `days` days
+  ago, counted from when it ended, so a long run keeps its files for the whole window after
+  it finishes. A run an older Archon ended without recording the time is counted from its
+  latest start. A run is kept, with all its files, when it has not ended, left asks or waits
+  open on its item, has a `workflow:` sub-run that has not ended, or is continued from by a
+  run that has not ended: the guards `workflow cleanup` applies. A run with a path that
+  is a link Archon does not follow (a run directory linked out of `$ARCHON_HOME/workspaces`,
+  or a link of its own other than its frozen-source link into the project's source store),
+  or that holds a link leading out of `$ARCHON_HOME/workspaces`, is kept too, link
+  included, and the path is reported. With a PostgreSQL database (`DATABASE_URL`), retention keeps every run's files
+  and reports each one as kept (`shared_database`): other Archon homes may share the
+  database, and nothing records which home ran a run. A SQLite database and the file store
+  live in this home, so their runs are swept.
+- **When it runs.** `archon serve` runs a pass at startup and then every
+  `CLEANUP_INTERVAL_HOURS` (default 6), with its other cleanup.
+  `archon workflow wake --watch`, the job `archon workflow wake schedule install` installs,
+  runs one at its start and at the same interval, so an install without a server is
+  covered too. The job discards the watch's output, so its last-pass record holds what
+  the latest pass freed, the event rows it removed, each run it kept with why, each run it
+  could not locate and any error, and
+  `archon workflow wake schedule status --json` shows it.
+  `archon workflow cleanup --retention` runs one on demand and lists what it would free,
+  and how many event rows it would remove, before `--yes` removes them.
+  [`archon home status`](/reference/cli/#home-status) shows what the next pass would free
+  beside what each project holds, without removing anything.
+- **Afterwards.** A run whose files were retired cannot be resumed, adopted or recovered by
+  its parent, and its source cannot be read: the refusal says retention retired them, and
+  a resume refusal gives the `archon workflow run --supersedes <run-id>` line that starts
+  it again from its record.
+  Reading its log or artifacts finds nothing.
+- **What it reports.** Each pass logs every run whose files it removed
+  (`run_files.retired`), every run it kept with the reason (`run_files.retention_kept`),
+  every path it could not check or remove (`run_files.retention_removal_failed`, with the
+  run), every run whose files it could not find, with why (`run_files.retention_unlocated`),
+  the event rows it removed (`run_events.retention_removed`), and a total with the event
+  count (`run_files.retention_completed`). An event batch that fails is reported under the
+  path `events`, with the rows removed before it, and the file part still runs. A path
+  that fails is reported and the
+  pass goes on to other runs and projects. A run whose removal failed part way is not
+  counted as cleared, though the bytes that did go are; it stays retired with its row, and
+  what is left stays on disk until `archon workflow cleanup <days>` deletes the row and
+  removes it. A run whose directories could not be checked is not retired,
+  and the next pass tries it again.
+
+`archon workflow cleanup <days>` is separate: it deletes whole runs, rows and events
+included, and is never run on a schedule.
 
 ## Run-scoped configuration
 
@@ -250,7 +341,7 @@ Run config accepts settings whose consumers still execute after the run is dispa
 - `worktree` and `container` already affected isolation.
 - `botName`, `streaming`, `paths`, and `concurrency` are process-scoped or have no per-run consumer.
 - `recommendedWorkflows` is listing-only.
-- `assistants.pi.env` and `assistants.pi.maxConcurrent` are install settings rather than per-run settings. Pi concurrency is enforced by provider admission; see [Provider concurrency caps](#provider-concurrency-caps).
+- Process-scoped `assistants.pi.env` and `assistants.pi.maxConcurrent` belong only in `~/.archon/config.yaml`; a repository `.archon/config.yaml` that sets one is refused, and a `--config` run layer is refused by Pi's run-scope parser, which needs Pi registered. Pi concurrency is enforced by provider admission; see [Provider concurrency caps](#provider-concurrency-caps).
 
 Unknown keys, unregistered providers, invalid effort values, and alias names without `@` also fail instead of being ignored. CLI accepts a local path; the HTTP run API accepts inline validated content and never a caller-selected server path.
 
@@ -541,7 +632,7 @@ worktree:
 
 Without a remote, nothing is fetched or synced. The selected base (`--base`, `worktree.baseBranch`, or the registered codebase's stored default branch) is used as a local branch; the checkout's current branch is used only when none is set. Creation fails if the selected local branch is missing, a detached HEAD has no selected base, the fallback current branch has no commit, or a `--from` start point does not exist. See [Base branch precedence](/reference/cli/#base-branch-precedence) for the full resolution order.
 
-**Docs path behavior:** The `docs.path` setting controls where the `$DOCS_DIR` variable points. When not configured, `$DOCS_DIR` defaults to `docs/`. Unlike `$BASE_BRANCH`, this variable always has a safe default and never throws an error. Configure it when your documentation lives outside the standard `docs/` directory (e.g., `packages/docs-web/src/content/docs`).
+**Docs path behavior:** In live runs, the `docs.path` setting controls where the `$DOCS_DIR` variable points. When not configured, `$DOCS_DIR` defaults to `docs/`. Unlike `$BASE_BRANCH`, this variable always has a safe default and never throws an error. Configure it when your documentation lives outside the standard `docs/` directory (e.g., `packages/docs-web/src/content/docs`). Dry runs currently resolve `$DOCS_DIR` to `docs/` regardless of `docs.path`; executable fixtures use their scratch checkout. See the [variable reference](/reference/variables/#workflow-variables).
 
 ### Recommended workflows (`recommendedWorkflows`)
 
@@ -656,15 +747,6 @@ Claude Code uses a token or key from its environment when one is set, and its ow
 | `ARCHON_CODEX_ACCOUNT_ID` | Codex account ID | -- |
 | `CODEX_API_KEY` | Run Codex on this OpenAI API key instead of the login in your Codex home. Held in the Codex process's memory, never written to `CODEX_HOME`. Codex does not read `OPENAI_API_KEY`. | -- |
 
-### AI Providers -- Copilot (community)
-
-| Variable | Description | Default |
-| --- | --- | --- |
-| `COPILOT_GITHUB_TOKEN` | Explicit GitHub PAT for the Copilot provider. Always wins over `useLoggedInUser` when set. | -- |
-| `COPILOT_BIN_PATH` | Absolute path to the Copilot CLI binary. Required in compiled Archon binaries when `assistants.copilot.copilotCliPath` is not set; auto-detected in dev mode. | -- |
-
-The Copilot provider also reads `assistants.copilot.{model, modelReasoningEffort, copilotCliPath, configDir, enableConfigDiscovery, useLoggedInUser, logLevel}` from `~/.archon/config.yaml` or `.archon/config.yaml`. See the [AI Assistants guide](/getting-started/ai-assistants/) for the full setup.
-
 ### Platform Adapters -- Slack
 
 These variables configure the `chat-slack` plugin. In Docker, a nonempty `SLACK_BOT_TOKEN` declares installation of the image-provided release offline at startup; both tokens are required to connect. Existing installed releases are retained. Remove the tokens from every effective env source and remove the plugin to keep Slack off across Docker restarts. Outside Docker, install the plugin manually. See the [Slack guide](/adapters/slack/).
@@ -675,23 +757,6 @@ These variables configure the `chat-slack` plugin. In Docker, a nonempty `SLACK_
 | `SLACK_APP_TOKEN` | Slack app-level token for Socket Mode (`xapp-...`) | -- |
 | `SLACK_ALLOWED_USER_IDS` | Comma-separated Slack user IDs for whitelist | Open access |
 | `SLACK_STREAMING_MODE` | Streaming mode (`stream` or `batch`) | `batch` |
-
-### Platform Adapters -- Telegram
-
-| Variable | Description | Default |
-| --- | --- | --- |
-| `TELEGRAM_BOT_TOKEN` | Telegram bot token from @BotFather | -- |
-| `TELEGRAM_ALLOWED_USER_IDS` | Comma-separated Telegram user IDs for whitelist | Open access |
-| `TELEGRAM_STREAMING_MODE` | Streaming mode (`stream` or `batch`) | `stream` |
-
-### Platform Adapters -- Discord
-
-| Variable | Description | Default |
-| --- | --- | --- |
-| `DISCORD_BOT_TOKEN` | Discord bot token from Developer Portal | -- |
-| `DISCORD_ALLOWED_USER_IDS` | Comma-separated Discord user IDs for whitelist | Open access |
-| `DISCORD_STREAMING_MODE` | Streaming mode (`stream` or `batch`) | `batch` |
-| `DISCORD_REQUIRE_MENTION` | Require @mention to activate in servers (`true` or `false`); DMs never require a mention | `true` |
 
 ### Platform Adapters -- GitHub
 
@@ -734,16 +799,6 @@ A Better Auth session resolves to the **canonical** `remote_agent_users` row via
 
 Signup uses email + password (no email verification by default). **Signup posture:** allowlist set → invite-gated (403 for non-listed emails); no allowlist + `ARCHON_AUTH_OPEN_SIGNUP=true` → open; otherwise **disabled** (login only, with a boot WARN) so enabling auth never silently opens public registration. Existing sessions remain valid until expiry even if an email is later removed from the allowlist. When `ARCHON_WEB_AUTH_REQUIRED` is on (default), Better Auth is the real access gate, so the Caddy `forward_auth` sidecar can be retired.
 
-### Platform Adapters -- Gitea
-
-| Variable | Description | Default |
-| --- | --- | --- |
-| `GITEA_URL` | Self-hosted Gitea instance URL (e.g. `https://gitea.example.com`) | -- |
-| `GITEA_TOKEN` | Gitea personal access token or bot account token | -- |
-| `GITEA_WEBHOOK_SECRET` | HMAC SHA-256 secret for Gitea webhook signature verification | -- |
-| `GITEA_ALLOWED_USERS` | Comma-separated Gitea usernames for whitelist (case-insensitive) | Open access |
-| `GITEA_BOT_MENTION` | @mention name the bot responds to in issues/PRs | Falls back to `BOT_DISPLAY_NAME` |
-
 ### Database
 
 | Variable | Description | Default |
@@ -756,6 +811,7 @@ Signup uses email + password (no email verification by default). **Signup postur
 | --- | --- | --- |
 | `WEB_UI_ORIGIN` | CORS origin for API routes (restrict when exposing publicly) | `*` (allow all) |
 | `WEB_UI_DEV` | When set, skip serving static frontend (Vite dev server used instead) | -- |
+| `ARCHON_BASE_PATH` | Path prefix the UI is published under by a reverse proxy that strips it before forwarding, e.g. `/tools/archon`. See [Serving under a path prefix](/deployment/reverse-proxy/#serving-under-a-path-prefix) | -- (served at the root) |
 
 ### Worktree Management
 
@@ -763,7 +819,7 @@ Signup uses email + password (no email verification by default). **Signup postur
 | --- | --- | --- |
 | `STALE_THRESHOLD_DAYS` | Days before an inactive worktree is considered stale. Must be a positive integer; invalid values stop startup. | `14` |
 | `MAX_WORKTREES_PER_CODEBASE` | Max worktrees per codebase before auto-cleanup | `25` |
-| `CLEANUP_INTERVAL_HOURS` | How often the background cleanup service runs. Must be a positive integer from 1 to 596 (the runtime timer limit); invalid values stop startup. | `6` |
+| `CLEANUP_INTERVAL_HOURS` | How often the background cleanup service runs, and how often `archon serve` and `archon workflow wake --watch` run a [run-file retention](#run-file-retention) pass. Must be a positive integer from 1 to 596 (the runtime timer limit); invalid values stop startup. | `6` |
 
 ### Docker / Deployment
 
@@ -781,7 +837,9 @@ Signup uses email + password (no email verification by default). **Signup postur
 
 ### Telemetry
 
-Archon sends a few anonymous events — `archon_started` (at most once a day each for the CLI and the server, with the store kind: `files`, `sqlite` or `postgresql`), `archon_active` (daily server heartbeat), `chat_turn_handled` (direct chat turn — platform, provider, model, duration, and usage totals, counted as failed when the provider errors mid-turn and as cancelled when the operator stops it; never message content), `workflow_no_match` (agent-reported no-fit count and transport only), `workflow_invoked` (workflow start or resumed segment), `workflow_completed`/`workflow_failed`/`workflow_cancelled` (sent once when the run's final status is saved), `workflow_approval_resolved` (binary approve/reject), and `codebase_registered` (pure count — no name/path/URL). Categorical only: workflow name (real for bundled workflows, `"custom"` for your own), platform, provider id (model id on `workflow_invoked`), node shape (`nodes_<type>` counts, `graph_depth`, `max_fan_out`, `command_refs`, `prompt_chars_bucket`) and feature flags, `derived_from`/`derived_similarity` naming the bundled workflow a custom one was copied from (never the copy's own name), outcome/duration, aggregate provider-reported usage (gross input, output, optional cache-read/cache-write totals plus a flag when those totals are a floor, cost, and loop iterations), a fixed-enum failure class and exit/cancel reason (never error text), a `run_ref` hash that joins one run's events without sending its id, deployment shape (adapter/db/auth booleans and a chat plugin count), OS/arch/version, install channel (`binary`/`docker`/`source`) and build commit, a `schema_version`, and a random install UUID stored at `$ARCHON_HOME/telemetry-id`. No code, prompts, paths, IP, geo, or error text. Any one of the variables below disables it. See `archon telemetry status` to inspect the live state.
+The Codagent fork sends no telemetry by default. Set `POSTHOG_API_KEY` to send anonymous events to your PostHog project.
+
+When enabled, Archon sends `archon_started` (at most once a day each for the CLI and the server, with the store kind: `files`, `sqlite` or `postgresql`), `archon_active` (daily server heartbeat), `chat_turn_handled` (direct chat turn — platform, provider, model, duration, and usage totals, counted as failed when the provider errors mid-turn and as cancelled when the operator stops it; never message content), `workflow_no_match` (agent-reported no-fit count and transport only), `workflow_invoked` (workflow start or resumed segment), `workflow_completed`/`workflow_failed`/`workflow_cancelled` (sent once when the run's final status is saved), `workflow_approval_resolved` (binary approve/reject), and `codebase_registered` (pure count — no name/path/URL). Categorical only: workflow name (real for bundled workflows, `"custom"` for your own), platform, provider id (model id on `workflow_invoked`), node shape (`nodes_<type>` counts, `graph_depth`, `max_fan_out`, `command_refs`, `prompt_chars_bucket`) and feature flags, `derived_from`/`derived_similarity` naming the bundled workflow a custom one was copied from (never the copy's own name), outcome/duration, aggregate provider-reported usage (gross input, output, optional cache-read/cache-write totals plus a flag when those totals are a floor, cost, and loop iterations), a fixed-enum failure class and exit/cancel reason (never error text), a `run_ref` hash that joins one run's events without sending its id, deployment shape (adapter/db/auth booleans and a chat plugin count), OS/arch/version, install channel (`binary`/`docker`/`source`) and build commit, a `schema_version`, and a random install UUID stored at `$ARCHON_HOME/telemetry-id`. No code, prompts, paths, IP, geo, or error text. See `archon telemetry status` to inspect the live state.
 
 Workflow runs and direct-chat turns both report optional `cache_read_tokens`, `cache_write_tokens`, and true-only `cache_partial`. An unreported axis is absent; a reported zero stays zero. When `cache_partial` is true, cache totals are floors because some contributing results did not report cache usage. When telemetry is enabled and stderr is a terminal, the updated first-run notice appears once again for existing installs to disclose direct-chat cache capture. Headless installs show no notice; use [`archon telemetry status`](/reference/cli/#telemetry) to check the live state and the settings below to opt out.
 
@@ -790,7 +848,7 @@ Workflow runs and direct-chat turns both report optional `cache_read_tokens`, `c
 | `ARCHON_TELEMETRY_DISABLED` | Set to `1` to disable anonymous telemetry | -- |
 | `DO_NOT_TRACK` | Set to `1` to disable telemetry (de facto standard honored by Astro, Bun, Prisma, etc.) | -- |
 | `CI` | When set to `true` (case-insensitive), telemetry is auto-disabled so fork CI runs don't send events | -- |
-| `POSTHOG_API_KEY` | Set to `off` / `0` / `false` / `disabled` / empty to disable; set to a `phc_*` key to use a custom PostHog project | Built-in key |
+| `POSTHOG_API_KEY` | Set a `phc_*` key to enable telemetry for your PostHog project. Use `off`, `0`, `false`, `disabled`, or an empty value to disable it | Unset (telemetry off) |
 | `POSTHOG_HOST` | Custom PostHog instance URL (first failure on a custom host logs at `warn`) | `https://us.i.posthog.com` |
 
 ### `.env` File Locations
@@ -821,7 +879,7 @@ A repository's `<cwd>/.archon/.env` cannot set `ARCHON_HOME`, `HOME`, `USERPROFI
 ✓ Target repo .env: 2 keys from /path/to/target-repo/.env, /path/to/target-repo/.env.local are kept out of runs, so the target repo's secrets cannot reach Archon's processes: API_URL, OPENAI_API_KEY
 ```
 
-Every command that loads its env also logs an `env.cwd_keys_stripped` record at debug level with the same files and key names, when those files name a key. A command whose env loading fails (an Archon env file that cannot be read, or a refused key in `.archon/.env`) exits before the record is written. It is written while Archon loads its env files, before command options apply, so only `LOG_LEVEL=debug` (in the shell or an Archon env file) shows it: `--verbose` does not, and `--quiet` or `--json` do not hide it. The CLI writes it to stderr; a server writes it with its own logs. Neither the doctor line nor the record ever contains a value.
+Every command that loads its env also logs an `env.cwd_keys_stripped` record at debug level with the same files and key names, when those files name a key. A command whose env loading fails (an Archon env file that cannot be read, or a refused key in `.archon/.env`) exits before the record is written. It is written while Archon loads its env files, before command options apply, so only `LOG_LEVEL=debug` or a more verbose level such as `trace` (in the shell or an Archon env file) shows it: `--verbose` does not, and `--quiet` or `--json` do not hide it. The CLI writes it to stderr; a server writes it with its own logs. Neither the doctor line nor the record ever contains a value.
 
 The `[archon] loaded N keys from …` lines are suppressed by default (they would otherwise interleave with `archon setup`/`archon doctor` checklist output). To enable them, set `ARCHON_VERBOSE_BOOT=1` or `LOG_LEVEL=debug` before running:
 
@@ -913,16 +971,14 @@ docker run -v /my/data:/.archon ghcr.io/coleam00/archon
 
 ## Streaming Modes
 
-Telegram, Slack, and Discord adapters support two streaming modes. The server selects their runtime mode from environment variables. `~/.archon/config.yaml` accepts a `streaming` map keyed by platform identifier and exposes merged preferences through the config API; these YAML preferences currently do not control adapter construction. Existing `telegram`, `slack`, and `discord` keys remain accepted. Additional keys use lowercase kebab-case identifiers of at most 32 characters.
+The Slack adapter supports two streaming modes. The server selects its runtime mode from `SLACK_STREAMING_MODE`. `~/.archon/config.yaml` accepts a `streaming` map keyed by platform identifier and exposes merged preferences through the config API; these YAML preferences currently do not control adapter construction. Keys use lowercase kebab-case identifiers of at most 32 characters.
 
 ### Stream Mode
 
 Messages are sent in real-time as the AI generates responses.
 
 ```ini
-TELEGRAM_STREAMING_MODE=stream
 SLACK_STREAMING_MODE=stream
-DISCORD_STREAMING_MODE=stream
 ```
 
 **Pros:**
@@ -935,18 +991,16 @@ DISCORD_STREAMING_MODE=stream
 - May hit rate limits with very long responses
 - Creates many messages/comments
 
-**Best for:** Interactive chat platforms (Telegram)
+**Best for:** Interactive chat platforms
 
 ### Batch Mode
 
-The assistant reply is sent after AI completes processing. Batch mode filters sections that start with tool-indicator emoji. If filtering leaves no text, it sends the original assistant messages joined with separators, including those indicators. Provider warnings are sent as they arrive.
+The assistant reply is sent after AI completes processing. Batch mode joins the assistant's text blocks with separators and drops blank ones; tool calls are not part of the reply. Provider warnings are sent as they arrive.
 
-Filtering operates on provider text blocks, including continuations split by an immediate warning. Adapters may split long replies into multiple platform messages or comments.
+A warning that arrives mid-block is sent on its own; the two parts of the block stay together in the reply. Adapters may split long replies into multiple platform messages or comments.
 
 ```ini
-TELEGRAM_STREAMING_MODE=batch
 SLACK_STREAMING_MODE=batch
-DISCORD_STREAMING_MODE=batch
 ```
 
 **Pros:**
@@ -957,7 +1011,7 @@ DISCORD_STREAMING_MODE=batch
 **Cons:**
 - Assistant text is held until processing completes
 - Longer wait for first response
-- Intermediate tool-indicator sections are normally omitted; the all-filtered fallback includes them
+- Tool calls are not shown in the reply
 
 **Best for:** Issue trackers and async platforms (GitHub)
 
@@ -965,8 +1019,6 @@ DISCORD_STREAMING_MODE=batch
 
 | Platform | Default Mode |
 |----------|-------------|
-| Telegram | `stream` |
-| Discord  | `batch` |
 | Slack    | `batch` |
 | GitHub   | `batch` |
 | Web UI   | SSE streaming (always real-time, not configurable) |
@@ -1000,7 +1052,7 @@ The run waits only when every node that failed in that pass hit a usage limit wi
 
 A rate limit (`rate_limited`, such as HTTP 429) that still refuses a node after its retries takes the same wait. Its deadline is the provider's reset when the failure reports one that is still ahead; otherwise Archon waits a computed backoff of 5 to 15 minutes, jittered so runs limited together do not retry together. Resume the run to try sooner.
 
-Only a provider's typed failure starts the wait; Archon never reads the error text for it. Claude reports a `quota_exhausted` failure, with the reset time, when its subscription window rejects a request or its credit balance runs out. Codex reports `quota_exhausted` when its usage limit is reached, with the reset time of the usage window that is full. Pi does not: its SDK passes Archon only the error text, with no limit signal or reset time, so a Pi run that hits a usage limit fails, and you resume it once the limit reopens. No other provider reports a structured quota signal.
+Only a provider's typed failure class starts the wait; the engine never reads the error text for it. Claude reports a `quota_exhausted` failure, with the reset time, when its subscription window rejects a request or its credit balance runs out. Codex reports `quota_exhausted` when its usage limit is reached, with the reset time of the usage window that is full. Pi does not: its SDK passes Archon only the error text, with no limit signal or reset time. The Pi adapter derives a class from the HTTP status at the start of that text when the SDK writes one there (see [Error classification](/reference/workflow-language/#error-classification)). A Pi usage limit whose text starts with 429 is therefore a `rate_limited` failure, which takes the rate-limit wait above under the same conditions, rather than a `quota_exhausted` one with a reset to wait for. A Pi failure whose text starts any other way, such as a Google error that starts with its JSON body, is `unknown` and does not wait. No other provider reports a structured quota signal.
 
 A run that an older Archon version scheduled under the earlier `quotaMaxAttempts` settings is still `failed` with a scheduled resume, and still wakes at its scheduled time.
 

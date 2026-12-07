@@ -1,8 +1,10 @@
 /** Private provider session handles scoped to a single workflow run. */
 import { createLogger } from '@archon/paths';
-import { namedSessionPointSchema } from '@archon/workflows/schemas/run-wait';
 import { z } from 'zod';
-import type { WorkflowRunNodeSession } from '@archon/workflows/schemas/workflow-run-node-session';
+import {
+  sessionPathPointSchema,
+  type WorkflowRunNodeSession,
+} from '@archon/workflows/schemas/workflow-run-node-session';
 import type { IWorkflowRunNodeSessionStore } from '@archon/workflows/store';
 import { getDialect, pool } from './connection';
 
@@ -20,10 +22,10 @@ function getLog(): ReturnType<typeof createLogger> {
   return cachedLog;
 }
 
-const sessionPathSchema = z.array(namedSessionPointSchema);
+const sessionPathSchema = z.array(sessionPathPointSchema);
 
 // The text is written only by upsert below; anything else is corruption the engine
-// must not resume from, so name the row instead of dropping the lineage.
+// must not resume from, so name the row instead of dropping the checkpoint.
 function parseSessionPath(row: SessionRow): WorkflowRunNodeSession['session_path'] {
   if (row.session_path === null) return null;
   const where = `run ${row.workflow_run_id}, node ${row.node_id}`;

@@ -203,6 +203,66 @@ export async function continueBlockedRun(
     return undefined;
   }
 
+  // The parent runs in this process from the moment it reads `running`, so its endpoint
+  // opens first: a waiter that sees it `running` must find an owner to attach to.
+  let release: (() => Promise<void>) | undefined;
+  try {
+    // No child means the parent's own execution continues it (`continueReleasedFanOutParent`),
+    // under the endpoint that execution already holds.
+    const hold = await deps.holdRunOwner?.(parentRunId, {
+      insideOwner: trigger.childRunId === undefined,
+    });
+    if (hold === null) {
+      // Another process still answers for the parent, most likely the owner that paused it
+      // and has not closed yet. The resume claim is the arbiter, so go on to it: standing
+      // down here could leave a released parent paused for good.
+      getLog().warn(
+        { parentRunId, childRunId: trigger.childRunId },
+        'workflow.parent_auto_resume_owner_unavailable'
+      );
+    }
+    release = hold ?? undefined;
+  } catch (err) {
+    getLog().error({ err: err as Error, parentRunId }, 'workflow.parent_resume_owner_failed');
+    await notifyStuck('publishing its live owner failed');
+    return undefined;
+  }
+  try {
+    return await resumeHeldParent(
+      deps,
+      platform,
+      conversationId,
+      parent,
+      parentCwd,
+      parentWorkflow,
+      notifyStuck,
+      trigger,
+      resolveChildIsolation,
+      onExecutionClaimed
+    );
+  } finally {
+    await release?.().catch((err: unknown) => {
+      getLog().error(
+        { err: err as Error, parentRunId },
+        'workflow.parent_resume_owner_close_failed'
+      );
+    });
+  }
+}
+
+async function resumeHeldParent(
+  deps: WorkflowDeps,
+  platform: IWorkflowPlatform,
+  conversationId: string,
+  parent: WorkflowRun,
+  parentCwd: string,
+  parentWorkflow: ResolvedWorkflow,
+  notifyStuck: (reason: string) => Promise<void>,
+  trigger: { childRunId?: string; childStatus?: WorkflowRunStatus },
+  resolveChildIsolation: ChildIsolationResolver | undefined,
+  onExecutionClaimed: ExecuteWorkflowOptions['onExecutionClaimed']
+): Promise<WorkflowExecutionResult | undefined> {
+  const parentRunId = parent.id;
   const hydrated = await prepareParentResume(deps, parent, notifyStuck, trigger.childRunId);
   if (!hydrated) return undefined;
 

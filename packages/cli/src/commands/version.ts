@@ -10,7 +10,9 @@ import { readFile } from 'fs/promises';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { readArchonCommit } from '@archon/git/archon-commit';
-import { BUNDLED_IS_BINARY, BUNDLED_VERSION } from '@archon/paths';
+import { BUNDLED_IS_BINARY, BUNDLED_VERSION } from '@archon/paths/bundled-build';
+import { DISTRIBUTION } from '@archon/paths/distribution';
+import { writeJsonLine } from '../utils/stdout';
 import { getDatabaseType } from '@archon/core';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
@@ -55,18 +57,31 @@ export async function getArchonVersion(): Promise<string> {
   return BUNDLED_IS_BINARY ? BUNDLED_VERSION : (await getDevVersion()).version;
 }
 
-export async function versionCommand(): Promise<void> {
+export async function versionCommand(json = false): Promise<void> {
   const version = await getArchonVersion();
   const commit = await readArchonCommit();
 
   const platform = process.platform;
   const arch = process.arch;
+  const build = BUNDLED_IS_BINARY ? 'binary' : 'source';
+  if (json) {
+    await writeJsonLine({
+      version,
+      distribution: DISTRIBUTION,
+      build,
+      platform,
+      arch,
+      ...(commit ? { commit: commit.sha } : {}),
+    });
+    return;
+  }
   const dbType = getDatabaseType();
   const buildType = BUNDLED_IS_BINARY ? 'binary' : 'source (bun)';
 
   console.log(`Archon CLI v${version}`);
   console.log(`  Platform: ${platform}-${arch}`);
   console.log(`  Build: ${buildType}`);
+  console.log(`  Distribution: ${DISTRIBUTION}`);
   console.log(`  Database: ${dbType}`);
   if (commit) console.log(`  Git commit: ${commit.sha}`);
 }
