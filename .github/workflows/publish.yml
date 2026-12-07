@@ -18,6 +18,7 @@ env:
 
 jobs:
   docker:
+    if: ${{ !contains(github.ref_name, '+codagent.') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
