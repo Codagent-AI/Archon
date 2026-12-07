@@ -1,3 +1,4 @@
+import * as distribution from '@archon/paths/distribution';
 import { IsolationFailure } from './errors';
 import { GitFailure } from '@archon/git';
 import { describe, test, expect, beforeEach, afterEach, spyOn, mock } from 'bun:test';
@@ -9,6 +10,7 @@ const mockCleanupInfo = mock<(...args: unknown[]) => void>(() => undefined);
 
 // Mock logger to suppress noisy output
 mock.module('@archon/paths', () => ({
+  ...distribution,
   createLogger: () => ({
     fatal: () => undefined,
     error: mockCleanupError,

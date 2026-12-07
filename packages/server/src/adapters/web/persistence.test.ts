@@ -1,7 +1,9 @@
+import * as distribution from '@archon/paths/distribution';
 import { describe, test, expect, beforeEach, mock, afterEach, jest } from 'bun:test';
 
 // Mock logger before importing module under test
 mock.module('@archon/paths', () => ({
+  ...distribution,
   createLogger: () => ({
     fatal: mock(() => undefined),
     error: mock(() => undefined),

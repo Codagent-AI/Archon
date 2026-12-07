@@ -18,6 +18,7 @@
  * Both are stubbed below. The package-cwd test preload checks its own
  * temporary ARCHON_HOME after each test (src/test/no-archon-home-writes.ts).
  */
+import * as distribution from '@archon/paths/distribution';
 import {
   describe,
   test,
@@ -54,6 +55,7 @@ const mockLogger = {
 };
 const paths = await import('@archon/paths');
 mock.module('@archon/paths', () => ({
+  ...distribution,
   createLogger: mock(() => mockLogger),
   getCommandFolderSearchPaths: mock(() => ['.archon/commands', '.claude/commands']),
   getProjectSourcePath: mock(

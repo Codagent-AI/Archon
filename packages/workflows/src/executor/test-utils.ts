@@ -7,6 +7,7 @@
  * importing test file must start with `// @archon-test-isolated` (mock.module is
  * process-global and irreversible). Call `resetExecutorMocks` in each file's `beforeEach`.
  */
+import * as distribution from '@archon/paths/distribution';
 import { mock, type Mock } from 'bun:test';
 import { join, relative } from 'path';
 import * as realStorage from '@archon/paths/archon-paths';
@@ -78,6 +79,7 @@ export function cwdPath(cwd: string, ...segments: string[]): string {
 }
 
 mock.module('@archon/paths', () => ({
+  ...distribution,
   createLogger: mock(() => mockLogger),
   parseOwnerRepo: mock(realStorage.parseOwnerRepo),
   resolveRepoProjectIdentity: mock(realStorage.resolveRepoProjectIdentity),

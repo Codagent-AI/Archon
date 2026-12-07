@@ -12,6 +12,7 @@
  * and drops its own scratch database; the database named in the URL is only used to
  * reach the server.
  */
+import * as distribution from '@archon/paths/distribution';
 import { describe, test, expect, beforeAll, afterAll, mock } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -27,6 +28,7 @@ const warnings: unknown[][] = [];
 // The barrel is fully replaced (no partial merge), so re-export the constants the
 // real module graph needs.
 mock.module('@archon/paths', () => ({
+  ...distribution,
   BUNDLED_IS_BINARY: false,
   createLogger: () => ({
     info() {},

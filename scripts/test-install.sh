@@ -25,23 +25,19 @@ assert_equals() {
   [ "$expected" = "$actual" ] || fail "$description: expected $expected, got $actual"
 }
 
-assert_powershell_version_guard() {
-  local powershell_installer="$1"
-
-  awk '
-    /# --- Verify installation ---/ { in_verification = 1; next }
-    /# --- Getting started ---/ { exit }
-    !in_verification { next }
-    /\$versionOutput = & \$destBinary version 2>&1/ { invoked = 1; next }
-    invoked && /if \(\$LASTEXITCODE -ne 0\)/ { guarded = 1; next }
-    guarded && /exit 1/ { exits_on_failure = 1; next }
-    exits_on_failure && /Write-Ok "Installation complete!"/ { reports_success = 1 }
-    END {
-      exit !(invoked && guarded && exits_on_failure && reports_success)
-    }
-  ' "$powershell_installer" \
-    || fail "PowerShell installer must fail a non-zero version check before reporting success"
+assert_repo_matches() {
+  local expected actual
+  expected=$(sed -n "s/^export const FORK_REPO = '\(.*\)';$/\1/p" "$repo_root/packages/paths/src/distribution.ts")
+  actual=$(sed -n 's/^REPO="\(.*\)"$/\1/p' "$1")
+  [ -n "$expected" ] && [ "$expected" = "$actual" ]
 }
+
+assert_repo_matches "$installer" || fail "install.sh REPO differs from FORK_REPO"
+sed 's/^REPO=.*/REPO="other\/repository"/' "$installer" >"$tmp_dir/drifted-install.sh"
+if assert_repo_matches "$tmp_dir/drifted-install.sh"; then
+  fail "repository comparison accepted a drifted installer"
+fi
+echo "Fork repository and repository drift checks passed"
 
 make_platform_mocks() {
   local os="$1"
@@ -152,15 +148,28 @@ ARCHON_CPUINFO_PATH="$no_features_cpuinfo" \
 assert_equals "2" "$no_features_status" "Linux x64 without a feature declaration"
 assert_equals "2" "$(check_cpu_with_mocks darwin-x64 fail)" "macOS x64 with unavailable CPU features"
 
-cmp -s "$installer" "$repo_root/packages/docs-web/public/install" \
-  || fail "public installer mirror differs from scripts/install.sh"
+assert_mirror_matches() {
+  cmp -s "$1" "$2"
+}
 
-# The PowerShell pair needs the same guard. It had ALREADY drifted: the public copy
-# was missing the @() array wrapper from 53cabd44 (#1000), so `irm … | iex` shipped a
-# PATH-corrupting installer to Windows users while the repo copy was fixed. #2339.
-cmp -s "$repo_root/scripts/install.ps1" "$repo_root/packages/docs-web/public/install.ps1" \
-  || fail "public install.ps1 mirror differs from scripts/install.ps1"
-assert_powershell_version_guard "$repo_root/scripts/install.ps1"
+powershell_installer="$repo_root/scripts/install.ps1"
+for pair in shell powershell; do
+  if [ "$pair" = shell ]; then
+    source_installer="$installer"
+    public_installer="$repo_root/packages/docs-web/public/install"
+  else
+    source_installer="$powershell_installer"
+    public_installer="$repo_root/packages/docs-web/public/install.ps1"
+  fi
+  assert_mirror_matches "$source_installer" "$public_installer" \
+    || fail "public $pair installer mirror differs"
+  cp "$public_installer" "$tmp_dir/drifted-mirror"
+  printf '\n' >>"$tmp_dir/drifted-mirror"
+  if assert_mirror_matches "$source_installer" "$tmp_dir/drifted-mirror"; then
+    fail "$pair installer mirror check accepted drift"
+  fi
+done
+echo "Both public installer mirror and drift checks passed"
 
 mock_dir="$tmp_dir/install-mocks"
 install_dir="$tmp_dir/install-bin"
@@ -386,15 +395,13 @@ esac
 # invocation, so these cases prove which `archon provider add` the installer runs.
 assert_provider_ids_match() {
   local owner="$repo_root/packages/provider-contract/src/registration.ts"
-  local expected shell_ids powershell_ids
+  local expected shell_ids
   expected=$(sed -n "s/^export const MAINTAINED_PROVIDER_IDS = \[\(.*\)\] as const;$/\1/p" "$owner" \
     | tr -d "' " | tr ',' ' ')
   [ -n "$expected" ] || fail "could not read MAINTAINED_PROVIDER_IDS from $owner"
   shell_ids=$(sed -n 's/^PROVIDER_IDS="\(.*\)"$/\1/p' "$installer")
   assert_equals "$expected" "$shell_ids" "install.sh PROVIDER_IDS"
-  powershell_ids=$(sed -n 's/^\$PROVIDER_IDS *= *@(\(.*\))$/\1/p' "$repo_root/scripts/install.ps1" \
-    | tr -d "' " | tr ',' ' ')
-  assert_equals "$expected" "$powershell_ids" "install.ps1 PROVIDER_IDS"
+
 }
 assert_provider_ids_match
 
@@ -504,114 +511,93 @@ PATH="$provider_mock_dir:$PATH" ARCHON_CPUINFO_PATH="$avx2_cpuinfo" \
   || fail "piped installer with --providers failed"
 assert_equals "provider add codex" "$(provider_calls_made)" "Piped installer passes --providers"
 
-# The same selection cases for install.ps1, where PowerShell is installed (the Linux CI
-# runner has it). The driver shadows the Invoke-WebRequest cmdlet with a function, so the
-# installer it invokes "downloads" the shell-script stub and leaves a marker.
-if command -v pwsh >/dev/null 2>&1; then
-  ps_stub="$tmp_dir/ps-archon-stub"
-  ps_calls="$tmp_dir/ps-provider-calls"
-  ps_download_marker="$tmp_dir/ps-downloaded"
-  cat >"$ps_stub" <<EOF
+# Exercise real checksum validation against stand-in downloads for latest and pinned releases.
+checksum_mocks="$(make_platform_mocks Darwin arm64 0)"
+checksum_payload="$tmp_dir/checksum-binary"
+checksum_calls="$tmp_dir/checksum-calls"
+checksum_installed="$tmp_dir/checksum-providers"
+cat >"$checksum_payload" <<'BINARY'
 #!/usr/bin/env bash
-if [ "\$1" = "version" ]; then
-  echo "archon 1.2.3"
-  exit 0
+if [ "$1" = "provider" ]; then printf '%s\n' "$*" >"$FORK_TEST_PROVIDER_CALLS"; fi
+BINARY
+if command -v sha256sum >/dev/null 2>&1; then
+  checksum_digest=$(sha256sum "$checksum_payload" | awk '{print $1}')
+else
+  checksum_digest=$(shasum -a 256 "$checksum_payload" | awk '{print $1}')
 fi
-echo "\$*" >>"$ps_calls"
-[ "\$*" != "provider add pi" ]
-EOF
-  chmod +x "$ps_stub"
+cat >"$checksum_mocks/curl" <<'CURL'
+#!/usr/bin/env bash
+printf '%s\n' "$2" >>"$FORK_TEST_CURL_CALLS"
+if [[ "$2" == */checksums.txt ]]; then
+  printf '%s  archon-darwin-arm64\n' "$FORK_TEST_DIGEST"
+else
+  cp "$FORK_TEST_BINARY" "$4"
+fi
+CURL
+run_checksum_install() {
+  PATH="$checksum_mocks:$PATH" INSTALL_DIR="$tmp_dir/checksum-install" \
+    VERSION="$1" SKIP_CHECKSUM=false FORK_TEST_DIGEST="$2" FORK_TEST_BINARY="$checksum_payload" \
+    FORK_TEST_CURL_CALLS="$checksum_calls" FORK_TEST_PROVIDER_CALLS="$checksum_installed" \
+    bash "$installer" --providers claude 2>&1
+}
+for version in "" "0.18.0+codagent.1" "v0.18.0+codagent.1"; do
+  rm -f "$checksum_calls"
+  output=$(run_checksum_install "$version" "$checksum_digest") || fail "$output"
+  case "$output" in *"Checksum verified"*) ;; *) fail "installer did not verify checksum";; esac
+  if [ -z "$version" ]; then
+    expected_release="https://github.com/Codagent-AI/Archon/releases/latest/download"
+  else
+    expected_release="https://github.com/Codagent-AI/Archon/releases/download/v0.18.0%2Bcodagent.1"
+  fi
+  assert_equals "$(printf '%s\n' "$expected_release/archon-darwin-arm64" "$expected_release/checksums.txt")" \
+    "$(cat "$checksum_calls")" "Fork download URLs for VERSION=$version"
+  assert_equals "provider add claude" "$(cat "$checksum_installed")" "Verified binary adds the provider"
+done
+rm -f "$checksum_installed"
+printf 'existing binary\n' >"$tmp_dir/checksum-install/archon"
+if output=$(run_checksum_install "" "$(printf '%064d' 0)"); then
+  fail "installer accepted a mismatched checksum"
+fi
+case "$output" in *"Checksum verification failed"*) ;; *) fail "missing checksum mismatch error";; esac
+assert_equals "existing binary" "$(cat "$tmp_dir/checksum-install/archon")" "Checksum failure preserves install"
+[ ! -e "$checksum_installed" ] || fail "checksum failure attempted provider setup"
+echo "Latest and equivalent pinned fork URLs, checksum validation, and failed-checksum preservation passed"
+
+# The stub must fail before it downloads or writes anything.
+if command -v pwsh >/dev/null 2>&1; then
+  ps_home="$tmp_dir/ps-home"
+  mkdir -p "$ps_home"
   ps_driver="$tmp_dir/ps-driver.ps1"
   cat >"$ps_driver" <<'EOF'
-param([string]$Installer, [string]$Stub, [string]$Marker, [string]$Providers)
-function Invoke-WebRequest {
-    param([string]$Uri, [string]$OutFile, [switch]$UseBasicParsing)
-    New-Item -ItemType File -Path $Marker -Force | Out-Null
-    Copy-Item -Path $Stub -Destination $OutFile -Force
-}
-# The two documented forms. In both, the installer's `exit` ends this process.
-$source = Get-Content -Raw $Installer
-if ($PSBoundParameters.ContainsKey('Providers')) {
-    & ([scriptblock]::Create($source)) -Providers $Providers
+param([string]$Installer, [switch]$WithProviders, [switch]$Piped)
+function Invoke-WebRequest { throw "Installer tried to download" }
+$originalPath = $env:PATH
+if ($Piped) {
+  Get-Content -Raw $Installer | Invoke-Expression
+} elseif ($WithProviders) {
+  & $Installer -Providers claude
 } else {
-    $source | Invoke-Expression
+  & $Installer
 }
-exit 0
+$status = $LASTEXITCODE
+if ($env:PATH -ne $originalPath) { throw "Installer changed PATH" }
+exit $status
 EOF
-
-  # Prints the installer's output. With -Providers <ids> it runs the scriptblock form;
-  # without, the `irm | iex` form.
-  run_ps_install() {
-    rm -rf "$ps_calls" "$ps_download_marker" "$tmp_dir/ps-bin"
-    PROCESSOR_ARCHITECTURE=AMD64 INSTALL_DIR="$tmp_dir/ps-bin" SKIP_CHECKSUM=true \
-      pwsh -NoProfile -NonInteractive -File "$ps_driver" -Installer "$repo_root/scripts/install.ps1" \
-      -Stub "$ps_stub" -Marker "$ps_download_marker" "$@" </dev/null 2>&1
-  }
-
-  ps_calls_made() {
-    if [ -e "$ps_calls" ]; then cat "$ps_calls"; fi
-  }
-
-  output=$(run_ps_install -Providers codex,claude) || fail "-Providers install failed: $output"
-  assert_equals "provider add codex claude" "$(ps_calls_made)" "-Providers runs one provider add"
-
-  output=$(run_ps_install -Providers codex) || fail "single -Providers install failed: $output"
-  assert_equals "provider add codex" "$(ps_calls_made)" "-Providers with one id"
-
-  output=$(ARCHON_PROVIDERS="claude" run_ps_install -Providers codex) \
-    || fail "-Providers over env install failed: $output"
-  assert_equals "provider add codex" "$(ps_calls_made)" "-Providers wins over ARCHON_PROVIDERS"
-
-  output=$(ARCHON_PROVIDERS="claude" run_ps_install) || fail "ARCHON_PROVIDERS install failed: $output"
-  assert_equals "provider add claude" "$(ps_calls_made)" "ARCHON_PROVIDERS selects providers"
-
-  output=$(ARCHON_PROVIDERS="claude" run_ps_install -Providers "") \
-    || fail "explicit empty -Providers failed: $output"
-  assert_equals "" "$(ps_calls_made)" "An explicit empty -Providers installs none"
-
-  output=$(run_ps_install) || fail "PowerShell install without a selection failed: $output"
-  assert_equals "" "$(ps_calls_made)" "No console and no selection installs no provider"
-  case "$output" in
-    *"archon provider add <claude|codex|pi>"*) ;;
-    *) fail "PowerShell install without a selection does not print the provider add command" ;;
-  esac
-
-  # With a real console, -NonInteractive makes Read-Host throw; the installer must still
-  # install none and print the command. Needs util-linux `script` for the pty.
-  if script -qec true /dev/null >/dev/null 2>&1; then
-    rm -rf "$ps_calls" "$ps_download_marker" "$tmp_dir/ps-bin"
-    ps_tty_cmd=$(printf '%q ' pwsh -NoProfile -NonInteractive -File "$ps_driver" \
-      -Installer "$repo_root/scripts/install.ps1" -Stub "$ps_stub" -Marker "$ps_download_marker")
-    output=$(PROCESSOR_ARCHITECTURE=AMD64 INSTALL_DIR="$tmp_dir/ps-bin" SKIP_CHECKSUM=true \
-      script -qec "$ps_tty_cmd" /dev/null </dev/null 2>&1) \
-      || fail "-NonInteractive install with a console failed: $output"
-    assert_equals "" "$(ps_calls_made)" "-NonInteractive with a console installs no provider"
-    case "$output" in
-      *"archon provider add <claude|codex|pi>"*) ;;
-      *) fail "-NonInteractive install with a console does not print the provider add command" ;;
-    esac
-  else
-    echo "SKIP: util-linux script not found; install.ps1 -NonInteractive console case not exercised"
-  fi
-
-  ps_status=0
-  output=$(run_ps_install -Providers codex,claud) || ps_status=$?
-  [ "$ps_status" -ne 0 ] || fail "install.ps1 accepted an unknown provider in -Providers"
-  case "$output" in
-    *"Unknown provider 'claud'. Choose from: claude, codex, pi"*) ;;
-    *) fail "unknown -Providers id is not named with the valid choices" ;;
-  esac
-  [ ! -e "$ps_download_marker" ] || fail "install.ps1 downloaded a binary before rejecting -Providers"
-
-  ps_status=0
-  output=$(run_ps_install -Providers pi) || ps_status=$?
-  [ "$ps_status" -ne 0 ] || fail "install.ps1 succeeded when provider add failed"
-  case "$output" in
-    *"Retry with: archon provider add pi"*) ;;
-    *) fail "failed PowerShell provider add does not print the retry command" ;;
-  esac
+  for mode in "-WithProviders" "-Piped" ""; do
+    ps_status=0
+    ps_args=()
+    if [ -n "$mode" ]; then ps_args+=("$mode"); fi
+    output=$(cd "$ps_home" && HOME="$ps_home" INSTALL_DIR="$ps_home" \
+      POWERSHELL_TELEMETRY_OPTOUT=1 pwsh -NoProfile -NonInteractive -File "$ps_driver" \
+      -Installer "$repo_root/scripts/install.ps1" ${ps_args[@]+"${ps_args[@]}"} 2>&1) || ps_status=$?
+    assert_equals "1" "$ps_status" "Unsupported Windows installer status"
+    assert_equals "This Codagent Archon release has no Windows build." "$output" "Unsupported Windows installer message"
+    [ -z "$(find "$ps_home" -mindepth 1 -not -path "$ps_home/.cache*" -not -path "$ps_home/.local*")" ] \
+      || fail "Windows installer wrote files"
+  done
+  echo "Unsupported Windows installer checks passed"
 else
-  echo "SKIP: pwsh not found; install.ps1 provider selection not exercised"
+  echo "SKIP: pwsh not found; unsupported Windows installer not exercised"
 fi
 
 echo "Installer tests passed"

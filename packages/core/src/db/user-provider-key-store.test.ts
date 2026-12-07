@@ -1,4 +1,5 @@
 // @archon-test-isolated
+import * as distribution from '@archon/paths/distribution';
 import { mock, describe, test, expect, beforeEach } from 'bun:test';
 import { createMockQuery, createQueryResult, mockPostgresDialect } from '../test/mocks/database';
 import { createMockLogger } from '../test/mocks/logger';
@@ -7,6 +8,7 @@ process.env.TOKEN_ENCRYPTION_KEY = 'a'.repeat(64);
 
 const mockLogger = createMockLogger();
 mock.module('@archon/paths', () => ({
+  ...distribution,
   createLogger: mock(() => mockLogger),
   getCredentialKeyPath: mock(() => '/mock/.archon/credential-key'),
 }));

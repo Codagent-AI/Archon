@@ -1,4 +1,5 @@
 // @archon-test-isolated
+import { FORK_REPO } from '@archon/paths/distribution';
 import { afterEach, expect, mock, spyOn, test } from 'bun:test';
 import * as paths from '@archon/paths';
 import type { PluginEnvironment } from './plugin-common';
@@ -20,8 +21,8 @@ afterEach(() => {
 test('installs each requested first-party provider pinned to this CLI version', async () => {
   expect(await providerCommand('add', ['codex', 'pi'], env)).toBe(0);
   expect(replacePlugin.mock.calls).toEqual([
-    ['coleam00/Archon/plugins/provider-codex@v0.13.0', env],
-    ['coleam00/Archon/plugins/provider-pi@v0.13.0', env],
+    [`${FORK_REPO}/plugins/provider-codex@v0.13.0`, env],
+    [`${FORK_REPO}/plugins/provider-pi@v0.13.0`, env],
   ]);
 });
 test('invalid ids and command arity fail before any installation', async () => {

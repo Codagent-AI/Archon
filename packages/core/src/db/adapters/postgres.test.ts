@@ -1,4 +1,5 @@
 // @archon-test-isolated
+import * as distribution from '@archon/paths/distribution';
 import { describe, test, expect, mock, beforeEach } from 'bun:test';
 
 // ---- pg mock setup --------------------------------------------------------
@@ -42,6 +43,7 @@ mock.module('pg', () => ({
 
 // ---- also mock @archon/paths so logger calls don't blow up ----------------
 mock.module('@archon/paths', () => ({
+  ...distribution,
   createLogger: () => ({
     info: () => {},
     warn: () => {},

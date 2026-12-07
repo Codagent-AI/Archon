@@ -1,4 +1,5 @@
 // @archon-test-isolated
+import * as distribution from '@archon/paths/distribution';
 import { describe, test, expect, mock, beforeEach } from 'bun:test';
 import { join } from 'path';
 
@@ -35,6 +36,7 @@ const mockLogger = {
 let mockHomeScriptsPath = '/home/scripts';
 let mockHomeWorkflowsPath = '/home/workflows';
 mock.module('@archon/paths', () => ({
+  ...distribution,
   createLogger: mock(() => mockLogger),
   getArchonHome: mock(() => '/home'),
   getBundledWorkflowsPath: mock(() => '/app/workflows'),

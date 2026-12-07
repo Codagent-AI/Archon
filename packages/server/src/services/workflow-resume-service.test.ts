@@ -1,3 +1,4 @@
+import * as distribution from '@archon/paths/distribution';
 import { beforeEach, describe, expect, mock, test } from 'bun:test';
 import { testRunOwnerLease } from '@archon/workflows/store-conformance';
 import { captureLogLines } from '@archon/paths/test-utils';
@@ -97,6 +98,7 @@ mock.module('@archon/core/db/conversations', () => ({
   getConversationById: mockGetConversationById,
 }));
 mock.module('@archon/paths', () => ({
+  ...distribution,
   createLogger: () => ({
     debug: mock(() => undefined),
     info: mock(() => undefined),

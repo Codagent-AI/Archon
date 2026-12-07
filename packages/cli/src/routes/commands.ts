@@ -294,9 +294,9 @@ export async function runHold({
   );
 }
 
-export async function runVersion(): Promise<number> {
+export async function runVersion({ json }: CliRouteContext): Promise<number> {
   const { versionCommand } = await import('../commands/version');
-  await versionCommand();
+  await versionCommand(json);
   return 0;
 }
 

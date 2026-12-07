@@ -6,7 +6,7 @@
  * - ARCHON_TELEMETRY_DISABLED=1
  * - DO_NOT_TRACK=1
  * - CI=true
- * - POSTHOG_API_KEY=off | 0 | false | disabled | '' (or whitespace-only)
+ * - POSTHOG_API_KEY is unset, or set to off | 0 | false | disabled | '' (or whitespace-only)
  */
 import { randomUUID } from 'crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
@@ -14,13 +14,6 @@ import { join } from 'path';
 import { getArchonHome } from './home-paths';
 import { createLogger } from './logger';
 
-/**
- * Embedded write-only PostHog project key. Safe to ship in source: `phc_*`
- * keys can only write events, never read data. Override with POSTHOG_API_KEY
- * for self-hosted PostHog or a different project, or set it to `off` / `0` /
- * `false` / `disabled` / empty string to opt out entirely.
- */
-const EMBEDDED_POSTHOG_API_KEY = 'phc_rR7oacut9mm4upGRbuoMptnyjRium34TTbbqobiQYS7x';
 const DEFAULT_POSTHOG_HOST = 'https://us.i.posthog.com';
 
 /**
@@ -51,13 +44,13 @@ const KEY_OFF_VALUES = new Set(['', 'off', '0', 'false', 'disabled']);
 /**
  * Resolve the effective PostHog API key.
  *
- * - Unset env var → embedded default
+ * - Unset env var → no key
  * - Env var set to a recognized "off" sentinel → `null` (caller treats as opt-out)
  * - Env var set to anything else → that value (self-hosted / alternate project)
  */
 export function getApiKey(): string | null {
   const env = process.env.POSTHOG_API_KEY;
-  if (env === undefined) return EMBEDDED_POSTHOG_API_KEY;
+  if (env === undefined) return null;
   const trimmed = env.trim();
   if (KEY_OFF_VALUES.has(trimmed.toLowerCase())) return null;
   return trimmed;
@@ -72,7 +65,8 @@ export type TelemetryDisabledReason =
   | 'ARCHON_TELEMETRY_DISABLED'
   | 'DO_NOT_TRACK'
   | 'CI'
-  | 'POSTHOG_API_KEY';
+  | 'POSTHOG_API_KEY'
+  | 'NO_POSTHOG_API_KEY';
 
 interface TelemetryStatusBase {
   /** Stable anonymous install UUID (always populated, even when disabled). */
@@ -90,14 +84,12 @@ export type TelemetryStatus =
   | (TelemetryStatusBase & {
       enabled: true;
       disabledReason: null;
-      /** Whether the active API key is the embedded default or a user override. */
-      keySource: 'embedded' | 'env';
+      keySource: 'env';
     })
   | (TelemetryStatusBase & {
       enabled: false;
       disabledReason: TelemetryDisabledReason;
-      /** `'none'` means POSTHOG_API_KEY was set to an opt-out value. */
-      keySource: 'embedded' | 'env' | 'none';
+      keySource: 'env' | 'none';
     });
 
 /**
@@ -112,6 +104,7 @@ function resolveDisabledReason(): TelemetryDisabledReason | null {
   // Matched case-insensitively because AppVeyor sets `CI=True`; `CI=1` is left
   // alone (rare, and we keep the match narrow to "true").
   if (process.env.CI?.toLowerCase() === 'true') return 'CI';
+  if (process.env.POSTHOG_API_KEY === undefined) return 'NO_POSTHOG_API_KEY';
   if (getApiKey() === null) return 'POSTHOG_API_KEY';
   return null;
 }
@@ -133,27 +126,23 @@ export function isTelemetryDisabled(): boolean {
 export function getTelemetryStatus(): TelemetryStatus {
   const reason = resolveDisabledReason();
   const host = getHost();
-  const envKeySet = process.env.POSTHOG_API_KEY !== undefined;
   if (reason === null) {
-    // Enabled: a usable key exists, so keySource is embedded or env (never none).
     return {
       enabled: true,
       disabledReason: null,
       distinctId: getTelemetryId(),
       host,
-      keySource: envKeySet ? 'env' : 'embedded',
+      keySource: 'env',
     };
   }
   // Disabled: read the install UUID without creating it, so inspecting status
   // while opted out never materializes a telemetry-id file the user didn't ask for.
-  const keySource: 'embedded' | 'env' | 'none' =
-    getApiKey() === null ? 'none' : envKeySet ? 'env' : 'embedded';
   return {
     enabled: false,
     disabledReason: reason,
     distinctId: peekTelemetryId(),
     host,
-    keySource,
+    keySource: getApiKey() === null ? 'none' : 'env',
   };
 }
 

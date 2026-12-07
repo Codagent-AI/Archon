@@ -1,4 +1,4 @@
-export const FIRST_PARTY_PLUGIN_REPO = 'coleam00/Archon';
+import { FORK_REPO } from '@archon/paths/distribution';
 
 /**
  * The shared distribution contract for Archon plugins: the author-owned
@@ -18,7 +18,7 @@ import { releaseAsset } from '@archon/paths/release-asset';
 import { providerPluginDescriptorSchema } from '@archon/provider-contract/plugin/wire';
 
 export function maintainedProviderPluginId(id: (typeof MAINTAINED_PROVIDER_IDS)[number]): string {
-  return `${FIRST_PARTY_PLUGIN_REPO}/plugins/provider-${id}`;
+  return `${FORK_REPO}/plugins/provider-${id}`;
 }
 
 export function isMaintainedProviderPlugin(

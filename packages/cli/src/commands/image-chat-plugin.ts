@@ -1,4 +1,5 @@
 import { SLACK_PLUGIN } from '@archon/adapters/retired-adapters';
+import { UPSTREAM_REPO } from '@archon/paths/distribution';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -15,7 +16,8 @@ import { installBinaryPlugin } from './plugin-binary';
 import { parsePluginRef } from './plugin-source';
 import { withPluginMutationLock } from './plugin-mutation-lock';
 
-export const IMAGE_SLACK_PLUGIN = SLACK_PLUGIN.installSource;
+// The inherited Docker image pins a stock release and commit in its Dockerfile.
+export const IMAGE_SLACK_PLUGIN = `${UPSTREAM_REPO}/plugins/chat-slack`;
 
 export async function provisionImageSlack(
   bundleDir: string,

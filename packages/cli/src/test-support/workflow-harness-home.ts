@@ -1,4 +1,5 @@
 /** The test ARCHON_HOME each test gets, and the `@archon/paths` fake that resolves it. */
+import * as distribution from '@archon/paths/distribution';
 import { beforeAll, beforeEach, afterEach, mock } from 'bun:test';
 import { mkdtempSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -72,6 +73,7 @@ export const mockCanonicalizeProjectPath = mock(async (path: string) => path);
 
 // Mock @archon/paths (createLogger moved here from @archon/core)
 mock.module('@archon/paths', () => ({
+  ...distribution,
   canonicalizeProjectPath: mockCanonicalizeProjectPath,
   captureApprovalResolved: () => undefined,
   createLogger: mock(() => mockLogger),

@@ -1,4 +1,5 @@
 // @archon-test-isolated
+import * as distribution from '@archon/paths/distribution';
 import { describe, it, expect, beforeEach, afterEach, mock, jest } from 'bun:test';
 import { mkdir, rm, readFile, readdir, chmod } from 'fs/promises';
 import { join } from 'path';
@@ -20,6 +21,7 @@ const mockLogger = {
   level: 'info',
 };
 mock.module('@archon/paths', () => ({
+  ...distribution,
   createLogger: mock(() => mockLogger),
 }));
 

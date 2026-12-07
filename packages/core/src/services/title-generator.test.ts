@@ -1,4 +1,5 @@
 // @archon-test-isolated
+import * as distribution from '@archon/paths/distribution';
 import { mock, describe, test, expect, beforeEach, type Mock } from 'bun:test';
 import { createMockLogger } from '../test/mocks/logger';
 import { captureStubLogOutput } from '@archon/paths/test-utils';
@@ -8,6 +9,7 @@ import type { MessageChunk, SendQueryOptions } from '@archon/providers/types';
 
 const mockLogger = createMockLogger();
 mock.module('@archon/paths', () => ({
+  ...distribution,
   createLogger: mock(() => mockLogger),
 }));
 

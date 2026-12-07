@@ -1,4 +1,5 @@
 // Each consumer runs in a separate test group: these SDK mocks and Pi caches are process-wide.
+import * as distribution from '@archon/paths/distribution';
 import { PI_PROVIDER_ENV_VARS } from './pi-vendor-map.generated';
 import { beforeEach, mock } from 'bun:test';
 import type {
@@ -15,6 +16,7 @@ import { resetReloadedExtensionLoaderCache } from './resource-loader';
 
 export const mockLogger = createMockLogger();
 mock.module('@archon/paths', () => ({
+  ...distribution,
   BUNDLED_VERSION: 'test',
   createLogger: mock(() => mockLogger),
 }));

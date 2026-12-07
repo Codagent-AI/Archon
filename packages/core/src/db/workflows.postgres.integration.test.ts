@@ -1,4 +1,5 @@
 // @archon-test-isolated
+import * as distribution from '@archon/paths/distribution';
 import { toolCallAttentionContract } from './tool-call-attention.contract';
 /**
  * Integration tests: workflow-run queries that behave differently on a REAL Postgres
@@ -20,6 +21,7 @@ import { describe, test, expect, beforeAll, afterAll, mock } from 'bun:test';
 import type { Pool as PgPool } from 'pg';
 
 mock.module('@archon/paths', () => ({
+  ...distribution,
   BUNDLED_IS_BINARY: false,
   createLogger: () => ({
     info() {},

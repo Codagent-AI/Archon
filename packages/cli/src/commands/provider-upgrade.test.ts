@@ -1,4 +1,5 @@
 // @archon-test-isolated
+import { FORK_REPO } from '@archon/paths/distribution';
 import { afterAll, afterEach, beforeAll, expect, mock, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
@@ -186,16 +187,14 @@ createInterface({ input: process.stdin }).on('line', line => {
     port: 0,
     async fetch(request) {
       const path = decodeURIComponent(new URL(request.url).pathname);
-      const git = await serveFixtureGit(repo, path, ['coleam00/Archon']);
+      const git = await serveFixtureGit(repo, path, [FORK_REPO]);
       if (git) return git;
       for (const provider of MAINTAINED_PROVIDER_IDS) {
         const m = manifest(provider);
-        if (
-          path === `/raw/coleam00/Archon/${commit}/plugins/provider-${provider}/archon-plugin.json`
-        )
+        if (path === `/raw/${FORK_REPO}/${commit}/plugins/provider-${provider}/archon-plugin.json`)
           return Response.json(m);
       }
-      const prefix = `/coleam00/Archon/releases/download/${tag}/`;
+      const prefix = `/${FORK_REPO}/releases/download/${tag}/`;
       if (path.startsWith(prefix)) {
         acquisitions++;
         const assets = MAINTAINED_PROVIDER_IDS.map(provider => ({

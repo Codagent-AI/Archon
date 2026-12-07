@@ -9,11 +9,13 @@
  * and silently falls over with a misleading "not found" error.
  * Config-file pins are also honored before the SDK fallback.
  */
+import * as distribution from '@archon/paths/distribution';
 import { describe, test, expect, mock, beforeEach, afterAll, spyOn } from 'bun:test';
 import { join } from 'node:path';
 import { createMockLogger } from '../test/mocks/logger';
 
 mock.module('@archon/paths', () => ({
+  ...distribution,
   createLogger: mock(() => createMockLogger()),
   BUNDLED_IS_BINARY: false,
 }));

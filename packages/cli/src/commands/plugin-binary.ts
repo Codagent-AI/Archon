@@ -3,6 +3,7 @@
  * release assets, is checked against the release's checksums.txt and lands in the
  * plugins directory beside its receipt.
  */
+import { FORK_REPO, UPSTREAM_REPO } from '@archon/paths/distribution';
 import { createHash } from 'node:crypto';
 import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -172,23 +173,35 @@ export function canUpgradeProvider(
   });
 }
 
-/** Refuse a target another plugin owns, or one that may belong to a plugin whose receipt is broken. */
+function upstreamCounterpart(id: string): string | undefined {
+  const [owner, repo, plugins, name, ...rest] = id.split('/');
+  if (`${owner}/${repo}` === FORK_REPO && plugins === 'plugins' && name && rest.length === 0) {
+    return `${UPSTREAM_REPO}/plugins/${name}`;
+  }
+  return undefined;
+}
+
+/** Resolve a stock install we can replace, or refuse another owner's target. */
 async function assertTargetClaimable(
   ref: PluginRef,
   fileName: string,
   target: string,
   receipts: readonly PluginReceipt[],
   broken: readonly BrokenReceipt[]
-): Promise<void> {
-  const owner = receipts.find(
+): Promise<PluginReceipt | undefined> {
+  const upstreamId = upstreamCounterpart(ref.id);
+  const owners = receipts.filter(
     receipt => isBinaryReceipt(receipt) && receipt.files.some(f => f.path === fileName)
   );
-  if (owner && owner.id !== ref.id) {
+  const competingOwner = owners.find(owner => owner.id !== ref.id && owner.id !== upstreamId);
+  if (competingOwner) {
     throw new Error(
-      `${target} belongs to ${owner.id}. Remove it first: archon plugin remove ${owner.id}`
+      `${target} belongs to ${competingOwner.id}. Remove it first: archon plugin remove ${competingOwner.id}`
     );
   }
-  if (owner || !(await pathExists(target))) return;
+  if (owners.length || !(await pathExists(target))) {
+    return owners.find(owner => owner.id === upstreamId);
+  }
   if (canUpgradeProvider(ref.id, fileName, broken)) {
     const competingOwner = receipts.find(
       receipt =>
@@ -201,7 +214,7 @@ async function assertTargetClaimable(
         `${target} belongs to ${competingOwner.id}. Remove it first: archon plugin remove ${competingOwner.id}`
       );
     }
-    return;
+    return undefined;
   }
   // Preserve sole broken-self repair when no other receipt could own the target.
   // The target is inside pluginsDir: executable names cannot contain separators.
@@ -216,6 +229,7 @@ async function assertTargetClaimable(
       `${target} exists but was not installed by archon plugin. Move or delete it, then retry.`
     );
   }
+  return undefined;
 }
 
 /** The artifact's sha256, once it matches the digest its source published. */
@@ -270,7 +284,7 @@ export async function installBinaryPlugin(
   const platform = env.platform ?? process.platform;
   const fileName = `${manifest.executable}${platform === 'win32' ? '.exe' : ''}`;
   const target = join(env.pluginsDir, fileName);
-  await assertTargetClaimable(ref, fileName, target, receipts, broken);
+  const upstream = await assertTargetClaimable(ref, fileName, target, receipts, broken);
 
   const artifact = await acquire();
   const digest = verifiedDigest(artifact);
@@ -285,7 +299,7 @@ export async function installBinaryPlugin(
     const descriptor = await inspectStagedBinary(
       stagedBinary,
       manifest,
-      receipts,
+      receipts.filter(receipt => receipt !== upstream),
       ref.id,
       env.archonVersion
     );
@@ -308,10 +322,14 @@ export async function installBinaryPlugin(
       receiptFile,
       stagedBinary,
       target,
-      previousFiles:
-        previous && isBinaryReceipt(previous)
-          ? previous.files.map(file => join(env.pluginsDir, file.path))
-          : [],
+      previousFiles: [
+        ...[previous, upstream].flatMap(receipt =>
+          receipt && isBinaryReceipt(receipt)
+            ? receipt.files.map(file => join(env.pluginsDir, file.path))
+            : []
+        ),
+        ...(upstream ? [receiptPath(env.pluginsDir, upstream.id)] : []),
+      ],
     });
   } catch (error) {
     // Cleanup runs only on failure: success renamed both staged files away.

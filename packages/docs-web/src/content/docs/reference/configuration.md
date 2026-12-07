@@ -846,7 +846,7 @@ Workflow runs and direct-chat turns both report optional `cache_read_tokens`, `c
 | `ARCHON_TELEMETRY_DISABLED` | Set to `1` to disable anonymous telemetry | -- |
 | `DO_NOT_TRACK` | Set to `1` to disable telemetry (de facto standard honored by Astro, Bun, Prisma, etc.) | -- |
 | `CI` | When set to `true` (case-insensitive), telemetry is auto-disabled so fork CI runs don't send events | -- |
-| `POSTHOG_API_KEY` | Set to `off` / `0` / `false` / `disabled` / empty to disable; set to a `phc_*` key to use a custom PostHog project | Built-in key |
+| `POSTHOG_API_KEY` | Set a `phc_*` key to enable telemetry for your PostHog project. Use `off`, `0`, `false`, `disabled`, or an empty value to disable it | Unset (telemetry off) |
 | `POSTHOG_HOST` | Custom PostHog instance URL (first failure on a custom host logs at `warn`) | `https://us.i.posthog.com` |
 
 ### `.env` File Locations

@@ -4,6 +4,7 @@
  * Import it after the module under test. A module mock replaces the exports of a module
  * that is already loaded, but a `const` export of one loaded later keeps its real value.
  */
+import * as distribution from '@archon/paths/distribution';
 import { setPlatformPolicies } from '../../platforms/registry';
 import { mock } from 'bun:test';
 import {
@@ -164,6 +165,7 @@ export function makeContainerEnvironment(
 
 export const mockLogger = createMockLogger();
 mock.module('@archon/paths', () => ({
+  ...distribution,
   createLogger: mock(() => mockLogger),
 }));
 

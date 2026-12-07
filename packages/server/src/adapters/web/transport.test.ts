@@ -1,3 +1,4 @@
+import * as distribution from '@archon/paths/distribution';
 import { describe, test, expect, mock, beforeEach, spyOn, jest } from 'bun:test';
 
 // Mock logger before importing transport
@@ -17,6 +18,7 @@ const mockLogger = {
 };
 
 mock.module('@archon/paths', () => ({
+  ...distribution,
   createLogger: mock(() => mockLogger),
 }));
 

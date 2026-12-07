@@ -1,4 +1,5 @@
 // @archon-test-isolated
+import { FORK_REPO } from '@archon/paths/distribution';
 import { PROVIDER_PLUGIN_PROTOCOL } from '@archon/provider-contract/plugin/wire';
 import {
   createReleaseRepo,
@@ -100,15 +101,15 @@ beforeAll(async () => {
           status: 302,
           headers: { location: '/owner/repo/releases/tag/v1' },
         });
-      const gitResponse = await serveFixtureGit(repo, path, ['owner/repo', 'coleam00/Archon']);
+      const gitResponse = await serveFixtureGit(repo, path, ['owner/repo', FORK_REPO]);
       if (gitResponse) return gitResponse;
       const raw =
-        /^\/raw\/(?:owner\/repo|coleam00\/Archon)\/([a-f0-9]{40})(?:\/alternate|\/plugins\/provider-codex)?\/archon-plugin.json$/.exec(
+        /^\/raw\/(?:owner\/repo|Codagent-AI\/Archon)\/([a-f0-9]{40})(?:\/alternate|\/plugins\/provider-codex)?\/archon-plugin.json$/.exec(
           path
         );
       if (raw) return Response.json(manifests.get(raw[1]));
       const release =
-        /^\/(?:owner\/repo|coleam00\/Archon)\/releases\/download\/([^/]+)\/(.+)$/.exec(path);
+        /^\/(?:owner\/repo|Codagent-AI\/Archon)\/releases\/download\/([^/]+)\/(.+)$/.exec(path);
       const bytes = release && assets.get(release[1]);
       if (release && bytes) {
         const manifest = manifests.get(commits.get(release[1]) ?? '');
@@ -339,7 +340,7 @@ integration(
       },
       {
         descriptor: { ...descriptor, id: 'claude' },
-        error: 'installs only from coleam00/Archon/plugins/provider-claude',
+        error: `installs only from ${FORK_REPO}/plugins/provider-claude`,
       },
       {
         descriptor: { ...descriptor, credentials: { kind: 'dynamic' } },
@@ -645,7 +646,7 @@ integration(
         configSchema: { type: 'object' },
       });
       await writeFile(descriptorFile, JSON.stringify(fixtureDescriptor));
-      const ref = 'coleam00/Archon/plugins/provider-codex@invalid';
+      const ref = `${FORK_REPO}/plugins/provider-codex@invalid`;
       const failure: unknown = await replacePlugin(ref, env).catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(Error);
       expect(failure).toHaveProperty(

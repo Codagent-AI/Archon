@@ -3,9 +3,11 @@
  * SQLite timestamp ties must follow insertion order, including at a LIMIT boundary.
  * Isolated because the connection mock uses a real in-memory adapter.
  */
+import * as distribution from '@archon/paths/distribution';
 import { afterAll, describe, test, expect, mock } from 'bun:test';
 
 mock.module('@archon/paths', () => ({
+  ...distribution,
   createLogger: () => ({
     info() {},
     warn() {},

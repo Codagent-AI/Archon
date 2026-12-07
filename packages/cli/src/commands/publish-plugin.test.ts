@@ -132,6 +132,21 @@ test('successful same-name update replaces receipt and executable without leftov
   expect((await real.readdir(data.root)).sort()).toEqual(['binary', 'receipt.json']);
 });
 
+test('failure retiring a stock receipt restores its executable and receipt', async () => {
+  const data = await fixture(true, false);
+  const stockReceipt = join(data.root, 'stock-receipt.json');
+  await real.rename(data.receiptFile, stockReceipt);
+  fail = (op, path) => op === 'rm' && path === stockReceipt;
+
+  await expect(
+    publishPlugin({ ...data, previousFiles: [data.target, stockReceipt] })
+  ).rejects.toThrow('previous install restored');
+  expect(await Bun.file(data.target).text()).toBe('old binary');
+  expect(await Bun.file(stockReceipt).text()).toBe('old receipt');
+  expect(await Bun.file(data.receiptFile).exists()).toBe(false);
+  expect((await real.readdir(data.root)).filter(isBackup)).toEqual([]);
+});
+
 test('rollback failure reports recovery paths and preserves the usable backup', async () => {
   const data = await fixture(true, false);
   fail = (op, path) =>

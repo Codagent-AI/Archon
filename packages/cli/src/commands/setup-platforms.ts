@@ -1,3 +1,4 @@
+import { FORK_REPO } from '@archon/paths/distribution';
 /**
  * The chat-adapter step of `archon setup`: choosing platforms and collecting
  * Slack credentials and the bot display name.
@@ -42,7 +43,7 @@ export async function collectSlackConfig(): Promise<SlackConfig> {
       '   - Copy the Bot User OAuth Token (xoxb-...)\n' +
       '6. Invite bot to your channel: /invite @YourBotName\n' +
       '7. Install the Slack plugin, then restart the server:\n' +
-      '   archon plugin add coleam00/Archon/plugins/chat-slack\n\n' +
+      `   archon plugin add ${FORK_REPO}/plugins/chat-slack\n\n` +
       'Get your user ID: Click profile -> ... -> Copy member ID',
     'Slack Setup'
   );

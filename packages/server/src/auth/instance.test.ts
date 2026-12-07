@@ -1,3 +1,4 @@
+import * as distribution from '@archon/paths/distribution';
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 
 interface SignupUser {
@@ -66,7 +67,8 @@ mock.module('better-auth/api', (): { APIError: typeof FakeAPIError } => ({
   APIError: FakeAPIError,
 }));
 mock.module('pg', (): { Pool: typeof FakePool } => ({ Pool: FakePool }));
-mock.module('@archon/paths', (): { createLogger: () => FakeLogger } => ({
+mock.module('@archon/paths', (): typeof distribution & { createLogger: () => FakeLogger } => ({
+  ...distribution,
   createLogger: (): FakeLogger => ({
     info: mock((): undefined => undefined),
     error: mock((): undefined => undefined),

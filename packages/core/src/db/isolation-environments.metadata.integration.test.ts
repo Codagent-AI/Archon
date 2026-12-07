@@ -17,11 +17,13 @@
  * ./connection with a real adapter, conflicting with isolation-environments.test.ts's
  * fake.
  */
+import * as distribution from '@archon/paths/distribution';
 import { describe, test, expect, mock } from 'bun:test';
 import { sameWorktreeRegistration } from '@archon/isolation/types';
 import { toBranchName } from '@archon/git';
 
 mock.module('@archon/paths', () => ({
+  ...distribution,
   createLogger: () => ({
     info() {},
     warn() {},

@@ -25,6 +25,7 @@ function formatStatus(status: TelemetryStatus): string {
       ARCHON_TELEMETRY_DISABLED: 'ARCHON_TELEMETRY_DISABLED=1 is set',
       DO_NOT_TRACK: 'DO_NOT_TRACK=1 is set',
       CI: 'CI=true detected (auto-disabled in CI environments)',
+      NO_POSTHOG_API_KEY: 'No POSTHOG_API_KEY configured',
       POSTHOG_API_KEY: 'POSTHOG_API_KEY is set to an opt-out value (off/0/false/disabled/empty)',
     };
     lines.push(`Reason:      ${explanation[status.disabledReason]}`);
@@ -45,6 +46,12 @@ export function telemetryStatusCommand(): number {
 }
 
 export function telemetryResetCommand(): number {
+  if (process.env.POSTHOG_API_KEY === undefined) {
+    console.error(
+      'Error: no POSTHOG_API_KEY configured. Set it to off to reset the ID without sending telemetry.'
+    );
+    return 1;
+  }
   try {
     const newId = resetTelemetryId();
     console.log(`Rotated install UUID. New ID: ${newId}`);

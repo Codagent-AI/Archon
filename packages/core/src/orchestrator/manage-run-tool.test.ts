@@ -1,4 +1,5 @@
 // @archon-test-isolated
+import * as distribution from '@archon/paths/distribution';
 import type { RunActor } from '../operations/run-authorization';
 import { describe, test, expect, mock, beforeEach } from 'bun:test';
 import type { DashboardWorkflowRun } from '@archon/workflows/schemas/workflow-run-listing';
@@ -150,6 +151,7 @@ const mockLogger = {
   trace: mock(() => undefined),
 };
 mock.module('@archon/paths', () => ({
+  ...distribution,
   captureApprovalResolved: () => undefined,
   createLogger: mock(() => mockLogger),
 }));

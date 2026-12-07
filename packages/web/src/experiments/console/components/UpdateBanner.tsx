@@ -42,7 +42,7 @@ export function UpdateBanner(): ReactElement | null {
       </span>
       <a
         className="text-accent underline"
-        href="https://archon.diy/getting-started/updating/"
+        href="https://github.com/Codagent-AI/Archon/releases/latest"
         target="_blank"
         rel="noreferrer"
       >

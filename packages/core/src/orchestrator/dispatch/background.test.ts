@@ -1,4 +1,5 @@
 // @archon-test-isolated
+import * as distribution from '@archon/paths/distribution';
 import { makeRun } from '../../test/orchestrator-agent-fixtures';
 import { testRunOwnerLease } from '@archon/workflows/store-conformance';
 import type * as WorkflowRunSource from '@archon/workflows/run-source';
@@ -61,6 +62,7 @@ import {
 
 const mockLogger = createMockLogger();
 mock.module('@archon/paths', () => ({
+  ...distribution,
   captureApprovalResolved: () => undefined,
   createLogger: mock(() => mockLogger),
   getArchonWorkspacesPath: mock(() => '/home/test/.archon/workspaces'),

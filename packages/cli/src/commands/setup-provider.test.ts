@@ -1,4 +1,5 @@
 // @archon-test-isolated
+import { FORK_REPO } from '@archon/paths/distribution';
 import { expect, mock, spyOn, test } from 'bun:test';
 import * as paths from '@archon/paths';
 import * as prompts from '@clack/prompts';
@@ -49,7 +50,7 @@ for await (const line of console) {
         port: 0,
         async fetch(request) {
           const path = decodeURIComponent(new URL(request.url).pathname);
-          const git = await serveFixtureGit(repo, path, ['coleam00/Archon']);
+          const git = await serveFixtureGit(repo, path, [FORK_REPO]);
           if (git) return git;
           if (path.endsWith('/plugins/provider-codex/archon-plugin.json')) {
             return Response.json({
@@ -91,7 +92,7 @@ for await (const line of console) {
       expect(config.defaultAssistant).toBe('codex');
       const pluginsDir = paths.getPluginsPath();
       expect(await readReceipts(pluginsDir)).toMatchObject([
-        { id: 'coleam00/Archon/plugins/provider-codex', tag, descriptor: { id: 'codex' } },
+        { id: `${FORK_REPO}/plugins/provider-codex`, tag, descriptor: { id: 'codex' } },
       ]);
       expect(
         (await loadProviderPlugins(pluginsDir, { maintained: 'installed' })).map(

@@ -1,4 +1,5 @@
 // @archon-test-isolated
+import * as distribution from '@archon/paths/distribution';
 import { beforeEach, describe, expect, mock, test } from 'bun:test';
 import { createMockQuery, createQueryResult, mockPostgresDialect } from '../test/mocks/database';
 
@@ -10,6 +11,7 @@ mock.module('./connection', () => ({
 }));
 
 mock.module('@archon/paths', () => ({
+  ...distribution,
   createLogger: mock(() => ({
     info: mock(() => {}),
     warn: mock(() => {}),

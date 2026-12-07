@@ -8,6 +8,7 @@
  *   to avoid process-global mock.module pollution that would break git.test.ts
  * - Lazy logger pattern means @archon/paths mock must be set up before the module import
  */
+import * as distribution from '@archon/paths/distribution';
 import { describe, test, expect, mock, beforeEach, afterAll, afterEach, spyOn } from 'bun:test';
 import { join, resolve } from 'path';
 import { execFileSync } from 'node:child_process';
@@ -107,6 +108,7 @@ const mockLogger = createMockLogger();
 let managedSourceOverride: string | undefined;
 
 mock.module('@archon/paths', () => ({
+  ...distribution,
   createLogger: mock(() => mockLogger),
   expandTilde: mock((p: string) => p.replace(/^~/, '/home/test')),
   // Mirrors the real canonicalizer's contract (resolve, then realpath, falling

@@ -1,3 +1,4 @@
+import * as distribution from '@archon/paths/distribution';
 import {
   ActiveContainerEnvironmentsError,
   ActiveWorktreeEnvironmentsError,
@@ -160,6 +161,7 @@ mock.module('@archon/core', () => ({
 }));
 
 mock.module('@archon/paths', () => ({
+  ...distribution,
   isInsideArchonWorkspaces: (path: string) => insidePath(workspacesRoot, path),
   canonicalizeProjectPath: async (path: string) => path,
   createLogger: () => ({

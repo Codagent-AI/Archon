@@ -1,4 +1,5 @@
 // @archon-test-isolated
+import { FORK_REPO } from '@archon/paths/distribution';
 import * as paths from '@archon/paths';
 import { clearRegistry, providerRegistry } from '@archon/providers';
 import { requireProvider } from '@archon/provider-contract';
@@ -129,7 +130,7 @@ afterEach(() => clearRegistry());
 
 test('stale first-party providers are unavailable with the versioned install command', async () => {
   const dir = tempRoot(await mkdtemp(join(tmpdir(), 'provider-stale-')));
-  const firstPartyId = 'coleam00/Archon/plugins/provider-claude';
+  const firstPartyId = `${FORK_REPO}/plugins/provider-claude`;
   const file = receiptPath(dir, firstPartyId);
   await mkdir(dirname(file), { recursive: true });
   await writeFile(

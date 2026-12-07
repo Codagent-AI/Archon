@@ -12,7 +12,7 @@ import type { WORKFLOW_SOURCES } from './workflow-source';
 
 /**
  * Bumped when the captured property set changes (documented in README). 7 is
- * skipped: a fork shipping this embedded key already sends it.
+ * skipped because it was already used by another distribution.
  */
 export const TELEMETRY_SCHEMA_VERSION = 14;
 

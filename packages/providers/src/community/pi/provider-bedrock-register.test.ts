@@ -12,6 +12,7 @@
  * once across concurrent and repeated calls, and a registrar failure is
  * swallowed with a WARN so non-Bedrock Pi backends stay unaffected.
  */
+import * as distribution from '@archon/paths/distribution';
 import { afterEach, expect, mock, test } from 'bun:test';
 
 import { createMockLogger } from '../../test/mocks/logger';
@@ -20,6 +21,7 @@ import { createMockLogger } from '../../test/mocks/logger';
 // module load stays quiet.
 const mockLogger = createMockLogger();
 mock.module('@archon/paths', () => ({
+  ...distribution,
   createLogger: mock(() => mockLogger),
 }));
 

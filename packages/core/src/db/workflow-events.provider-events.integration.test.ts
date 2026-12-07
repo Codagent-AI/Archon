@@ -7,10 +7,12 @@
  * Runs in its own `bun test` invocation (declared by @archon-test-isolated) — it mock.module's
  * ./connection with a real adapter, conflicting with other db tests' fakes.
  */
+import * as distribution from '@archon/paths/distribution';
 import { describe, mock } from 'bun:test';
 import { providerEventReaderContract } from './provider-events.reader-contract';
 
 mock.module('@archon/paths', () => ({
+  ...distribution,
   createLogger: () => ({
     info() {},
     warn() {},

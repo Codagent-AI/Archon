@@ -1,4 +1,5 @@
 // @archon-test-isolated
+import * as distribution from '@archon/paths/distribution';
 import { describe, it, expect, mock, beforeEach } from 'bun:test';
 
 // --- Mock logger (MUST come before imports of modules under test) ---
@@ -19,6 +20,7 @@ const mockLogger = {
   level: 'info',
 };
 mock.module('@archon/paths', () => ({
+  ...distribution,
   createLogger: mock(() => mockLogger),
 }));
 

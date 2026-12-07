@@ -10,6 +10,7 @@
     "./cli-command": "./src/cli-command.ts",
     "./workflow-scope": "./src/workflow-scope.ts",
     "./workflow-source": "./src/workflow-source.ts",
+    "./distribution": "./src/distribution.ts",
     "./release-asset": "./src/release-asset.ts",
     "./server-launch": "./src/server-launch.ts",
     "./source-tree-paths": "./src/source-tree-paths.ts",

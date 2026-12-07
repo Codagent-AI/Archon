@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, spyOn } from 'bun:test';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import * as paths from '@archon/paths';
 import {
   telemetryWorkflowNoMatchCommand,
@@ -48,7 +48,7 @@ describe('telemetryStatusCommand', () => {
     delete process.env.ARCHON_TELEMETRY_DISABLED;
     delete process.env.DO_NOT_TRACK;
     delete process.env.CI;
-    delete process.env.POSTHOG_API_KEY;
+    process.env.POSTHOG_API_KEY = 'phc_test';
     expect(telemetryStatusCommand()).toBe(0);
     const out = output();
     expect(out).toContain('Telemetry:   enabled');
@@ -91,6 +91,7 @@ describe('telemetryResetCommand', () => {
     for (const k of ENV_VARS) saved[k] = process.env[k];
     tmpHome = mkdtempSync(join(tmpdir(), 'archon-cli-telemetry-reset-'));
     process.env.ARCHON_HOME = tmpHome;
+    process.env.POSTHOG_API_KEY = 'off';
   });
 
   afterEach(() => {
@@ -99,6 +100,18 @@ describe('telemetryResetCommand', () => {
       else process.env[k] = saved[k];
     }
     rmSync(tmpHome, { recursive: true, force: true });
+  });
+
+  it('refuses to write a telemetry ID when the key is unset', () => {
+    delete process.env.POSTHOG_API_KEY;
+    const error = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(telemetryResetCommand()).toBe(1);
+      expect(error.mock.calls.flat().join(' ')).toContain('no POSTHOG_API_KEY configured');
+      expect(existsSync(join(tmpHome, 'telemetry-id'))).toBe(false);
+    } finally {
+      error.mockRestore();
+    }
   });
 
   it('returns 0 and prints the new UUID on success', () => {

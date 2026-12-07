@@ -1,4 +1,5 @@
 // @archon-test-isolated
+import * as distribution from '@archon/paths/distribution';
 import { mock, describe, test, expect, beforeEach } from 'bun:test';
 import type { IPlatformAdapter } from '../types';
 import type { Codebase } from '../types';
@@ -18,6 +19,7 @@ mock.module('@archon/git', () => ({
 const { isPathInside } = await import('@archon/paths/archon-paths');
 
 mock.module('@archon/paths', () => ({
+  ...distribution,
   isInsideArchonWorkspaces: (p: string) => isPathInside('/home/test/.archon/workspaces', p),
   createLogger: () => ({
     warn: mock(() => undefined),

@@ -1,3 +1,4 @@
+import * as distribution from '@archon/paths/distribution';
 import { describe, it, expect, beforeEach, afterEach, spyOn, mock } from 'bun:test';
 
 // ---------------------------------------------------------------------------
@@ -112,7 +113,10 @@ mock.module('@archon/core/db/users', () => ({
   findOrCreateUserByPlatformIdentity: mock(async () => ({ id: 'u1' })),
 }));
 mock.module('./auth', () => ({ resolveCliUserId: () => 'cli-alice' }));
-mock.module('@archon/paths', () => ({ createLogger: noopLogger }));
+mock.module('@archon/paths', () => ({
+  ...distribution,
+  createLogger: noopLogger,
+}));
 
 // @archon/providers is NOT mocked — register the providers exercised by the
 // tier/default commands so isRegisteredProvider() resolves them.

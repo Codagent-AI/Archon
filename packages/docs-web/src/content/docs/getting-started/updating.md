@@ -8,35 +8,25 @@ sidebar:
 ---
 
 Use the same method you used to [install Archon](/getting-started/installation/).
-Read the [release notes](https://github.com/coleam00/Archon/releases) before updating.
+Read the [release notes](https://github.com/Codagent-AI/Archon/releases) before updating.
 Let active workflows finish and stop any running Archon server before replacing
 its executable or source checkout. Restart the server afterward so the console
 and new runs use the updated version.
 
 A release binary checks that each installed provider matches its own version.
-After a Homebrew or quick-installer update, reinstall the providers you use
-(the quick installer asks; Homebrew does not):
+The installer offers to reinstall the providers you use. You can also run:
 
 ```bash
 archon provider add claude codex   # the providers you use
 ```
 
 Until you do, a run that needs one fails before it starts and prints this
-command. `archon doctor` lists each provider's installed version. Docker and
-source installs run providers from source and skip this step.
+command. `archon doctor` lists each provider's installed version. Source installs run providers from source and skip this step.
 
 A release binary also runs the GitHub forge plugin you installed, at the version
-you installed. Update it with `archon plugin update coleam00/Archon/plugins/forge-github`.
-Docker and source installs run the GitHub forge plugin from source too, so it
+you installed. Update it with `archon plugin update Codagent-AI/Archon/plugins/forge-github`.
+Source installs run the GitHub forge plugin from source too, so it
 always matches the checkout.
-
-## Homebrew
-
-```bash
-brew update
-brew upgrade archon
-archon version
-```
 
 ## Quick installer
 
@@ -45,35 +35,9 @@ Re-run the installer to download and replace the executable with the latest rele
 ### macOS / Linux
 
 ```bash
-curl -fsSL https://archon.diy/install | bash
+curl -fsSL https://github.com/Codagent-AI/Archon/releases/latest/download/install.sh | bash
 archon version
 ```
-
-### Windows (PowerShell)
-
-```powershell
-irm https://archon.diy/install.ps1 | iex
-archon version
-```
-
-## Docker
-
-For the [pre-built image](/deployment/docker/#pre-built-image), pull the new
-image and recreate the container from the directory that holds your
-`docker-compose.yml`, then check the version:
-
-```bash
-docker compose pull
-docker compose up -d
-docker compose exec -u appuser app bun run cli version
-```
-
-`docker compose up -d` recreates the app with the new image and keeps the data
-volumes. A plain restart does not change the image.
-
-The repository's Docker Compose deployment builds from source. Follow its
-[update instructions](/deployment/docker/#update), retaining the profiles you
-used for deployment; rebuilding and recreating the app loads the updated source.
 
 ## From source
 
@@ -86,9 +50,6 @@ git status
 Commit or stash your changes before updating. Then follow one of two branches:
 `main` holds releases and is the recommended branch, and `dev` is the working
 development branch.
-
-The commands below use Bash syntax (`&&` and `\` line continuations). On native
-Windows, run them in Git Bash in the same checkout.
 
 ### Follow releases
 

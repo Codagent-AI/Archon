@@ -1,3 +1,4 @@
+import * as distribution from '@archon/paths/distribution';
 import type * as WorkflowRunSource from '@archon/workflows/run-source';
 import { testRunOwnerLease } from '@archon/workflows/store-conformance';
 /** Shared handleMessage mocks and fixtures; importing registers the suites' module mocks. */
@@ -168,6 +169,7 @@ export const mockCaptureApprovalResolved = mock(() => undefined);
 export const { canonicalizeProjectPath, getProjectStoragePaths, resolveProjectStorageKey } =
   await import('@archon/paths');
 mock.module('@archon/paths', () => ({
+  ...distribution,
   BUNDLED_IS_BINARY: false,
   BUNDLED_VERSION: 'test',
   getProjectStoragePaths,

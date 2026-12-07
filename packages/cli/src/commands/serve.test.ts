@@ -150,7 +150,7 @@ describe('downloadWebDist', () => {
     let spawnCalls: number;
 
     try {
-      await downloadWebDist('9.9.9', targetDir, tarballHash);
+      await downloadWebDist('0.18.0+codagent.1', targetDir, tarballHash);
       // Read before restoring — mockRestore() clears the recorded calls.
       spawnCalls = spawnSpy.mock.calls.length;
     } finally {
@@ -162,7 +162,9 @@ describe('downloadWebDist', () => {
     expect(readFileSync(join(targetDir, 'index.html'), 'utf8')).toBe(FIXTURE_INDEX_HTML);
     // Only the tarball is fetched — checksums.txt must NOT be requested.
     expect(fetchSpy).toHaveBeenCalledTimes(1);
-    expect(String(fetchSpy.mock.calls[0]?.[0])).toContain('archon-web.tar.gz');
+    expect(String(fetchSpy.mock.calls[0]?.[0])).toBe(
+      'https://github.com/Codagent-AI/Archon/releases/download/v0.18.0%2Bcodagent.1/archon-web.tar.gz'
+    );
     // Extraction runs in-process: a `tar` child stalled on windows (#2924).
     expect(spawnCalls).toBe(0);
   });
@@ -172,7 +174,7 @@ describe('downloadWebDist', () => {
     const targetDir = join(tmpRoot, 'target-embedded-mismatch');
     const wrongHash = 'c'.repeat(64);
 
-    await expect(downloadWebDist('9.9.9', targetDir, wrongHash)).rejects.toThrow(
+    await expect(downloadWebDist('0.18.0+codagent.1', targetDir, wrongHash)).rejects.toThrow(
       `Checksum mismatch: expected ${wrongHash}, got ${tarballHash}`
     );
     expect(existsSync(targetDir)).toBe(false);
@@ -191,9 +193,9 @@ describe('downloadWebDist', () => {
     fetchSpy.mockImplementation(async () => new Response(notAnArchive));
     const targetDir = join(tmpRoot, 'target-tar-failure');
 
-    await expect(downloadWebDist('9.9.9', targetDir, hasher.digest('hex'))).rejects.toThrow(
-      'Failed to read the web UI archive'
-    );
+    await expect(
+      downloadWebDist('0.18.0+codagent.1', targetDir, hasher.digest('hex'))
+    ).rejects.toThrow('Failed to read the web UI archive');
 
     expect(existsSync(`${targetDir}.tmp`)).toBe(false);
     expect(existsSync(targetDir)).toBe(false);
@@ -208,13 +210,16 @@ describe('downloadWebDist', () => {
     });
     const targetDir = join(tmpRoot, 'target-remote-fallback');
 
-    await downloadWebDist('9.9.9', targetDir, '');
+    await downloadWebDist('0.18.0+codagent.1', targetDir, '');
 
     expect(readFileSync(join(targetDir, 'index.html'), 'utf8')).toBe(FIXTURE_INDEX_HTML);
     // Remote path fetches both checksums.txt and the tarball.
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     const urls = fetchSpy.mock.calls.map((call: Parameters<typeof fetch>) => String(call[0]));
-    expect(urls.some((url: string) => url.includes('checksums.txt'))).toBe(true);
+    expect(urls).toEqual([
+      'https://github.com/Codagent-AI/Archon/releases/download/v0.18.0%2Bcodagent.1/checksums.txt',
+      'https://github.com/Codagent-AI/Archon/releases/download/v0.18.0%2Bcodagent.1/archon-web.tar.gz',
+    ]);
   });
 });
 

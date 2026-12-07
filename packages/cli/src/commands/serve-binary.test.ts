@@ -163,9 +163,9 @@ describe('binary server download and launch', () => {
     );
     const selectedPath = join(binaryRoot, 'server', '1.2.3', selectedAsset);
     fetchSpy.mockImplementation(async () => new Response(serverBytes));
-    await downloadServer('1.2.3', selectedPath, selectedAsset, serverHash);
+    await downloadServer('0.18.0+codagent.1', selectedPath, selectedAsset, serverHash);
     expect(fetchSpy).toHaveBeenCalledWith(
-      `https://github.com/coleam00/Archon/releases/download/v1.2.3/${selectedAsset}`
+      `https://github.com/Codagent-AI/Archon/releases/download/v0.18.0%2Bcodagent.1/${selectedAsset}`
     );
     expect(readFileSync(selectedPath)).toEqual(Buffer.from(serverBytes));
   });

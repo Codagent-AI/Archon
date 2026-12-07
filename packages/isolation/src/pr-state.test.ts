@@ -1,3 +1,4 @@
+import * as distribution from '@archon/paths/distribution';
 import { describe, test, expect, mock } from 'bun:test';
 
 const mockLogger = {
@@ -10,6 +11,7 @@ const mockLogger = {
   child: mock(() => mockLogger),
 };
 mock.module('@archon/paths', () => ({
+  ...distribution,
   createLogger: mock(() => mockLogger),
 }));
 

@@ -468,7 +468,7 @@ Commands:
   telemetry no-match         Record an agent decision that no workflow fits
   validate workflows [name]  Validate workflow definitions and their references
   validate commands [name]   Validate command files
-  version, --version, -V     Show version info (also -v when used alone)
+  version [--json], --version, -V Show version info (also -v when used alone)
   help                       Show this help message
 
 Options:
@@ -512,7 +512,7 @@ Options:
   --spawn                    Open setup wizard in a new terminal window (for setup command)
   --quiet, -q                Log warnings and errors only (the default except for serve)
   --verbose, -v              Show debug-level logs (on stderr; on stdout for serve)
-  --json                     Output machine-readable JSON (list/status/get/artifacts/wait/attention/runs/approve/reject/respond/answer/cancel/pause/abandon/resume, project list/add/config)
+  --json                     Output machine-readable JSON (list/status/get/artifacts/wait/attention/runs/approve/reject/respond/answer/cancel/pause/abandon/resume, project list/add/config, version)
   --events                   For verbose JSON status/get: output raw event rows instead of node summaries
   --occurrence <id>          For 'workflow approve/reject/respond/answer/attention label': refuse the write unless the run is still
                              paused at this occurrence (the 'occurrence' that 'workflow wait --json' reports; required by answer
@@ -571,7 +571,7 @@ Examples:
   archon skill add
   archon skill add /path/to/project
   archon skill add --pack owner/repo
-  archon plugin add coleam00/Archon/plugins/forge-github
+  archon plugin add Codagent-AI/Archon/plugins/forge-github
 
 `;
 
@@ -643,7 +643,7 @@ it('provider and plugin add help exposes the supported commands and plugin examp
   expect(renderHelp('provider', 'add')).toContain('provider add <id...>');
   const plugin = renderHelp('plugin', 'add');
   expect(plugin).toContain('plugin add <owner/repo[/path][@tag]>');
-  expect(plugin).toContain('archon plugin add coleam00/Archon/plugins/forge-github');
+  expect(plugin).toContain('archon plugin add Codagent-AI/Archon/plugins/forge-github');
 });
 
 it('every supported attachment verb has scoped help, with aliases scoped only', () => {

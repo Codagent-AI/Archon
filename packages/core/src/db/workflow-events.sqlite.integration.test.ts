@@ -5,12 +5,14 @@
  * Runs in its own `bun test` invocation (declared by @archon-test-isolated) — it mock.module's
  * ./connection with a real adapter, conflicting with other db tests' fakes.
  */
+import * as distribution from '@archon/paths/distribution';
 import { describe, test, expect, mock } from 'bun:test';
 import type { WorkflowEventRow } from './workflow-events';
 import type { WorkflowEventType } from '@archon/workflows/store';
 import { buildTerminalRecord, getTerminalRecord } from '@archon/workflows/terminal-record';
 
 mock.module('@archon/paths', () => ({
+  ...distribution,
   createLogger: () => ({
     info() {},
     warn() {},

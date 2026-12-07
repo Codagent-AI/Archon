@@ -1,6 +1,7 @@
 /**
  * Tests for CLIAdapter
  */
+import * as distribution from '@archon/paths/distribution';
 import { describe, it, expect, beforeEach, afterEach, spyOn, mock } from 'bun:test';
 
 const recordMessage = mock(
@@ -23,6 +24,7 @@ const mockLogger = {
   }),
 };
 mock.module('@archon/paths', () => ({
+  ...distribution,
   createLogger: mock(() => mockLogger),
 }));
 

@@ -1,3 +1,4 @@
+import * as distribution from '@archon/paths/distribution';
 import { afterEach, expect, test, mock, setSystemTime } from 'bun:test';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -12,6 +13,7 @@ const log = (data: unknown, event: string) => {
   records.push(JSON.stringify({ data, event }));
 };
 mock.module('@archon/paths', () => ({
+  ...distribution,
   createLogger: () => ({ info: log, warn: log, error: log, debug: log }),
 }));
 const { ChatSupervisor } = await import('./supervisor');

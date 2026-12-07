@@ -160,7 +160,7 @@ It uses `@archon/chat-contract` and Slack Bolt, without engine types or database
 Outside Docker, install it from an Archon release that publishes the Slack asset:
 
 ```sh
-archon plugin add coleam00/Archon/plugins/chat-slack
+archon plugin add Codagent-AI/Archon/plugins/chat-slack
 ```
 
 Set `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN` in the server environment, then restart
