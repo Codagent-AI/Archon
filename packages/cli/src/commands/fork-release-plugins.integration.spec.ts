@@ -135,9 +135,9 @@ async function environment() {
   };
 }
 
-integration(
-  'provider add pins the fork tag and replaces the stock receipt and executable',
-  async () => {
+(windows ? test.skip : test).each([undefined, 2, 3])(
+  'provider add pins the fork tag and replaces the stock receipt and executable (old protocol %s)',
+  async oldProtocol => {
     const env = await environment();
     const install = () => captureCommand({}, () => providerCommand('add', ['claude'], env));
     const firstRequest = requested.length;
@@ -152,7 +152,20 @@ integration(
     const stockId = `${UPSTREAM_REPO}/plugins/provider-claude`;
     const stockFile = receiptPath(env.pluginsDir, stockId);
     await mkdir(dirname(stockFile), { recursive: true });
-    await writeFile(stockFile, JSON.stringify({ ...receipt, id: stockId }));
+    if (!('descriptor' in receipt)) throw new Error('Missing test provider descriptor');
+    const stock =
+      oldProtocol === undefined
+        ? receipt
+        : {
+            ...receipt,
+            tag: oldProtocol === 2 ? 'v0.12.0' : 'v0.14.0',
+            descriptor: {
+              ...receipt.descriptor,
+              version: oldProtocol === 2 ? '0.12.0' : '0.14.0',
+              protocol: oldProtocol,
+            },
+          };
+    await writeFile(stockFile, JSON.stringify({ ...stock, id: stockId }));
     await Bun.file(receiptPath(env.pluginsDir, providerId)).delete();
     const target = join(env.pluginsDir, 'archon-provider-claude');
     await writeFile(target, 'stock executable');

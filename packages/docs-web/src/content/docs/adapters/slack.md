@@ -137,13 +137,13 @@ The plugin reads them from the environment the server starts it with. If either 
 
 ## Step 7: Install the Slack Plugin
 
-With the release binary or Homebrew:
+With the release binary:
 
 ```bash
 archon plugin add Codagent-AI/Archon/plugins/chat-slack
 ```
 
-In a source checkout, run `bun run cli plugin add coleam00/Archon/plugins/chat-slack`.
+In a source checkout, run `bun run cli plugin add Codagent-AI/Archon/plugins/chat-slack`.
 
 In Docker, restart the container with its tokens configured. The image-provided release installs offline before the server starts, writes a verified receipt to `/.archon/plugins`, and logs why it was provisioned. No manual install is needed. A valid installed Slack plugin is retained at its current version. See [Building the image](/deployment/docker/#building-the-image) for the release pin and build args.
 

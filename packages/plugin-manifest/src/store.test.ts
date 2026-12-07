@@ -1,3 +1,4 @@
+import { UPSTREAM_REPO } from '@archon/paths/distribution';
 import { describe, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -171,6 +172,32 @@ test.each([
     );
   }
 );
+
+test('a validated stock receipt advises migrating through provider add in binaries', async () => {
+  const dir = tempRoot(await mkdtemp(join(tmpdir(), 'plugin-stock-protocol-')));
+  const id = `${UPSTREAM_REPO.toLowerCase()}/plugins/provider-claude`;
+  const receipt = {
+    ...providerReceipt,
+    id,
+    descriptor: { ...providerReceipt.descriptor, id: 'claude', protocol: 3 },
+    manifest: { ...providerReceipt.manifest, executable: 'archon-provider-claude' },
+    files: [
+      {
+        path: `archon-provider-claude${process.platform === 'win32' ? '.exe' : ''}`,
+        sha256: 'b'.repeat(64),
+      },
+    ],
+  };
+  await writeReceipt(dir, id, JSON.stringify(receipt));
+  const { broken } = await scanReceipts(dir);
+  expect(broken).toHaveLength(1);
+  expect(broken[0].message).toContain(
+    BUNDLED_IS_BINARY
+      ? 'Run: archon provider add claude. Validated older receipts allow direct replacement'
+      : `Remove this obsolete receipt: archon plugin remove ${id}`
+  );
+  expect(broken[0].message).not.toContain('archon plugin update');
+});
 
 test('only a well-formed receipt with a different numeric protocol is classified as unavailable', async () => {
   const dir = tempRoot(await mkdtemp(join(tmpdir(), 'plugin-malformed-')));

@@ -155,15 +155,33 @@ export async function downloadBinary(
   };
 }
 
-export function canUpgradeProvider(
+function upstreamCounterpart(id: string): string | undefined {
+  const [owner, repo, plugins, name, ...rest] = id.toLowerCase().split('/');
+  if (
+    `${owner}/${repo}` === FORK_REPO.toLowerCase() &&
+    plugins === 'plugins' &&
+    name &&
+    rest.length === 0
+  ) {
+    return `${UPSTREAM_REPO.toLowerCase()}/plugins/${name}`;
+  }
+  return undefined;
+}
+
+export function olderProviderUpgrade(
   id: string,
   fileName: string,
   broken: readonly BrokenReceipt[]
-): boolean {
-  const self = broken.find(entry => entry.id === id)?.incompatibleProviderReceipt;
-  if (!isOlderMaintainedProviderReceipt(self, fileName)) return false;
-  return broken.every(entry => {
-    if (entry.id === id) return true;
+): BrokenReceipt | undefined {
+  const stockId = upstreamCounterpart(id);
+  const owner = broken.find(
+    entry =>
+      (entry.id === id || entry.id.toLowerCase() === stockId) &&
+      isOlderMaintainedProviderReceipt(entry.incompatibleProviderReceipt, fileName)
+  );
+  if (!owner) return undefined;
+  const unambiguous = broken.every(entry => {
+    if (entry === owner) return true;
     const peer = entry.incompatibleProviderReceipt;
     return (
       peer !== undefined &&
@@ -171,14 +189,20 @@ export function canUpgradeProvider(
       !peer.files.some(file => file.path.toLowerCase() === fileName.toLowerCase())
     );
   });
+  return unambiguous ? owner : undefined;
 }
 
-function upstreamCounterpart(id: string): string | undefined {
-  const [owner, repo, plugins, name, ...rest] = id.split('/');
-  if (`${owner}/${repo}` === FORK_REPO && plugins === 'plugins' && name && rest.length === 0) {
-    return `${UPSTREAM_REPO}/plugins/${name}`;
-  }
-  return undefined;
+export function olderStockProviderUpgrade(
+  ref: PluginRef,
+  platform: NodeJS.Platform,
+  broken: readonly BrokenReceipt[]
+): BrokenReceipt | undefined {
+  const stockId = upstreamCounterpart(ref.id);
+  const stock = broken.find(entry => entry.id.toLowerCase() === stockId);
+  const executable = stock?.incompatibleProviderReceipt?.manifest.executable;
+  if (!executable) return undefined;
+  const fileName = executable + (platform === 'win32' ? '.exe' : '');
+  return olderProviderUpgrade(ref.id, fileName, broken) === stock ? stock : undefined;
 }
 
 /** Resolve a stock install we can replace, or refuse another owner's target. */
@@ -187,22 +211,21 @@ async function assertTargetClaimable(
   fileName: string,
   target: string,
   receipts: readonly PluginReceipt[],
-  broken: readonly BrokenReceipt[]
+  broken: readonly BrokenReceipt[],
+  oldProvider: BrokenReceipt | undefined
 ): Promise<PluginReceipt | undefined> {
   const upstreamId = upstreamCounterpart(ref.id);
   const owners = receipts.filter(
     receipt => isBinaryReceipt(receipt) && receipt.files.some(f => f.path === fileName)
   );
-  const competingOwner = owners.find(owner => owner.id !== ref.id && owner.id !== upstreamId);
+  const stock = owners.find(owner => owner.id.toLowerCase() === upstreamId);
+  const competingOwner = owners.find(owner => owner.id !== ref.id && owner !== stock);
   if (competingOwner) {
     throw new Error(
       `${target} belongs to ${competingOwner.id}. Remove it first: archon plugin remove ${competingOwner.id}`
     );
   }
-  if (owners.length || !(await pathExists(target))) {
-    return owners.find(owner => owner.id === upstreamId);
-  }
-  if (canUpgradeProvider(ref.id, fileName, broken)) {
+  if (oldProvider) {
     const competingOwner = receipts.find(
       receipt =>
         receipt.id !== ref.id &&
@@ -216,6 +239,7 @@ async function assertTargetClaimable(
     }
     return undefined;
   }
+  if (owners.length || !(await pathExists(target))) return stock;
   // Preserve sole broken-self repair when no other receipt could own the target.
   // The target is inside pluginsDir: executable names cannot contain separators.
   const others = broken.filter(entry => entry.id !== ref.id);
@@ -284,7 +308,18 @@ export async function installBinaryPlugin(
   const platform = env.platform ?? process.platform;
   const fileName = `${manifest.executable}${platform === 'win32' ? '.exe' : ''}`;
   const target = join(env.pluginsDir, fileName);
-  const upstream = await assertTargetClaimable(ref, fileName, target, receipts, broken);
+  const oldProvider =
+    source.kind === 'provider' ? olderProviderUpgrade(ref.id, fileName, broken) : undefined;
+  const upstream = await assertTargetClaimable(
+    ref,
+    fileName,
+    target,
+    receipts,
+    broken,
+    oldProvider
+  );
+  // Ownership validation admits only the target executable for a legacy stock receipt.
+  const oldStock = oldProvider?.id === ref.id ? undefined : oldProvider;
 
   const artifact = await acquire();
   const digest = verifiedDigest(artifact);
@@ -329,6 +364,7 @@ export async function installBinaryPlugin(
             : []
         ),
         ...(upstream ? [receiptPath(env.pluginsDir, upstream.id)] : []),
+        ...(oldStock ? [target, oldStock.file] : []),
       ],
     });
   } catch (error) {

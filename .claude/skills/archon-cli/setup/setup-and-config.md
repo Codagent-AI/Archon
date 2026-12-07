@@ -26,7 +26,7 @@ pack"): it points at the pack README's setup guide, which is the source of truth
 ## Install
 
 The order below is the order to prefer. The full guide is
-https://archon.diy/getting-started/installation/.
+https://github.com/Codagent-AI/Archon/blob/dev/packages/docs-web/src/content/docs/getting-started/installation.md.
 
 **1. Quick installer (compiled binary).** A release binary ships without providers.
 In a terminal the installer asks which to add; in an agent's shell there is no
@@ -34,7 +34,7 @@ terminal, so without `--providers` it adds none. Ask the person which agents the
 (`claude`, `codex`, `pi`), then pass them:
 
 ```bash
-curl -fsSL https://archon.diy/install | bash -s -- --providers claude,codex
+curl -fsSL https://github.com/Codagent-AI/Archon/releases/latest/download/install.sh | bash -s -- --providers claude,codex
 ```
 
 The binary goes to `/usr/local/bin` by default, which usually needs `sudo`, and
@@ -44,22 +44,15 @@ install into a folder they own that is on `PATH`. The variable goes before `bash
 not before `curl`:
 
 ```bash
-curl -fsSL https://archon.diy/install | INSTALL_DIR="$HOME/.local/bin" bash -s -- --providers claude,codex
+curl -fsSL https://github.com/Codagent-AI/Archon/releases/latest/download/install.sh | INSTALL_DIR="$HOME/.local/bin" bash -s -- --providers claude,codex
 command -v archon        # must print $HOME/.local/bin/archon; if not, put that folder first on PATH
 ```
 
-**2. Homebrew (macOS, Linux).** Homebrew adds no providers; add them after:
-
-```bash
-brew install coleam00/archon/archon
-archon provider add claude codex
-```
-
-**3. Source.** Needs `git` and Bun. Source checkouts run Claude, Codex and Pi from
+**2. Source.** Needs `git` and Bun. Source checkouts run Claude, Codex and Pi from
 source, so `provider add` is not needed there (it refuses).
 
 ```bash
-git clone https://github.com/coleam00/Archon && cd Archon
+git clone https://github.com/Codagent-AI/Archon && cd Archon
 bun install
 cd packages/cli && bun link && cd ../..
 ```
@@ -145,7 +138,7 @@ software factory need it, plus a GitHub credential (`gh auth login`, or `GH_TOKE
 or `GITHUB_TOKEN`):
 
 ```bash
-archon plugin add coleam00/Archon/plugins/forge-github   # release binaries; source checkouts run it from source
+archon plugin add Codagent-AI/Archon/plugins/forge-github   # release binaries; source checkouts run it from source
 archon forge check --data '{"remote":"<the checkout remote URL>","operations":["pr.view","pr.merge"]}'
 ```
 

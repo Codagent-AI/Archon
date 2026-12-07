@@ -24,6 +24,8 @@ test.each([
   ['provider-claude', `${UPSTREAM_REPO}/plugins/provider-claude`, true],
   ['forge-github', `${UPSTREAM_REPO}/plugins/forge-github`, true],
   ['chat-slack', `${UPSTREAM_REPO}/plugins/chat-slack`, true],
+  ['forge-github', `${UPSTREAM_REPO.toLowerCase()}/plugins/forge-github`, true],
+  ['chat-slack', `${UPSTREAM_REPO.toUpperCase()}/plugins/chat-slack`, true],
   ['forge-github', `${UPSTREAM_REPO}/plugins/forge-other`, false],
   ['forge-github', 'third/repo/plugins/forge-github', false],
 ] as const)('checks %s executable ownership against %s', async (name, owner, claimable) => {
@@ -49,7 +51,7 @@ test.each([
     throw new Error('fixture acquisition stopped');
   });
   const result = installBinaryPlugin(
-    parsePluginRef(`${FORK_REPO}/plugins/${name}`),
+    parsePluginRef(`${FORK_REPO.toLowerCase()}/plugins/${name}`),
     source,
     [receipt],
     [],

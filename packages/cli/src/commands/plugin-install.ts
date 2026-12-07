@@ -2,7 +2,12 @@ import { isBinaryReceipt, type PluginReceipt } from '@archon/plugin-manifest';
 import { scanReceipts, type BrokenReceipt } from '@archon/plugin-manifest/store';
 import { parsePluginRef, resolveSource, type PluginRef } from './plugin-source';
 import { brokenReceiptNote, type PluginEnvironment } from './plugin-common';
-import { canUpgradeProvider, downloadBinary, installBinaryPlugin } from './plugin-binary';
+import {
+  downloadBinary,
+  installBinaryPlugin,
+  olderProviderUpgrade,
+  olderStockProviderUpgrade,
+} from './plugin-binary';
 import { installPack } from './plugin-pack';
 import { withPluginMutationLock } from './plugin-mutation-lock';
 
@@ -14,7 +19,8 @@ function assertInstallAllowed(
   mode: InstallMode,
   previous: PluginReceipt | undefined,
   brokenSelf: BrokenReceipt | undefined,
-  broken: readonly BrokenReceipt[]
+  broken: readonly BrokenReceipt[],
+  oldStock: BrokenReceipt | undefined
 ): void {
   if (mode === 'install' && previous) {
     throw new Error(
@@ -30,8 +36,8 @@ function assertInstallAllowed(
   if (mode === 'update') {
     throw new Error(`${ref.id} is not installed. Use: archon plugin add ${ref.id}`);
   }
-  // A fresh install cannot know which files a broken receipt owns, so it could claim them.
-  if (broken.length > 0) {
+  // An old stock provider can be replaced when its executable ownership is known.
+  if (broken.length > 0 && !oldStock) {
     throw new Error(
       `Nothing was installed: the files these plugins own are unknown until their receipts are repaired.\n${broken.map(brokenReceiptNote).join('\n')}`
     );
@@ -47,7 +53,9 @@ export async function installPlugin(
   const { receipts, broken } = await scanReceipts(env.pluginsDir);
   const previous = receipts.find(receipt => receipt.id === ref.id);
   const brokenSelf = broken.find(entry => entry.id === ref.id);
-  assertInstallAllowed(ref, mode, previous, brokenSelf, broken);
+  const platform = env.platform ?? process.platform;
+  const oldStock = olderStockProviderUpgrade(ref, platform, broken);
+  assertInstallAllowed(ref, mode, previous, brokenSelf, broken, oldStock);
 
   const source = await resolveSource(ref, previous?.manifest.kind, env, expectedCommit);
   if (previous && previous.manifest.kind !== source.kind) {
@@ -55,6 +63,20 @@ export async function installPlugin(
       `${ref.id} is now a ${source.kind} plugin, not ${previous.manifest.kind}. Remove it, then install it again.`
     );
   }
+  const upgrade =
+    source.kind === 'provider'
+      ? olderProviderUpgrade(
+          ref.id,
+          source.manifest.executable + (platform === 'win32' ? '.exe' : ''),
+          broken
+        )
+      : undefined;
+  if (oldStock && upgrade !== oldStock) {
+    throw new Error(
+      `${ref.id} does not replace the executable owned by ${oldStock.id}. Nothing was installed.`
+    );
+  }
+
   if (source.kind !== 'workflow-pack') {
     await installBinaryPlugin(ref, source, receipts, broken, previous, env, () =>
       downloadBinary(ref, source, env)
@@ -64,21 +86,21 @@ export async function installPlugin(
     const packReceipt = previous && !isBinaryReceipt(previous) ? previous : undefined;
     await installPack(ref, source, receipts, packReceipt, env);
   }
-  if (
-    brokenSelf &&
-    source.kind !== 'workflow-pack' &&
-    canUpgradeProvider(
-      ref.id,
-      source.manifest.executable + ((env.platform ?? process.platform) === 'win32' ? '.exe' : ''),
-      broken
-    )
-  ) {
+  reportReceiptRepair(upgrade, brokenSelf, env.pluginsDir);
+}
+
+function reportReceiptRepair(
+  upgrade: BrokenReceipt | undefined,
+  brokenSelf: BrokenReceipt | undefined,
+  pluginsDir: string
+): void {
+  if (upgrade) {
     console.log(
-      `  Replaced the older-protocol receipt ${brokenSelf.file} using validated executable ownership.`
+      `  Replaced the older-protocol receipt ${upgrade.file} using validated executable ownership.`
     );
   } else if (brokenSelf) {
     console.log(
-      `  Replaced the ${brokenSelf.unavailableReason ? 'unavailable' : 'unreadable'} receipt ${brokenSelf.file}. File ownership could not be verified; any this install did not overwrite remain under ${env.pluginsDir}.`
+      `  Replaced the ${brokenSelf.unavailableReason ? 'unavailable' : 'unreadable'} receipt ${brokenSelf.file}. File ownership could not be verified; any this install did not overwrite remain under ${pluginsDir}.`
     );
   }
 }
