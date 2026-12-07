@@ -42,6 +42,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The bundled Telegram, Discord, Gitea and GitLab adapters are gone; Archon now supports Slack (the `chat-slack` plugin) for chat and GitHub for forges. The `/webhooks/gitea` and `/webhooks/gitlab` routes, the Telegram step of `archon setup` and the Telegram check in `archon doctor` are removed. An install that still sets `TELEGRAM_BOT_TOKEN`, `DISCORD_BOT_TOKEN`, `GITLAB_TOKEN` with `GITLAB_WEBHOOK_SECRET`, or `GITEA_URL` with `GITEA_TOKEN` and `GITEA_WEBHOOK_SECRET` boots and logs `platform.bundled_adapter_removed`, which points to the plugin guide and the `plugins/chat-slack` and `plugins/forge-github` examples. `GITLAB_TOKEN`, `GITLAB_URL`, `GITEA_TOKEN`, `GITEA_URL` and `FORGEJO_URL` still authenticate clones. Stored conversations from those platforms still read; resuming a run that started on one reports that its adapter was removed. A community chat plugin can now claim the `telegram`, `discord`, `gitlab` or `gitea` id. This also ends the open-by-default Discord and Telegram allowlist (#6777). (#6782)
 
+## [0.18.0+codagent.1] - 2026-12-07
+
+The first release of the [Codagent fork of Archon](https://github.com/Codagent-AI/Archon). It is upstream Archon's `dev` at `7c84d4d8d`, after 0.18.0, with the fork's own changes below. This section lists only the fork's changes; upstream's are in upstream's sections. [The fork's change list](https://github.com/Codagent-AI/agent-workflows/blob/main/docs/archon-fork.md) says where each one stands upstream.
+
+### Added
+
+- Fork releases, tagged `v<upstream version>+codagent.<N>`. A release has macOS and Linux binaries, on x64 and arm64, with checksums and an `install.sh`. There is no Windows binary, Homebrew formula or Docker image. (Codagent-AI/Archon#24)
+- `archon version` prints `Distribution: codagent`, and `archon version --json` gives `version`, `distribution`, `build` (`binary` or `source`), `platform`, `arch` and `commit`. A release binary reports the full fork version, and a source build the bare upstream version. (Codagent-AI/Archon#23)
+- A release binary runs `runtime: bun` script steps on the Bun built into it, so `bun` doesn't have to be on `PATH`. A run from source still uses the `bun` on `PATH`. (Codagent-AI/Archon#12)
+- An HTML file in a run's files is served as a page, in a sandbox: it can't run in Archon's origin or call Archon's API, and it loads images only from its own run's files. (Codagent-AI/Archon#7)
+- A wait can name the pages that may answer it, with `wait.pages`. While the run is paused at that wait, those pages can read the run's attention and send its answer. (Codagent-AI/Archon#8)
+- An included block can continue its caller's agent session, which the caller passes as a session input. (Codagent-AI/Archon#15, Codagent-AI/Archon#18)
+- `archon workflow resume <run-id> --rerun <node-id>` runs that node, and every node after it, fresh instead of replaying its saved result. (Codagent-AI/Archon#10)
+
+### Changed
+
+- Server and web downloads, providers, first-party plugins and update checks come from `Codagent-AI/Archon`. Providers install at the running version's tag, and a provider installed from upstream can be replaced. (Codagent-AI/Archon#23)
+- The fork ships no analytics key, so it sends no usage events unless `POSTHOG_API_KEY` is set. (Codagent-AI/Archon#23)
+- With no `HOST` set, `archon serve` listens on 127.0.0.1 instead of every interface, unless Archon's login gates the API. Set `HOST=0.0.0.0` to reach it from another device. (Codagent-AI/Archon#16)
+- On Codex, a named resume continues the same thread in place when the turn it starts from is still the thread's latest and no other attempt holds the thread, so it keeps the prompt cache. A retry, a structured-output reask and an attempt after a timeout or a cancel fork the thread, as upstream does. (Codagent-AI/Archon#3, Codagent-AI/Archon#22)
+- `archon workflow cleanup` also keeps a run that finished recently. (Codagent-AI/Archon#6)
+
+### Fixed
+
+- `archon workflow wait` on a parent that its finishing sub-run resumed no longer reports `owner_lost` while the parent runs. On Windows, a run's endpoint already in use counts as owned, as on Unix. (Codagent-AI/Archon#19, Codagent-AI/Archon#20)
+- Run file pages get forward-slash paths on Windows, so they open there. (Codagent-AI/Archon#13)
+
 ## [0.18.0] - 2026-12-02
 
 Ended runs' files are removed after 14 days by default, the home reports what it holds, item merges are recorded however a change was merged, and an install can limit who starts work with a label.
