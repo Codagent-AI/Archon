@@ -4,7 +4,8 @@
  * Must run in its own bun test invocation because it mocks @archon/paths
  * with BUNDLED_IS_BINARY=true, which conflicts with other test files.
  */
-import { homedir } from 'node:os';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { describe, test, expect, mock, beforeEach, afterAll, spyOn } from 'bun:test';
@@ -240,6 +241,46 @@ describe('resolveCodexBinaryPath (binary mode)', () => {
 
     const result = await resolver.resolveCodexBinaryPath();
     expect(result).toBe('/usr/local/bin/codex');
+  });
+
+  test('autodetects the standalone installer at ~/.local/bin/codex', async () => {
+    if (process.platform === 'win32') return; // POSIX-only probe
+    const expected = join(homedir(), '.local', 'bin', 'codex');
+    pathKindSpy = spyOn(resolver, 'pathKind').mockImplementation((path: string) =>
+      path === expected ? 'file' : 'missing'
+    );
+
+    const result = await resolver.resolveCodexBinaryPath();
+    expect(result).toBe(expected);
+    expect(mockLogger.info).toHaveBeenCalledWith(
+      { binaryPath: expected, source: 'autodetect' },
+      'codex.binary_resolved'
+    );
+  });
+
+  test('finds codex on PATH when no install path has it', async () => {
+    if (process.platform === 'win32') return; // Windows relies on the npm shim path
+    const dir = mkdtempSync(join(tmpdir(), 'codex-path-'));
+    const expected = join(dir, 'codex');
+    writeFileSync(expected, '#!/bin/sh\n');
+    chmodSync(expected, 0o755);
+    const originalPath = process.env.PATH;
+    process.env.PATH = dir;
+    pathKindSpy = spyOn(resolver, 'pathKind').mockImplementation((path: string) =>
+      path === expected ? 'file' : 'missing'
+    );
+
+    try {
+      const result = await resolver.resolveCodexBinaryPath();
+      expect(result).toBe(expected);
+      expect(mockLogger.info).toHaveBeenCalledWith(
+        { binaryPath: expected, source: 'path' },
+        'codex.binary_resolved'
+      );
+    } finally {
+      process.env.PATH = originalPath;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test('vendor directory takes precedence over autodetect', async () => {
