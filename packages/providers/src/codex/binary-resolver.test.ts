@@ -4,11 +4,12 @@
  * Must run in its own bun test invocation because it mocks @archon/paths
  * with BUNDLED_IS_BINARY=true, which conflicts with other test files.
  */
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { describe, test, expect, mock, beforeEach, afterAll, spyOn } from 'bun:test';
+import { removeTempTree } from '@archon/paths/test-utils';
 import { createMockLogger } from '../test/mocks/logger';
 import { ClassifiedProviderError } from '../shared/failure';
 
@@ -279,7 +280,7 @@ describe('resolveCodexBinaryPath (binary mode)', () => {
       );
     } finally {
       process.env.PATH = originalPath;
-      rmSync(dir, { recursive: true, force: true });
+      await removeTempTree(dir);
     }
   });
 
