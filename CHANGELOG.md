@@ -42,6 +42,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The bundled Telegram, Discord, Gitea and GitLab adapters are gone; Archon now supports Slack (the `chat-slack` plugin) for chat and GitHub for forges. The `/webhooks/gitea` and `/webhooks/gitlab` routes, the Telegram step of `archon setup` and the Telegram check in `archon doctor` are removed. An install that still sets `TELEGRAM_BOT_TOKEN`, `DISCORD_BOT_TOKEN`, `GITLAB_TOKEN` with `GITLAB_WEBHOOK_SECRET`, or `GITEA_URL` with `GITEA_TOKEN` and `GITEA_WEBHOOK_SECRET` boots and logs `platform.bundled_adapter_removed`, which points to the plugin guide and the `plugins/chat-slack` and `plugins/forge-github` examples. `GITLAB_TOKEN`, `GITLAB_URL`, `GITEA_TOKEN`, `GITEA_URL` and `FORGEJO_URL` still authenticate clones. Stored conversations from those platforms still read; resuming a run that started on one reports that its adapter was removed. A community chat plugin can now claim the `telegram`, `discord`, `gitlab` or `gitea` id. This also ends the open-by-default Discord and Telegram allowlist (#6777). (#6782)
 
+## [0.18.0+codagent.2] - 2026-12-08
+
+It is `0.18.0+codagent.1` plus one fork fix, on the same upstream commit.
+
+### Fixed
+
+- A release binary finds Codex in `~/.local/bin`, where Codex's own installer puts it, and then anywhere on `PATH` on macOS and Linux. Before, it looked only in a few fixed npm and Homebrew install folders, so with Codex installed anywhere else, such as under nvm, every Codex step failed with "Codex CLI binary not found" unless `CODEX_BIN_PATH` was set. `CODEX_BIN_PATH`, `codexBinaryPath` in config and `~/.archon/vendor/codex/` still come first. (Codagent-AI/Archon#26)
+
 ## [0.18.0+codagent.1] - 2026-12-07
 
 The first release of the [Codagent fork of Archon](https://github.com/Codagent-AI/Archon). It is upstream Archon's `dev` at `7c84d4d8d`, after 0.18.0, with the fork's own changes below. This section lists only the fork's changes; upstream's are in upstream's sections. [The fork's change list](https://github.com/Codagent-AI/agent-workflows/blob/main/docs/archon-fork.md) says where each one stands upstream.
