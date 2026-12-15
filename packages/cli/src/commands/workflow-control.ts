@@ -12,7 +12,11 @@ import { getLog, resolveDiscoveryCwdForCodebase } from './workflow-shared';
  * `workflowRunCommand`, which skips its completed nodes. When the launcher asked for a receipt,
  * it hears `ok` once the engine admits the run, or the refusal met before that.
  */
-export async function continueResumedRun(host: WorkflowHost, runId: string): Promise<void> {
+export async function continueResumedRun(
+  host: WorkflowHost,
+  runId: string,
+  rerun: string[] = []
+): Promise<void> {
   const receipt = consumeDetachedResumeReceiptRequest(error => {
     getLog().warn({ err: error, runId }, 'cli.detached_resume_receipt_failed');
   });
@@ -37,6 +41,7 @@ export async function continueResumedRun(host: WorkflowHost, runId: string): Pro
         continuationRun: run,
         continuationCursor: checkedResumeCursor(run),
         resume: true,
+        rerun,
         codebaseId: run.codebase_id ?? undefined,
         discoveryCwd,
       },

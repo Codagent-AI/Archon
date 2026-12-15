@@ -174,6 +174,23 @@ describe('POST /api/run/resume continues the run on the server', () => {
     expect(mockExecuteWorkflow.mock.calls[0]?.[3]).toBe(TEST_WORKTREE);
   });
 
+  test('refuses a resume that names nodes to re-run, which only the CLI can do', async () => {
+    mockGetWorkflowRun.mockResolvedValue({
+      ...MOCK_FAILED_RUN,
+      parent_conversation_id: null,
+      working_path: TEST_WORKTREE,
+    });
+    const { app } = makeApp();
+    const response = await app.request('/api/run/resume', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ run: 'run-uuid-4', rerun: ['first'] }),
+    });
+    expect(response.status).toBe(409);
+    expect(JSON.stringify(await response.json())).toContain('re-run named nodes');
+    expect(mockExecuteWorkflow).not.toHaveBeenCalled();
+  });
+
   test('resumes a running run whose owner is gone pinned to the claim it checked', async () => {
     mockGetConversationById.mockResolvedValue({
       id: 'conv-uuid-1',

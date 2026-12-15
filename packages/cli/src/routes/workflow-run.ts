@@ -188,9 +188,15 @@ export async function runWorkflowRun(route: WorkflowRoute): Promise<number> {
   const resumeRunId = values['internal-resume-run'] as string | undefined;
   if (resumeRunId !== undefined) {
     // A resume's detached owner (`cliContinueRun`): the run's record names what it continues.
-    await route.commands.continueResumedRun(route.host, resumeRunId);
+    await route.commands.continueResumedRun(
+      route.host,
+      resumeRunId,
+      (values.rerun as string[] | undefined) ?? []
+    );
     return 0;
   }
+  if (values.rerun !== undefined)
+    return await fail(json, '--rerun is only supported by workflow resume.');
   if (!workflowName) return await fail(json, 'Usage: archon workflow run <name> [message]');
   const userMessage = positionals.slice(3).join(' ') || '';
   const worktreeConflict = await worktreeFlagConflict(values);

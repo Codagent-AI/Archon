@@ -1892,6 +1892,149 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/runs/{runId}/attention': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Read the attention queue item a run stands for */
+    get: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          runId: string;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description The item, or null when the run needs no one now */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['RunAttentionItemResponse'];
+          };
+        };
+        /** @description Not found */
+        404: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['Error'];
+          };
+        };
+        /** @description Server error */
+        500: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['Error'];
+          };
+        };
+      };
+    };
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/workflows/runs/{runId}/answer': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Answer the pause a run is held at, naming its occurrence */
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          runId: string;
+        };
+        cookie?: never;
+      };
+      requestBody?: {
+        content: {
+          'application/json': components['schemas']['AnswerRunAttentionBody'];
+        };
+      };
+      responses: {
+        /** @description Answered */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['WorkflowRunActionResponse'];
+          };
+        };
+        /** @description Bad request */
+        400: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['Error'];
+          };
+        };
+        /** @description Run action forbidden */
+        403: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['Error'];
+          };
+        };
+        /** @description Not found */
+        404: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['Error'];
+          };
+        };
+        /** @description The answer names an occurrence the run is no longer paused at */
+        409: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['Error'];
+          };
+        };
+        /** @description Server error */
+        500: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['Error'];
+          };
+        };
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/runs/attention': {
     parameters: {
       query?: never;
@@ -8971,561 +9114,24 @@ export interface components {
       /** @description Repeated files parts, each at most 10485760 bytes. Upload MIME type restrictions apply. */
       files?: string[];
     };
-    RunsNeedingAttentionResponse: {
-      runs: components['schemas']['DashboardWorkflowRun'][];
-      items: components['schemas']['AttentionQueueItem'][];
-      answerRefusals: {
-        [key: string]: string;
-      };
-      lines: {
-        [key: string]: string[];
-      };
-      degraded?: {
-        /** @enum {string} */
-        type: 'degraded';
-        /** @enum {string} */
-        reason: 'run_unreadable';
-        runId?: string;
-      }[];
-    };
-    DashboardWorkflowRun: {
-      origin: {
-        conversationId?: string;
-        parentConversationId?: string;
-        userId?: string;
-      } | null;
-      id: string;
-      workflow_name: string;
-      conversation_id: string | null;
-      parent_conversation_id: string | null;
-      codebase_id: string | null;
-      /** @enum {string} */
-      status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled' | 'paused';
-      /** @enum {string|null} */
-      outcome: 'succeeded' | 'failed' | null;
-      completed_outcome: string | null;
-      user_message: string;
-      metadata: components['schemas']['WorkflowRunMetadata'];
-      started_at: string;
-      active_phase_started_at: string | null;
-      completed_at: string | null;
-      last_activity_at: string | null;
-      working_path: string | null;
-      user_id: string | null;
-      parent_run_id: string | null;
-      adopted_from_run_id: string | null;
-      output_root: string | null;
-      checkout_baseline:
-        | {
-            /** @enum {string} */
-            kind: 'git';
-            /** Format: date-time */
-            sampledAt: string;
-            commit: string | null;
-            tree: string | null;
-            worktree:
-              | {
-                  /** @enum {string} */
-                  status: 'clean';
-                }
-              | {
-                  /** @enum {string} */
-                  status: 'dirty';
-                  /** @enum {string} */
-                  content: 'complete' | 'incomplete';
-                  staged: number;
-                  unstaged: number;
-                  untracked: number;
-                  manifest: {
-                    pointer: {
-                      /** @enum {string} */
-                      type: 'archon_artifact';
-                      run_id: string;
-                      path: string;
-                    };
-                    sha256: string;
-                    entries: number;
-                  };
-                };
-            cutFromCommit?: string;
-          }
-        | {
-            /** @enum {string} */
-            kind: 'not_git';
-            /** Format: date-time */
-            sampledAt: string;
-          }
-        | {
-            /** @enum {string} */
-            kind: 'unavailable';
-            /** Format: date-time */
-            sampledAt: string;
-            /** @enum {string} */
-            reason: 'git_failed' | 'unsupported_backend' | 'probe_failed';
-          }
+    RunAttentionItemResponse: {
+      item:
+        | components['schemas']['AttentionQueueAttentionItem']
+        | components['schemas']['AttentionQueueUsageLimitItem']
+        | components['schemas']['AttentionQueueStalledItem']
+        | components['schemas']['AttentionQueueUnreadableItem']
+        | components['schemas']['AttentionQueueOwnerLostItem']
+        | components['schemas']['AttentionQueueOverdueWaitItem']
+        | components['schemas']['AttentionQueueStoppedItem']
+        | components['schemas']['AttentionQueueRunFailedItem']
+        | components['schemas']['AttentionQueueRefusedStartItem']
+        | components['schemas']['AttentionQueuePreparationLostItem']
+        | components['schemas']['AttentionQueueUnreadableStartItem']
+        | components['schemas']['AttentionQueueUsageLimitedStartItem']
+        | components['schemas']['AttentionQueueNoWakerItem']
+        | components['schemas']['AttentionQueueUnreadTriggerFilesItem']
         | unknown;
-      item_id: string | null;
-      /** Format: date-time */
-      files_retired_at: string | null;
-      codebase_name: string | null;
-      item_key: string | null;
-      item_title: string | null;
-      platform_type: string | null;
-      worker_platform_id: string | null;
-      parent_platform_id: string | null;
-      active_nodes: string[];
-      queued_nodes: {
-        node_id: string;
-        provider: string;
-      }[];
-      /** @description The inputs the run was invoked with (`--input`, the run route's `inputs`, a parent's `with:`), as text by name: not the pack settings and declared defaults `metadata.inputs` also holds. What re-running the run supplies again. Empty for a run started before runs recorded it. */
-      supplied_inputs: {
-        [key: string]: string;
-      };
-      attention: components['schemas']['RunAttention'] | (never | null);
-      /** @description An operator's pause (`archon workflow pause`): `requested` while the run still runs the nodes it had started and pauses once they finish, `paused` once it stopped at that boundary, with who asked, through which surface and when. Null when the run is in neither. Derived from the run row; a resume ends it. */
-      operator_pause: {
-        /** @enum {string} */
-        state: 'requested' | 'paused';
-        requested: {
-          /** Format: date-time */
-          at: string;
-          via: string;
-          by:
-            | {
-                declared: string;
-              }
-            | {
-                userId: string;
-              }
-            | unknown;
-          fromRun: {
-            runId: string;
-            nodePath: string;
-          } | null;
-        };
-        /** Format: date-time */
-        pausedAt: string | null;
-      } | null;
-      /** @description The ref of the event wait the run is paused at: what `POST /api/wait/signal` and `archon workflow signal --ref` take. Null when the run is not paused at an event wait. Derived from the run row. */
-      event_wait_ref: string | null;
-      /**
-       * @description What this server observes about the run's execution owner while its state needs one (running, or paused on a sub-run that runs in its process), by the rule `archon workflow wait` uses for `owner_lost`: `reachable` (an owner answers), `unreachable` (the recorded owner is on this server's host and user and nothing answers; the stored status is unchanged and abandoning the run is the operator's call), `unknown` (this server cannot observe the owner: another host or user, no recorded owner, or no answer in time). Null when the run needs no owner now (an ordinary pause, a pending or ended run). Observed per request; never stored.
-       * @enum {string|null}
-       */
-      owner_observation: 'reachable' | 'unreachable' | 'unknown' | null;
-      progress: components['schemas']['RunProgress'];
     };
-    WorkflowRunMetadata: {
-      tool_call_attention?: {
-        streamId: string;
-        nodeId: string;
-        provider: string;
-        toolCallId: string;
-        name: string;
-        title?: string;
-        /** Format: date-time */
-        startedAt: string;
-        /** Format: date-time */
-        lastProgressAt: string;
-        /** Format: date-time */
-        raisedAt: string;
-        thresholdMs: number;
-      }[];
-      wait?: components['schemas']['WorkflowWaitContext'];
-      stop_reason?: components['schemas']['RunStopReason'];
-      cancelled_by_node?: components['schemas']['CancelledByNodeMetadata'];
-      start_wait?: components['schemas']['StartWait'];
-      total_cost_usd?: number;
-    } & {
-      [key: string]: unknown;
-    };
-    WorkflowWaitContext:
-      | {
-          /** @enum {string} */
-          owner: 'node';
-          nodeId: string;
-          pauseId?: string;
-          /** @enum {string} */
-          kind: 'time';
-          /** Format: date-time */
-          waitingSince: string;
-          /** Format: date-time */
-          resumeAt: string;
-        }
-      | {
-          /** @enum {string} */
-          owner: 'node';
-          nodeId: string;
-          pauseId?: string;
-          /** @enum {string} */
-          kind: 'event';
-          /** Format: date-time */
-          waitingSince: string;
-          /** Format: date-time */
-          resumeAt: string;
-          event: string;
-          /** Format: date-time */
-          signaledAt?: string;
-          payload?: unknown;
-        }
-      | {
-          /** @enum {string} */
-          owner: 'node';
-          nodeId: string;
-          /** @enum {string} */
-          kind: 'attention';
-          /** Format: date-time */
-          waitingSince: string;
-          message: string;
-          pauseId?: string;
-          /** @enum {string} */
-          form?: 'message' | 'approval' | 'select' | 'multi_select';
-          options?: {
-            id: string;
-            label?: string;
-            does?: string;
-            value?: unknown;
-          }[];
-          /** @enum {boolean} */
-          other?: true;
-          recommendation?: {
-            option: string;
-            why: string;
-            /** @enum {string} */
-            confidence?: 'low' | 'medium' | 'high';
-          };
-          answer?:
-            | {
-                text: string;
-              }
-            | {
-                decision: string;
-                text: string;
-              }
-            | {
-                decisions: string[];
-                text: string;
-              };
-          answeredVia?: string;
-          answeredBy?:
-            | {
-                declared: string;
-              }
-            | {
-                userId: string;
-              };
-          /** Format: date-time */
-          answeredAt?: string;
-          labels?: {
-            [key: string]: string;
-          };
-          pages?: string[];
-          revision?: number;
-          loopQuestionReferences?: {
-            [key: string]: string;
-          };
-          reaskedFrom?: string;
-        }
-      | {
-          /** @enum {string} */
-          owner: 'node';
-          nodeId: string;
-          pauseId: string;
-          /** @enum {string} */
-          kind: 'quota';
-          /** Format: date-time */
-          waitingSince: string;
-          /** Format: date-time */
-          resumeAt: string;
-        }
-      | {
-          /** @enum {string} */
-          owner: 'node';
-          nodeId: string;
-          /** @enum {string} */
-          kind: 'children';
-          pauseId: string;
-          /** Format: date-time */
-          waitingSince: string;
-          childRunIds: string[];
-          unspawnedItems?: number;
-        }
-      | {
-          /** @enum {string} */
-          owner: 'loop_group';
-          nodeId: string;
-          bodyWaitId: string;
-          iteration: number;
-          sessionId: string | null;
-          sessionProvider: string | null;
-          bodySessionCursors?: {
-            [key: string]: {
-              sessionId: string;
-              provider: string;
-              model?: string;
-              checkpoint?: string;
-              lineage?: {
-                key: string;
-                sessionId: string;
-                provider: string;
-                model?: string;
-                checkpoint?: string;
-              }[];
-              resolves?: string[];
-            };
-          };
-          bodySessionCursorAncestry?: {
-            [key: string]: {
-              [key: string]: {
-                sessionId: string;
-                provider: string;
-                model?: string;
-                checkpoint?: string;
-                lineage?: {
-                  key: string;
-                  sessionId: string;
-                  provider: string;
-                  model?: string;
-                  checkpoint?: string;
-                }[];
-                resolves?: string[];
-              };
-            };
-          };
-          pauseId?: string;
-          /** @enum {string} */
-          kind: 'time';
-          /** Format: date-time */
-          waitingSince: string;
-          /** Format: date-time */
-          resumeAt: string;
-        }
-      | {
-          /** @enum {string} */
-          owner: 'loop_group';
-          nodeId: string;
-          bodyWaitId: string;
-          iteration: number;
-          sessionId: string | null;
-          sessionProvider: string | null;
-          bodySessionCursors?: {
-            [key: string]: {
-              sessionId: string;
-              provider: string;
-              model?: string;
-              checkpoint?: string;
-              lineage?: {
-                key: string;
-                sessionId: string;
-                provider: string;
-                model?: string;
-                checkpoint?: string;
-              }[];
-              resolves?: string[];
-            };
-          };
-          bodySessionCursorAncestry?: {
-            [key: string]: {
-              [key: string]: {
-                sessionId: string;
-                provider: string;
-                model?: string;
-                checkpoint?: string;
-                lineage?: {
-                  key: string;
-                  sessionId: string;
-                  provider: string;
-                  model?: string;
-                  checkpoint?: string;
-                }[];
-                resolves?: string[];
-              };
-            };
-          };
-          pauseId?: string;
-          /** @enum {string} */
-          kind: 'event';
-          /** Format: date-time */
-          waitingSince: string;
-          /** Format: date-time */
-          resumeAt: string;
-          event: string;
-          /** Format: date-time */
-          signaledAt?: string;
-          payload?: unknown;
-        }
-      | {
-          /** @enum {string} */
-          owner: 'loop_group';
-          nodeId: string;
-          bodyWaitId: string;
-          iteration: number;
-          sessionId: string | null;
-          sessionProvider: string | null;
-          bodySessionCursors?: {
-            [key: string]: {
-              sessionId: string;
-              provider: string;
-              model?: string;
-              checkpoint?: string;
-              lineage?: {
-                key: string;
-                sessionId: string;
-                provider: string;
-                model?: string;
-                checkpoint?: string;
-              }[];
-              resolves?: string[];
-            };
-          };
-          bodySessionCursorAncestry?: {
-            [key: string]: {
-              [key: string]: {
-                sessionId: string;
-                provider: string;
-                model?: string;
-                checkpoint?: string;
-                lineage?: {
-                  key: string;
-                  sessionId: string;
-                  provider: string;
-                  model?: string;
-                  checkpoint?: string;
-                }[];
-                resolves?: string[];
-              };
-            };
-          };
-          /** @enum {string} */
-          kind: 'attention';
-          /** Format: date-time */
-          waitingSince: string;
-          message: string;
-          pauseId?: string;
-          /** @enum {string} */
-          form?: 'message' | 'approval' | 'select' | 'multi_select';
-          options?: {
-            id: string;
-            label?: string;
-            does?: string;
-            value?: unknown;
-          }[];
-          /** @enum {boolean} */
-          other?: true;
-          recommendation?: {
-            option: string;
-            why: string;
-            /** @enum {string} */
-            confidence?: 'low' | 'medium' | 'high';
-          };
-          answer?:
-            | {
-                text: string;
-              }
-            | {
-                decision: string;
-                text: string;
-              }
-            | {
-                decisions: string[];
-                text: string;
-              };
-          answeredVia?: string;
-          answeredBy?:
-            | {
-                declared: string;
-              }
-            | {
-                userId: string;
-              };
-          /** Format: date-time */
-          answeredAt?: string;
-          labels?: {
-            [key: string]: string;
-          };
-          pages?: string[];
-          revision?: number;
-          loopQuestionReferences?: {
-            [key: string]: string;
-          };
-          reaskedFrom?: string;
-        };
-    RunStopReason: {
-      /** @enum {string} */
-      reason:
-        | 'no_nodes_completed'
-        | 'node_error'
-        | 'unhandled_error'
-        | 'evidence_missing'
-        | 'budget_refused'
-        | 'source_unavailable'
-        | 'not_finalized'
-        | 'process_terminated'
-        | 'launch_failed'
-        | 'run_not_created'
-        | 'outcome_unknown'
-        | 'checkout_off_branch';
-      /** @enum {string} */
-      signal?: 'SIGINT' | 'SIGTERM';
-    };
-    CancelledByNodeMetadata: {
-      node_id: string;
-      reason: string;
-    };
-    /** @description What a pending run waits for, the run that holds it when one does, and since when. Read only on a pending run: a cancelled or failed start may keep it. */
-    StartWait: {
-      /** @enum {string} */
-      kind: 'checkout' | 'resource' | 'item' | 'install_hold' | 'hold' | 'run_limit';
-      heldBy?: string;
-      /** Format: date-time */
-      since: string;
-    };
-    /** @description What an active run is doing: its steps, when it last recorded anything (the later of its heartbeat and its newest event), its last agent message and its branch. */
-    RunProgress: {
-      steps: {
-        node_id: string;
-        /** @enum {string} */
-        state: 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
-        /** Format: date-time */
-        started_at?: string;
-        duration_ms?: number;
-        /** @enum {boolean} */
-        command?: true;
-        provider?: string;
-        model?: string;
-        /** @enum {string} */
-        tier?: 'small' | 'medium' | 'large';
-        /** @enum {string} */
-        effort?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
-      }[];
-      last_observed_at: string | null;
-      silent_by_design: boolean;
-      last_message: {
-        node_id: string;
-        at: string;
-        text: string;
-        /** @enum {boolean} */
-        truncated?: true;
-      } | null;
-      branch: string | null;
-      base_branch: string | null;
-    } | null;
-    AttentionQueueItem:
-      | components['schemas']['AttentionQueueAttentionItem']
-      | components['schemas']['AttentionQueueUsageLimitItem']
-      | components['schemas']['AttentionQueueStalledItem']
-      | components['schemas']['AttentionQueueUnreadableItem']
-      | components['schemas']['AttentionQueueOwnerLostItem']
-      | components['schemas']['AttentionQueueOverdueWaitItem']
-      | components['schemas']['AttentionQueueStoppedItem']
-      | components['schemas']['AttentionQueueRunFailedItem']
-      | components['schemas']['AttentionQueueRefusedStartItem']
-      | components['schemas']['AttentionQueuePreparationLostItem']
-      | components['schemas']['AttentionQueueUnreadableStartItem']
-      | components['schemas']['AttentionQueueUsageLimitedStartItem']
-      | components['schemas']['AttentionQueueNoWakerItem']
-      | components['schemas']['AttentionQueueUnreadTriggerFilesItem'];
     AttentionQueueAttentionItem: {
       /**
        * @description discriminator enum property added by openapi-typescript
@@ -10222,6 +9828,573 @@ export interface components {
         fix: string;
       }[];
     };
+    WorkflowRunActionResponse: {
+      success: boolean;
+      message: string;
+    };
+    AnswerRunAttentionBody: {
+      occurrence: string;
+      choose?: string[];
+      /** @enum {boolean} */
+      recommended?: true;
+      text?: string;
+      as?: string;
+    };
+    RunsNeedingAttentionResponse: {
+      runs: components['schemas']['DashboardWorkflowRun'][];
+      items: components['schemas']['AttentionQueueItem'][];
+      answerRefusals: {
+        [key: string]: string;
+      };
+      lines: {
+        [key: string]: string[];
+      };
+      degraded?: {
+        /** @enum {string} */
+        type: 'degraded';
+        /** @enum {string} */
+        reason: 'run_unreadable';
+        runId?: string;
+      }[];
+    };
+    DashboardWorkflowRun: {
+      origin: {
+        conversationId?: string;
+        parentConversationId?: string;
+        userId?: string;
+      } | null;
+      id: string;
+      workflow_name: string;
+      conversation_id: string | null;
+      parent_conversation_id: string | null;
+      codebase_id: string | null;
+      /** @enum {string} */
+      status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled' | 'paused';
+      /** @enum {string|null} */
+      outcome: 'succeeded' | 'failed' | null;
+      completed_outcome: string | null;
+      user_message: string;
+      metadata: components['schemas']['WorkflowRunMetadata'];
+      started_at: string;
+      active_phase_started_at: string | null;
+      completed_at: string | null;
+      last_activity_at: string | null;
+      working_path: string | null;
+      user_id: string | null;
+      parent_run_id: string | null;
+      adopted_from_run_id: string | null;
+      output_root: string | null;
+      checkout_baseline:
+        | {
+            /** @enum {string} */
+            kind: 'git';
+            /** Format: date-time */
+            sampledAt: string;
+            commit: string | null;
+            tree: string | null;
+            worktree:
+              | {
+                  /** @enum {string} */
+                  status: 'clean';
+                }
+              | {
+                  /** @enum {string} */
+                  status: 'dirty';
+                  /** @enum {string} */
+                  content: 'complete' | 'incomplete';
+                  staged: number;
+                  unstaged: number;
+                  untracked: number;
+                  manifest: {
+                    pointer: {
+                      /** @enum {string} */
+                      type: 'archon_artifact';
+                      run_id: string;
+                      path: string;
+                    };
+                    sha256: string;
+                    entries: number;
+                  };
+                };
+            cutFromCommit?: string;
+          }
+        | {
+            /** @enum {string} */
+            kind: 'not_git';
+            /** Format: date-time */
+            sampledAt: string;
+          }
+        | {
+            /** @enum {string} */
+            kind: 'unavailable';
+            /** Format: date-time */
+            sampledAt: string;
+            /** @enum {string} */
+            reason: 'git_failed' | 'unsupported_backend' | 'probe_failed';
+          }
+        | unknown;
+      item_id: string | null;
+      /** Format: date-time */
+      files_retired_at: string | null;
+      codebase_name: string | null;
+      item_key: string | null;
+      item_title: string | null;
+      platform_type: string | null;
+      worker_platform_id: string | null;
+      parent_platform_id: string | null;
+      active_nodes: string[];
+      queued_nodes: {
+        node_id: string;
+        provider: string;
+      }[];
+      /** @description The inputs the run was invoked with (`--input`, the run route's `inputs`, a parent's `with:`), as text by name: not the pack settings and declared defaults `metadata.inputs` also holds. What re-running the run supplies again. Empty for a run started before runs recorded it. */
+      supplied_inputs: {
+        [key: string]: string;
+      };
+      attention: components['schemas']['RunAttention'] | (never | null);
+      /** @description An operator's pause (`archon workflow pause`): `requested` while the run still runs the nodes it had started and pauses once they finish, `paused` once it stopped at that boundary, with who asked, through which surface and when. Null when the run is in neither. Derived from the run row; a resume ends it. */
+      operator_pause: {
+        /** @enum {string} */
+        state: 'requested' | 'paused';
+        requested: {
+          /** Format: date-time */
+          at: string;
+          via: string;
+          by:
+            | {
+                declared: string;
+              }
+            | {
+                userId: string;
+              }
+            | unknown;
+          fromRun: {
+            runId: string;
+            nodePath: string;
+          } | null;
+        };
+        /** Format: date-time */
+        pausedAt: string | null;
+      } | null;
+      /** @description The ref of the event wait the run is paused at: what `POST /api/wait/signal` and `archon workflow signal --ref` take. Null when the run is not paused at an event wait. Derived from the run row. */
+      event_wait_ref: string | null;
+      /**
+       * @description What this server observes about the run's execution owner while its state needs one (running, or paused on a sub-run that runs in its process), by the rule `archon workflow wait` uses for `owner_lost`: `reachable` (an owner answers), `unreachable` (the recorded owner is on this server's host and user and nothing answers; the stored status is unchanged and abandoning the run is the operator's call), `unknown` (this server cannot observe the owner: another host or user, no recorded owner, or no answer in time). Null when the run needs no owner now (an ordinary pause, a pending or ended run). Observed per request; never stored.
+       * @enum {string|null}
+       */
+      owner_observation: 'reachable' | 'unreachable' | 'unknown' | null;
+      progress: components['schemas']['RunProgress'];
+    };
+    WorkflowRunMetadata: {
+      tool_call_attention?: {
+        streamId: string;
+        nodeId: string;
+        provider: string;
+        toolCallId: string;
+        name: string;
+        title?: string;
+        /** Format: date-time */
+        startedAt: string;
+        /** Format: date-time */
+        lastProgressAt: string;
+        /** Format: date-time */
+        raisedAt: string;
+        thresholdMs: number;
+      }[];
+      wait?: components['schemas']['WorkflowWaitContext'];
+      stop_reason?: components['schemas']['RunStopReason'];
+      cancelled_by_node?: components['schemas']['CancelledByNodeMetadata'];
+      start_wait?: components['schemas']['StartWait'];
+      total_cost_usd?: number;
+    } & {
+      [key: string]: unknown;
+    };
+    WorkflowWaitContext:
+      | {
+          /** @enum {string} */
+          owner: 'node';
+          nodeId: string;
+          pauseId?: string;
+          /** @enum {string} */
+          kind: 'time';
+          /** Format: date-time */
+          waitingSince: string;
+          /** Format: date-time */
+          resumeAt: string;
+        }
+      | {
+          /** @enum {string} */
+          owner: 'node';
+          nodeId: string;
+          pauseId?: string;
+          /** @enum {string} */
+          kind: 'event';
+          /** Format: date-time */
+          waitingSince: string;
+          /** Format: date-time */
+          resumeAt: string;
+          event: string;
+          /** Format: date-time */
+          signaledAt?: string;
+          payload?: unknown;
+        }
+      | {
+          /** @enum {string} */
+          owner: 'node';
+          nodeId: string;
+          /** @enum {string} */
+          kind: 'attention';
+          /** Format: date-time */
+          waitingSince: string;
+          message: string;
+          pauseId?: string;
+          /** @enum {string} */
+          form?: 'message' | 'approval' | 'select' | 'multi_select';
+          options?: {
+            id: string;
+            label?: string;
+            does?: string;
+            value?: unknown;
+          }[];
+          /** @enum {boolean} */
+          other?: true;
+          recommendation?: {
+            option: string;
+            why: string;
+            /** @enum {string} */
+            confidence?: 'low' | 'medium' | 'high';
+          };
+          answer?:
+            | {
+                text: string;
+              }
+            | {
+                decision: string;
+                text: string;
+              }
+            | {
+                decisions: string[];
+                text: string;
+              };
+          answeredVia?: string;
+          answeredBy?:
+            | {
+                declared: string;
+              }
+            | {
+                userId: string;
+              };
+          /** Format: date-time */
+          answeredAt?: string;
+          labels?: {
+            [key: string]: string;
+          };
+          pages?: string[];
+          revision?: number;
+          loopQuestionReferences?: {
+            [key: string]: string;
+          };
+          reaskedFrom?: string;
+        }
+      | {
+          /** @enum {string} */
+          owner: 'node';
+          nodeId: string;
+          pauseId: string;
+          /** @enum {string} */
+          kind: 'quota';
+          /** Format: date-time */
+          waitingSince: string;
+          /** Format: date-time */
+          resumeAt: string;
+        }
+      | {
+          /** @enum {string} */
+          owner: 'node';
+          nodeId: string;
+          /** @enum {string} */
+          kind: 'children';
+          pauseId: string;
+          /** Format: date-time */
+          waitingSince: string;
+          childRunIds: string[];
+          unspawnedItems?: number;
+        }
+      | {
+          /** @enum {string} */
+          owner: 'loop_group';
+          nodeId: string;
+          bodyWaitId: string;
+          iteration: number;
+          sessionId: string | null;
+          sessionProvider: string | null;
+          bodySessionCursors?: {
+            [key: string]: {
+              sessionId: string;
+              provider: string;
+              model?: string;
+              checkpoint?: string;
+              lineage?: {
+                key: string;
+                sessionId: string;
+                provider: string;
+                model?: string;
+                checkpoint?: string;
+              }[];
+              resolves?: string[];
+            };
+          };
+          bodySessionCursorAncestry?: {
+            [key: string]: {
+              [key: string]: {
+                sessionId: string;
+                provider: string;
+                model?: string;
+                checkpoint?: string;
+                lineage?: {
+                  key: string;
+                  sessionId: string;
+                  provider: string;
+                  model?: string;
+                  checkpoint?: string;
+                }[];
+                resolves?: string[];
+              };
+            };
+          };
+          pauseId?: string;
+          /** @enum {string} */
+          kind: 'time';
+          /** Format: date-time */
+          waitingSince: string;
+          /** Format: date-time */
+          resumeAt: string;
+        }
+      | {
+          /** @enum {string} */
+          owner: 'loop_group';
+          nodeId: string;
+          bodyWaitId: string;
+          iteration: number;
+          sessionId: string | null;
+          sessionProvider: string | null;
+          bodySessionCursors?: {
+            [key: string]: {
+              sessionId: string;
+              provider: string;
+              model?: string;
+              checkpoint?: string;
+              lineage?: {
+                key: string;
+                sessionId: string;
+                provider: string;
+                model?: string;
+                checkpoint?: string;
+              }[];
+              resolves?: string[];
+            };
+          };
+          bodySessionCursorAncestry?: {
+            [key: string]: {
+              [key: string]: {
+                sessionId: string;
+                provider: string;
+                model?: string;
+                checkpoint?: string;
+                lineage?: {
+                  key: string;
+                  sessionId: string;
+                  provider: string;
+                  model?: string;
+                  checkpoint?: string;
+                }[];
+                resolves?: string[];
+              };
+            };
+          };
+          pauseId?: string;
+          /** @enum {string} */
+          kind: 'event';
+          /** Format: date-time */
+          waitingSince: string;
+          /** Format: date-time */
+          resumeAt: string;
+          event: string;
+          /** Format: date-time */
+          signaledAt?: string;
+          payload?: unknown;
+        }
+      | {
+          /** @enum {string} */
+          owner: 'loop_group';
+          nodeId: string;
+          bodyWaitId: string;
+          iteration: number;
+          sessionId: string | null;
+          sessionProvider: string | null;
+          bodySessionCursors?: {
+            [key: string]: {
+              sessionId: string;
+              provider: string;
+              model?: string;
+              checkpoint?: string;
+              lineage?: {
+                key: string;
+                sessionId: string;
+                provider: string;
+                model?: string;
+                checkpoint?: string;
+              }[];
+              resolves?: string[];
+            };
+          };
+          bodySessionCursorAncestry?: {
+            [key: string]: {
+              [key: string]: {
+                sessionId: string;
+                provider: string;
+                model?: string;
+                checkpoint?: string;
+                lineage?: {
+                  key: string;
+                  sessionId: string;
+                  provider: string;
+                  model?: string;
+                  checkpoint?: string;
+                }[];
+                resolves?: string[];
+              };
+            };
+          };
+          /** @enum {string} */
+          kind: 'attention';
+          /** Format: date-time */
+          waitingSince: string;
+          message: string;
+          pauseId?: string;
+          /** @enum {string} */
+          form?: 'message' | 'approval' | 'select' | 'multi_select';
+          options?: {
+            id: string;
+            label?: string;
+            does?: string;
+            value?: unknown;
+          }[];
+          /** @enum {boolean} */
+          other?: true;
+          recommendation?: {
+            option: string;
+            why: string;
+            /** @enum {string} */
+            confidence?: 'low' | 'medium' | 'high';
+          };
+          answer?:
+            | {
+                text: string;
+              }
+            | {
+                decision: string;
+                text: string;
+              }
+            | {
+                decisions: string[];
+                text: string;
+              };
+          answeredVia?: string;
+          answeredBy?:
+            | {
+                declared: string;
+              }
+            | {
+                userId: string;
+              };
+          /** Format: date-time */
+          answeredAt?: string;
+          labels?: {
+            [key: string]: string;
+          };
+          pages?: string[];
+          revision?: number;
+          loopQuestionReferences?: {
+            [key: string]: string;
+          };
+          reaskedFrom?: string;
+        };
+    RunStopReason: {
+      /** @enum {string} */
+      reason:
+        | 'no_nodes_completed'
+        | 'node_error'
+        | 'unhandled_error'
+        | 'evidence_missing'
+        | 'budget_refused'
+        | 'source_unavailable'
+        | 'not_finalized'
+        | 'process_terminated'
+        | 'launch_failed'
+        | 'run_not_created'
+        | 'outcome_unknown'
+        | 'checkout_off_branch';
+      /** @enum {string} */
+      signal?: 'SIGINT' | 'SIGTERM';
+    };
+    CancelledByNodeMetadata: {
+      node_id: string;
+      reason: string;
+    };
+    /** @description What a pending run waits for, the run that holds it when one does, and since when. Read only on a pending run: a cancelled or failed start may keep it. */
+    StartWait: {
+      /** @enum {string} */
+      kind: 'checkout' | 'resource' | 'item' | 'install_hold' | 'hold' | 'run_limit';
+      heldBy?: string;
+      /** Format: date-time */
+      since: string;
+    };
+    /** @description What an active run is doing: its steps, when it last recorded anything (the later of its heartbeat and its newest event), its last agent message and its branch. */
+    RunProgress: {
+      steps: {
+        node_id: string;
+        /** @enum {string} */
+        state: 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
+        /** Format: date-time */
+        started_at?: string;
+        duration_ms?: number;
+        /** @enum {boolean} */
+        command?: true;
+        provider?: string;
+        model?: string;
+        /** @enum {string} */
+        tier?: 'small' | 'medium' | 'large';
+        /** @enum {string} */
+        effort?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
+      }[];
+      last_observed_at: string | null;
+      silent_by_design: boolean;
+      last_message: {
+        node_id: string;
+        at: string;
+        text: string;
+        /** @enum {boolean} */
+        truncated?: true;
+      } | null;
+      branch: string | null;
+      base_branch: string | null;
+    } | null;
+    AttentionQueueItem:
+      | components['schemas']['AttentionQueueAttentionItem']
+      | components['schemas']['AttentionQueueUsageLimitItem']
+      | components['schemas']['AttentionQueueStalledItem']
+      | components['schemas']['AttentionQueueUnreadableItem']
+      | components['schemas']['AttentionQueueOwnerLostItem']
+      | components['schemas']['AttentionQueueOverdueWaitItem']
+      | components['schemas']['AttentionQueueStoppedItem']
+      | components['schemas']['AttentionQueueRunFailedItem']
+      | components['schemas']['AttentionQueueRefusedStartItem']
+      | components['schemas']['AttentionQueuePreparationLostItem']
+      | components['schemas']['AttentionQueueUnreadableStartItem']
+      | components['schemas']['AttentionQueueUsageLimitedStartItem']
+      | components['schemas']['AttentionQueueNoWakerItem']
+      | components['schemas']['AttentionQueueUnreadTriggerFilesItem'];
     AttentionQueueCountsResponse: {
       counts: components['schemas']['AttentionQueueCounts'];
       degraded?: {
@@ -12053,6 +12226,8 @@ export interface components {
     RunResumeInput:
       | {
           run: string;
+          /** @description Top-level agent, bash or script nodes to execute fresh, with everything downstream of them, instead of replaying their results */
+          rerun?: string[];
         }
       | {
           /** @description With item: the project the item is in, by id, name or key */
@@ -12064,6 +12239,8 @@ export interface components {
            * @enum {boolean}
            */
           all?: true;
+          /** @description Top-level agent, bash or script nodes to execute fresh, with everything downstream of them, instead of replaying their results */
+          rerun?: string[];
         };
     RunRestartResult: {
       runs: {
@@ -16081,10 +16258,6 @@ export interface components {
         oldestEnqueuedAt: string;
         oldestAgeMs: number;
       }[];
-    };
-    WorkflowRunActionResponse: {
-      success: boolean;
-      message: string;
     };
     ResetWorkflowNodeSessionsResponse: {
       success: boolean;

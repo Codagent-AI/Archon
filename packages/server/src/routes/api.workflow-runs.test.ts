@@ -1642,8 +1642,11 @@ describe('removed run routes', () => {
     const doc = (await (await app.request('/api/openapi.json')).json()) as ReturnType<
       typeof app.getOpenAPIDocument
     >;
-    for (const action of ['approve', 'reject', 'respond', 'answer'])
+    for (const action of ['approve', 'reject', 'respond'])
       expect(doc.paths[`/api/workflows/runs/{runId}/${action}`]).toBeUndefined();
+    // The one fork-only run route: a named review page answers its own run through it, over
+    // the same attention operation (api.run-page-attention.test.ts).
+    expect(doc.paths['/api/workflows/runs/{runId}/answer']?.post).toBeDefined();
     expect(doc.paths['/api/attention/answer']?.post).toBeDefined();
     const response = await app.request('/api/workflows/runs/run-1/approve', { method: 'POST' });
     expect(response.status).toBe(404);

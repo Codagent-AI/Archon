@@ -467,3 +467,10 @@ test('without a workflow name, --supersedes is refused with the usage: a restart
   expect(result.output).not.toContain('--supersedes');
   expect(result.run).not.toHaveBeenCalled();
 });
+
+test('--rerun is refused outside workflow resume, and nothing launches', async () => {
+  const result = await invoke({ rerun: ['check'] }, [repo], { workflowNames: ['probe'] });
+  expect(result.exitCode).toBe(1);
+  expect(result.output).toContain('--rerun is only supported by workflow resume.');
+  expect(result.run).not.toHaveBeenCalled();
+});

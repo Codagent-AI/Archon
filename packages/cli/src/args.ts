@@ -58,6 +58,8 @@ const commandArgOptions = {
   occurrence: { type: 'string' },
   // Repeatable: `--choose a --choose b` answers a multi_select attention wait with both.
   choose: { type: 'string', multiple: true },
+  // Repeatable: `workflow resume --rerun a --rerun b` executes those nodes fresh instead of replaying.
+  rerun: { type: 'string', multiple: true },
   // `workflow answer --recommended`: answer with the option the pause recommends.
   recommended: { type: 'boolean' },
   // `workflow answer|pause --as <name>`: the name the answerer declares.

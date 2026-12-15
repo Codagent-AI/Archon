@@ -739,7 +739,7 @@ Commands:
                              Once paused it keeps its slot and item; resume it with 'workflow resume'
                              With --item: the item's running run; refuses when several are
                              A refusal exits 2; with --json it prints { ok: false, refusal: { code, message } }
-  workflow resume [--run <run-id>] [--project <project>] [--item <key>] [--all] [--data-file <path|->] [--json]
+  workflow resume [--run <run-id>] [--project <project>] [--item <key>] [--all] [--rerun <node-id>]... [--data-file <path|->] [--json]
                              Resume a failed, paused or killed run from completed nodes, in a background owner
                              With --item: the item's failed or paused run; refuses when several are
                              Returns once the run continues; follow it with 'workflow logs <run-id> --follow'

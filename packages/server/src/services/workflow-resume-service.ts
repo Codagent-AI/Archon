@@ -173,7 +173,13 @@ export function serverContinueRun(
   platforms: WorkflowResumePlatforms,
   webAdapter: WebAdapter
 ): RunOperationDeps['continueRun'] {
-  return async (run, actor) => {
+  return async (run, actor, options) => {
+    // `rerun` is a CLI option: the server resumes with the engine's own replay only.
+    if (options?.rerun !== undefined)
+      return {
+        ok: false,
+        refusal: notContinuableHere(run.id, 'it cannot re-run named nodes (a CLI-only option)'),
+      };
     // Child worktrees belong to whoever resumed; credentials stay those of the run's starter.
     const outcome = await resumeWorkflowRunFromServer(
       createSqlWorkflowHost(),

@@ -12,6 +12,7 @@ import {
 } from '@archon/workflows/schemas/terminal-record';
 import { providerEventRecordSchema as engineProviderEventRecordSchema } from '@archon/workflows/schemas/provider-event';
 import { z } from '@hono/zod-openapi';
+import { declaredAnswererNameSchema } from '@archon/workflows/schemas/run-wait';
 import { pageLimitSchema } from './common.schemas';
 import { loopRoundSchema } from '@archon/workflows/schemas/loop-rounds';
 import { runProgressSchema as engineRunProgressSchema } from '@archon/workflows/schemas/run-progress';
@@ -515,3 +516,28 @@ export const workflowRunsQuerySchema = z.object({
   // status/conversationId.
   open: z.enum(['true', 'false']).optional(),
 });
+
+/** GET /api/runs/{runId}/attention response: null when the run needs no one now. Fork-only. */
+export const runAttentionItemResponseSchema = z
+  .object({ item: z.union([attentionQueueItemSchema, z.null()]) })
+  .openapi('RunAttentionItemResponse');
+
+/**
+ * POST /api/workflows/runs/{runId}/answer request body, fork-only: the answer to the pause a
+ * run is held at. `occurrence` is the one the run's item reports; an answer for any other
+ * occurrence is refused. `choose` holds declared option ids (none for a message form);
+ * `recommended: true` chooses the option the wait recommends instead. `as` is the name the
+ * answerer declares for itself, recorded as a claim and never checked.
+ */
+export const answerRunAttentionBodySchema = z
+  .object({
+    occurrence: z.string(),
+    choose: z.array(z.string().min(1)).optional(),
+    recommended: z.literal(true).optional(),
+    text: z.string().optional(),
+    as: declaredAnswererNameSchema.optional(),
+  })
+  .refine(body => body.recommended !== true || (body.choose ?? []).length === 0, {
+    message: 'Use choose or recommended, not both',
+  })
+  .openapi('AnswerRunAttentionBody');

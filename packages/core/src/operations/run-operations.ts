@@ -31,6 +31,8 @@ import {
 import {
   resolveRunTarget,
   runTargetRefusalKinds,
+  runTargetByItemSchema,
+  runTargetByRunSchema,
   runTargetRefusalSchemas,
   runTargetSchema,
   type RunTargetDeps,
@@ -53,6 +55,15 @@ export type RunCancelDeps = RunTargetDeps & {
   operations: Pick<WorkflowOperations, 'cancelWorkflow'>;
 };
 
+/**
+ * What a resume asks of the surface beyond continuing the run. `rerun` names top-level nodes to
+ * execute fresh, with everything downstream of them, instead of replaying their prior results
+ * (fork-only: the CLI's `workflow resume --rerun`). A surface that cannot do it refuses.
+ */
+export interface RunContinueOptions {
+  rerun?: readonly string[];
+}
+
 export type RunOperationDeps = RunTargetDeps & {
   operations: Pick<
     WorkflowOperations,
@@ -68,7 +79,11 @@ export type RunOperationDeps = RunTargetDeps & {
    * server with its own host and chat adapter. The operation owns admission and refusals; this
    * only continues what it admitted.
    */
-  continueRun(run: WorkflowRun, actor: RunActor): Promise<RunContinuation>;
+  continueRun(
+    run: WorkflowRun,
+    actor: RunActor,
+    options?: RunContinueOptions
+  ): Promise<RunContinuation>;
 };
 
 type RunOutcome<Done, Refused> = { ok: true; run: Done } | { ok: false; refusal: Refused };
@@ -664,11 +679,16 @@ export const runResumeRefusals = refusalSet({
 async function resumeOne(
   deps: RunOperationDeps,
   run: WorkflowRun,
-  actor: RunActor
+  actor: RunActor,
+  rerun: readonly string[]
 ): Promise<RunOutcome<RunResumed, RunResumeRunRefusal>> {
   try {
     const checked = await deps.operations.resumeWorkflow(run.id, actor);
-    const continued = await deps.continueRun(checked, actor);
+    const continued = await deps.continueRun(
+      checked,
+      actor,
+      rerun.length > 0 ? { rerun } : undefined
+    );
     if (!continued.ok) return continued;
     return {
       ok: true,
@@ -695,8 +715,25 @@ export const runResumeResultSchema = z.object({
  * finished. With `all`, every run is attempted, and any refusal refuses the operation as
  * `some_refused`.
  */
+const rerunInput = z
+  .array(z.string().min(1))
+  .optional()
+  .describe(
+    'Top-level agent, bash or script nodes to execute fresh, with everything downstream of them, instead of replaying their results'
+  );
+export const runResumeInputSchema = z.union(
+  [
+    runTargetByRunSchema.extend({ rerun: rerunInput }),
+    runTargetByItemSchema.extend({ rerun: rerunInput }),
+  ],
+  {
+    error:
+      'Name one run with run, or one item with project and item, and all: true for each of its runs.',
+  }
+);
+
 const runResume = operation(operatorDeclarations.runResume, {
-  input: runTargetSchema,
+  input: runResumeInputSchema,
   result: runResumeResultSchema,
   refusals: {
     set: runResumeRefusals,
@@ -734,7 +771,9 @@ const runResume = operation(operatorDeclarations.runResume, {
       takesAll: true,
     });
     if (!target.ok) return runResumeRefusals.refuse(target.refusal);
-    const acted = await actOnEach(target.runs, run => resumeOne(deps, run, actor));
+    const acted = await actOnEach(target.runs, run =>
+      resumeOne(deps, run, actor, input.rerun ?? [])
+    );
     if (acted.refused.length === 0) return { ok: true, result: { runs: acted.done } };
     if (!('all' in input && input.all === true))
       return runResumeRefusals.refuse(acted.refused[0].refusal);

@@ -262,14 +262,14 @@ async function confirmDetachedResume(
  * resume works from any directory.
  */
 export function cliContinueRun(cwd: string): RunOperationDeps['continueRun'] {
-  return async run => {
+  return async (run, _actor, options) => {
     const argv = [process.argv[0], process.argv[1], 'workflow', 'run'];
     const cmd = buildDetachedRunCmd(
       BUNDLED_IS_BINARY,
       process.execPath,
       argv,
       cwd,
-      ['--internal-resume-run', run.id],
+      ['--internal-resume-run', run.id, ...(options?.rerun ?? []).flatMap(id => ['--rerun', id])],
       process.execArgv
     );
     return spawnDetachedOwner(

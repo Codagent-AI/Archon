@@ -139,6 +139,12 @@ export const runDeclarations = declareOperations({
           kind: 'boolean',
           description: 'With --item: resume each failed or paused run of the item',
         },
+        rerun: {
+          kind: 'strings',
+          value: '<node-id>',
+          description:
+            'Execute this top-level agent, bash or script node and everything downstream of it fresh; repeatable',
+        },
       },
       noProjectScope: RUN_TARGET_SCOPE,
     },

@@ -974,3 +974,26 @@ test('backend image cleanup failure still fails a successful foreground resume',
     expect(f.defaultRelease).not.toHaveBeenCalled();
   });
 });
+
+test('resume refuses a --rerun node the workflow lacks, before the run is claimed', async () => {
+  await fixture(async f => {
+    const run = await f.paused();
+    const before = await f.store.getWorkflowRun(run.id);
+    const { assertRerunTargets } = await import('./workflow-rerun');
+    await expect(assertRerunTargets(f.host, run, ['second'])).resolves.toBeUndefined();
+    await expect(assertRerunTargets(f.host, run, ['second', 'nope'])).rejects.toThrow(/nope/);
+    await expect(
+      operatorOperationCommand(
+        f.host,
+        'runResume',
+        { run: run.id, rerun: ['nope'] },
+        true,
+        process.env,
+        f.cwd
+      )
+    ).rejects.toThrow(/nope/);
+    // Nothing was claimed or spawned: the run is as it was.
+    expect((await f.store.getWorkflowRun(run.id))?.status).toBe(before?.status);
+    expect(f.accepted).not.toHaveBeenCalled();
+  });
+});

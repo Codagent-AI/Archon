@@ -51,6 +51,8 @@ const WORKFLOW_RUN_FLAGS = [
   'internal-detached-worktree-identifier',
   // The run a resume's detached owner continues (`cliContinueRun`, workflow-detach.ts).
   'internal-resume-run',
+  // Passed to that owner with `internal-resume-run`: the nodes the resume executes fresh.
+  'rerun',
 ] as const satisfies Flags;
 
 /**

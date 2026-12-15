@@ -6,6 +6,9 @@ import {
   mockGetCodebase,
   MOCK_RUNNING_RUN,
   makeApp,
+  makeDashboardWorkflowRun,
+  mockAnswerAttentionWait,
+  mockListAttentionQueueRows,
 } from '../test/api-workflow-runs-harness';
 import { describe, test, expect, beforeEach, afterEach, spyOn } from 'bun:test';
 import { getLog } from './api-route-kit';
@@ -395,6 +398,40 @@ describe('GET /api/runs/:runId/artifacts', () => {
       expect(response.headers.get('access-control-allow-headers')?.toLowerCase()).toContain(
         'content-type'
       );
+    });
+
+    // The two addresses are routes of this server, not only words in a policy: a page that
+    // follows the policy reads its run's item and answers it, and no other run's.
+    test('the addresses the named page may reach read and answer its own run', async () => {
+      const id = '5b1f0a3e-0000-4000-8000-0000000000aa';
+      const run = { ...waitingRun(attention({ options: [{ id: 'go' }], form: 'select' })), id };
+      const named = await csp(run, 'review/page.html', id);
+      const [read, answer] = (/connect-src (\S+) (\S+)/.exec(named) ?? []).slice(1) as [
+        string,
+        string,
+      ];
+      expect(read).toBe(`http://localhost:3090/api/runs/${id}/attention`);
+      expect(answer).toBe(`http://localhost:3090/api/workflows/runs/${id}/answer`);
+      mockGetWorkflowRun.mockImplementation(async runId => (runId === id ? run : null));
+      mockListAttentionQueueRows.mockImplementation(async () => [makeDashboardWorkflowRun(run)]);
+      mockAnswerAttentionWait.mockClear();
+      const { app } = makeApp();
+      const item = (await (await app.request(read)).json()) as {
+        item: { run: { id: string; occurrence: string } };
+      };
+      expect(item.item.run).toMatchObject({ id, occurrence: 'p-1' });
+      const send = (occurrence: string) =>
+        app.request(answer, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ occurrence, choose: ['go'] }),
+        });
+      expect((await send('p-0')).status).toBe(409);
+      expect(mockAnswerAttentionWait).not.toHaveBeenCalled();
+      expect((await send(item.item.run.occurrence)).status).toBe(200);
+      expect(mockAnswerAttentionWait).toHaveBeenCalledTimes(1);
+      mockGetWorkflowRun.mockReset();
+      mockListAttentionQueueRows.mockReset();
     });
 
     test('lets an opaque-origin page read the attention response', async () => {

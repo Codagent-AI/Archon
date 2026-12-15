@@ -11,7 +11,16 @@ import {
   type AttentionItemDeps,
 } from '@archon/core/operations/attention-items';
 import { countAttentionQueue } from '@archon/workflows/attention-counts';
-import { readAttentionList, heldRunOf, isHeldByRun } from '@archon/workflows/attention-queue';
+import {
+  readAttentionList,
+  readAttentionQueueItem,
+  heldRunOf,
+  isHeldByRun,
+  itemOccurrence,
+} from '@archon/workflows/attention-queue';
+import { invokeOperation } from '@archon/core/operations/operation';
+import { attentionRefusals } from '@archon/core/operations/attention-operations';
+import { operatorOperations } from '@archon/core/operations/operator-operations';
 import {
   parseAttentionQueueRequest,
   type AttentionQueueScope,
@@ -26,9 +35,11 @@ import { resolveRunActor } from './api-request-auth';
 import {
   apiError,
   getLog,
+  getValidatedBody,
   getValidatedQuery,
   jsonError,
   openApiRouteRegistrar,
+  REFUSAL_KIND_STATUS,
 } from './api-route-kit';
 import { toApiDashboardWorkflowRun } from './api-serializers';
 import {
@@ -36,7 +47,10 @@ import {
   attentionQueueQuerySchema,
   attentionStreamLineResponseSchema,
   attentionStreamQuerySchema,
+  answerRunAttentionBodySchema,
+  runAttentionItemResponseSchema,
   runsNeedingAttentionResponseSchema,
+  workflowRunActionResponseSchema,
 } from './schemas/workflow.schemas';
 
 const getRunsNeedingAttentionRoute = createRoute({
@@ -57,6 +71,48 @@ const getRunsNeedingAttentionRoute = createRoute({
     400: jsonError('Bad request'),
     500: jsonError('Server error'),
     503: jsonError('The caller could not be looked up'),
+  },
+});
+
+// The two run-scoped routes below are fork-only. A review page served for a run may reach only
+// that run's attention and answer (the page policy in `api.artifacts.ts`), and upstream's
+// operations take the run in the request body, so they cannot be allowed to a page. These
+// routes name the run in the address and answer through the same attention operations.
+const getRunAttentionItemRoute = createRoute({
+  method: 'get',
+  path: '/api/runs/{runId}/attention',
+  tags: ['Workflows'],
+  summary: 'Read the attention queue item a run stands for',
+  request: { params: z.object({ runId: z.string() }) },
+  responses: {
+    200: {
+      content: { 'application/json': { schema: runAttentionItemResponseSchema } },
+      description: 'The item, or null when the run needs no one now',
+    },
+    404: jsonError('Not found'),
+    500: jsonError('Server error'),
+  },
+});
+
+const answerRunAttentionRoute = createRoute({
+  method: 'post',
+  path: '/api/workflows/runs/{runId}/answer',
+  tags: ['Workflows'],
+  summary: 'Answer the pause a run is held at, naming its occurrence',
+  request: {
+    params: z.object({ runId: z.string() }),
+    body: { content: { 'application/json': { schema: answerRunAttentionBodySchema } } },
+  },
+  responses: {
+    200: {
+      content: { 'application/json': { schema: workflowRunActionResponseSchema } },
+      description: 'Answered',
+    },
+    400: jsonError('Bad request'),
+    403: jsonError('Run action forbidden'),
+    404: jsonError('Not found'),
+    409: jsonError('The answer names an occurrence the run is no longer paused at'),
+    500: jsonError('Server error'),
   },
 });
 
@@ -205,12 +261,92 @@ export function registerAttentionStreamRoute(
 }
 
 /**
+ * Why an answer to `runId`'s page cannot land, or null. A page reaches only its own run, and
+ * only the occurrence it was served; anything else is stale, not a different run's question.
+ */
+function staleAnswer(
+  item: Awaited<ReturnType<typeof readAttentionQueueItem>>,
+  runId: string,
+  occurrence: string
+): string | null {
+  const held = item === undefined || item === null ? undefined : heldRunOf(item);
+  const current = item === undefined || item === null ? null : itemOccurrence(item);
+  if (held === undefined || current === null || held.id !== runId)
+    return `Workflow run '${runId}' is not paused for an answer.`;
+  return current === occurrence
+    ? null
+    : `The answer names occurrence '${occurrence}', but the run is paused at '${current}'.`;
+}
+
+/**
  * The attention queue's list route. `attention` is the queue and answer rule the attention
  * operations use, so a listed item's `answerRefusals` say what an answer through them would.
  */
 export function registerRunAttentionRoutes(app: OpenAPIHono, attention: AttentionItemDeps): void {
   const registerOpenApiRoute = openApiRouteRegistrar(app);
   const attentionQueue = attention.queue;
+
+  // GET /api/runs/:runId/attention - The item a run stands for; a parent blocked on sub-runs
+  // resolves to its child's item.
+  registerOpenApiRoute(getRunAttentionItemRoute, async c => {
+    const runId = c.req.param('runId') ?? '';
+    try {
+      const item = await readAttentionQueueItem(attentionQueue, runId);
+      if (item === undefined) return apiError(c, 404, 'Workflow run not found');
+      return c.json({ item });
+    } catch (error) {
+      getLog().error({ err: error, runId }, 'api.run_attention_item_failed');
+      return apiError(c, 500, 'Failed to read the attention queue item');
+    }
+  });
+
+  // POST /api/workflows/runs/:runId/answer - Answer the pause the run is held at. The
+  // occurrence must be the one the run's item holds now; the answer itself goes through the
+  // attention answer operation, so every rule it applies applies here.
+  registerOpenApiRoute(answerRunAttentionRoute, async c => {
+    const runId = c.req.param('runId') ?? '';
+    try {
+      const run = await workflowDb.getWorkflowRun(runId);
+      if (!run) return apiError(c, 404, 'Workflow run not found');
+      const body = getValidatedBody(c, answerRunAttentionBodySchema);
+      const item = await readAttentionQueueItem(attentionQueue, runId);
+      const stale = staleAnswer(item, runId, body.occurrence);
+      if (stale !== null) return apiError(c, 409, stale);
+      if (item === undefined || item === null) throw new Error('unreachable: stale answer');
+      const requester = await resolveRunActor(c);
+      const actor =
+        requester.kind === 'operator' && body.as !== undefined
+          ? { ...requester, declared: body.as }
+          : requester;
+      const input = {
+        ref: item.ref,
+        ...(body.recommended === true
+          ? { recommended: true as const }
+          : { choose: body.choose ?? [] }),
+        ...(body.text !== undefined ? { text: body.text } : {}),
+      };
+      const outcome = await invokeOperation(
+        operatorOperations.attentionAnswer,
+        attention,
+        input,
+        actor,
+        'api'
+      );
+      if (!outcome.ok) {
+        const { refusal } = outcome;
+        return apiError(
+          c,
+          REFUSAL_KIND_STATUS[attentionRefusals.kinds[refusal.code]],
+          refusal.message
+        );
+      }
+      return c.json({ success: true, message: `Workflow answered: ${run.workflow_name}.` });
+    } catch (error) {
+      if (error instanceof UserLookupFailedError) return apiError(c, 503, error.message);
+      getLog().error({ err: error, runId }, 'api.run_attention_answer_failed');
+      return apiError(c, 500, 'Failed to answer workflow run');
+    }
+  });
 
   // GET /api/runs/attention - The attention queue. A server has no working directory, so
   // without `project` the scope is the whole install.

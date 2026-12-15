@@ -411,8 +411,13 @@ export async function cliOperatorDeps(
     },
     runTargets: { store: host.deps.store, codebases: host.records.codebases },
     // Loaded only when a resume continues a run, so other operations do not load the launch.
-    continueRun: async (...args: Parameters<RunOperationDeps['continueRun']>) =>
-      (await import('./workflow-detach')).cliContinueRun(cwd)(...args),
+    continueRun: async (...args: Parameters<RunOperationDeps['continueRun']>) => {
+      // A `--rerun` node the workflow lacks is refused here, before a detached owner starts.
+      const [run, , options] = args;
+      if (options?.rerun !== undefined)
+        await (await import('./workflow-rerun')).assertRerunTargets(host, run, options.rerun);
+      return (await import('./workflow-detach')).cliContinueRun(cwd)(...args);
+    },
     // A signalled wait is continued here at once, as a wake pass would, so a CLI-only install
     // needs no waker for it. Loaded only when a signal lands, like `continueRun`.
     continueSignaledWait: async (ref: string, runId: string) =>

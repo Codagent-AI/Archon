@@ -2806,7 +2806,7 @@ A usage error, such as no input at all, exits `1`.
 Resume a run: a failed or paused run, or a run its killed process left `running`. Nodes that completed in the earlier attempt are skipped. A failed run, or one its killed process left `running`, in which no node completed runs again from its first node, under the same run id, in the same checkout and with the inputs, source and configuration it started with. A run [paused by an operator](#workflow-pause) continues at the next node, as if it had not stopped. Resume never picks a run for you; find the id with `archon workflow runs` (`--item <key>` narrows it to one item).
 
 ```bash
-archon workflow resume --run <run-id> [--json]
+archon workflow resume --run <run-id> [--rerun <node-id>]... [--json]
 archon workflow resume --project <project> --item <key> [--all] [--json]
 archon workflow resume --data-file <path|-> [--json]
 ```
@@ -2815,7 +2815,7 @@ archon workflow resume --data-file <path|-> [--json]
 [`POST /api/run/resume`](/reference/api/) reach the same `runResume` entry, take
 the same input and give the same result and refusals. It takes no positional and no
 `--chat-project-id`. `--run` takes the run's full id; a prefix names no run. `--data-file`
-takes the same input as JSON: `{ "run" }` or `{ "project", "item", "all"? }`. The input names
+takes the same input as JSON: `{ "run", "rerun"? }` or `{ "project", "item", "all"?, "rerun"? }`. The input names
 the run, so resume works from any directory, inside a project or not.
 
 With `--project <project> --item <key>`, resume acts on the [item's](#items) run that is
@@ -2827,6 +2827,14 @@ and lists them; name one with `--run`, or pass `--all` to resume each in start o
 `--all`, one run's refusal does not stop the rest; every run is attempted, and when any is
 refused the command refuses as `some_refused`, naming the runs it resumed and why each other
 was refused.
+
+`--rerun <node-id>` (repeatable) runs that node fresh, and everything downstream of it, instead of
+reusing the earlier attempt's output. It names a top-level agent, bash or script node of the
+run's own workflow; every other node that completed is still skipped. An id the workflow does not
+have is refused before the run is claimed and before any background process starts, and a
+run that records nowhere to load its workflow from is refused the same way. Only the CLI
+re-runs named nodes: the Web console's resume refuses `rerun` as `not_continuable_here`, and
+`workflow run` refuses `--rerun`. With `--json` the refusal prints `{ "ok": false, "refusal": ... }`.
 
 Resume always hands the run to a background process and returns once that process has
 claimed the run; it does not run the workflow in your shell. The background process runs in
