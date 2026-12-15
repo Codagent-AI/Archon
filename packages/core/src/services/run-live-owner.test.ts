@@ -27,7 +27,6 @@ import {
   withRunLiveOwner,
   type RunLiveOwnerWatchEvent,
 } from './run-live-owner';
-import { HOLD_RETRY_INTERVAL_MS, holdRunLiveOwner } from './run-live-owner-hold';
 import { currentProcessOwner } from '@archon/paths/process-owner';
 import { unprovenOwnerAdvice } from './run-owner-endpoint';
 
@@ -102,11 +101,6 @@ function deadPid(): number {
   return Bun.spawnSync([process.execPath, '--version']).pid;
 }
 
-/** Whether something answers on the run's endpoint. */
-async function answers(runId: string): Promise<boolean> {
-  return (await probeRunOwnerEndpoint(runId)) === 'answers';
-}
-
 describe('run live owner', () => {
   test('publishes one exact-run endpoint and treats a connection as a harmless probe', async () => {
     const runId = `owner-${crypto.randomUUID()}`;
@@ -143,104 +137,6 @@ describe('run live owner', () => {
       await owner.close();
     }
     expect(isRunOwnedByThisProcess(runId)).toBe(false);
-  });
-
-  test('overlapping holds share one endpoint that outlives the first release', async () => {
-    const runId = `hold-${crypto.randomUUID()}`;
-    // The second continuation starts while the first is still opening the endpoint.
-    const [first, second] = await Promise.all([holdRunLiveOwner(runId), holdRunLiveOwner(runId)]);
-    expect(first).not.toBeNull();
-    expect(second).not.toBeNull();
-    expect(isRunOwnedByThisProcess(runId)).toBe(true);
-    expect(await answers(runId)).toBe(true);
-    // The continuation that opened it loses the resume claim; the other one runs the parent.
-    await first?.();
-    await first?.();
-    expect(isRunOwnedByThisProcess(runId)).toBe(true);
-    expect(await answers(runId)).toBe(true);
-    await second?.();
-    expect(isRunOwnedByThisProcess(runId)).toBe(false);
-    expect(await answers(runId)).toBe(false);
-  });
-
-  test('a continuation inside the run own owner keeps that owner and does not wait', async () => {
-    const runId = `hold-owned-${crypto.randomUUID()}`;
-    const owner = await startRunLiveOwner(runId);
-    try {
-      const started = Date.now();
-      const release = await holdRunLiveOwner(runId, { insideOwner: true });
-      expect(release).not.toBeNull();
-      await release?.();
-      expect(Date.now() - started).toBeLessThan(HOLD_RETRY_INTERVAL_MS);
-      expect(isRunOwnedByThisProcess(runId)).toBe(true);
-    } finally {
-      await owner.close();
-    }
-  });
-
-  test('a finishing sub-run waits out an in-process owner that closes, then publishes its own endpoint', async () => {
-    const runId = `hold-outside-${crypto.randomUUID()}`;
-    const outside = await startRunLiveOwner(runId);
-    const closeLater = Bun.sleep(250).then(() => outside.close());
-    const release = await holdRunLiveOwner(runId);
-    await closeLater;
-    expect(release).not.toBeNull();
-    // The outside owner is gone, and the parent is still reachable.
-    expect(await answers(runId)).toBe(true);
-    await release?.();
-    expect(await answers(runId)).toBe(false);
-
-    // An outside owner that never closes is given up on: the caller goes on to the claim.
-    const stuck = await startRunLiveOwner(`hold-stuck-outside-${crypto.randomUUID()}`);
-    try {
-      expect(await holdRunLiveOwner(stuck.lease.runId)).toBeNull();
-    } finally {
-      await stuck.close();
-    }
-  });
-
-  test('a new hold waits for the previous release to finish closing, and its endpoint outlasts it', async () => {
-    const runId = `hold-closing-own-${crypto.randomUUID()}`;
-    const first = await holdRunLiveOwner(runId);
-    const closingFirst = first?.();
-    const second = await holdRunLiveOwner(runId);
-    await closingFirst;
-    expect(second).not.toBeNull();
-    expect(isRunOwnedByThisProcess(runId)).toBe(true);
-    expect(await answers(runId)).toBe(true);
-    await second?.();
-    expect(await answers(runId)).toBe(false);
-  });
-
-  test('waits for another process to close its endpoint, then gives up with null', async () => {
-    const listenForeign = async (runId: string): Promise<Server> => {
-      const server = createServer();
-      await new Promise<void>(resolve => server.listen(runLiveOwnerPath(runId), resolve));
-      return server;
-    };
-    const closeForeign = async (runId: string, server: Server): Promise<void> => {
-      await new Promise<void>(resolve => server.close(() => resolve()));
-      rmSync(runLiveOwnerPath(runId), { force: true });
-    };
-
-    // The original owner closes just after the child's hold started.
-    const closingId = `hold-closing-${crypto.randomUUID()}`;
-    const closing = await listenForeign(closingId);
-    const closeLater = Bun.sleep(250).then(() => closeForeign(closingId, closing));
-    const release = await holdRunLiveOwner(closingId);
-    await closeLater;
-    expect(release).not.toBeNull();
-    expect(isRunOwnedByThisProcess(closingId)).toBe(true);
-    await release?.();
-
-    // One that never closes is given up on, so the caller goes on to the resume claim.
-    const stuckId = `hold-stuck-${crypto.randomUUID()}`;
-    const stuck = await listenForeign(stuckId);
-    try {
-      expect(await holdRunLiveOwner(stuckId)).toBeNull();
-    } finally {
-      await closeForeign(stuckId, stuck);
-    }
   });
 
   // The store resumes a running run only under a held lease for it (`requireOwnerlessLease`).

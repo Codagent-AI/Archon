@@ -206,7 +206,9 @@ async function listenWithoutReplacingOwner(
     await listen(server, path);
     return;
   } catch (error) {
-    if (!isNodeError(error) || error.code !== 'EADDRINUSE') throw error;
+    if (!isNodeError(error) || error.code !== 'EADDRINUSE' || process.platform === 'win32') {
+      throw error;
+    }
   }
 
   // This process holds the lock, which therefore names it and not whoever left the socket.

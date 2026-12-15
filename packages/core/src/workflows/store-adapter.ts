@@ -75,7 +75,6 @@ import * as isolationEnvironmentsDb from '../db/isolation-environments';
 import type { IIsolationStore } from '@archon/isolation';
 import * as envVarDb from '../db/env-vars';
 import { getAgentProvider } from '../services/provider-admission';
-import { holdRunLiveOwner } from '../services/run-live-owner-hold';
 import type { WorktreeOwnershipReaders } from '../services/cleanup/run-worktree';
 import { loadConfig as loadMergedConfig, loadGlobalConfig } from '../config/config-loader';
 import { createLogger } from '@archon/paths';
@@ -590,7 +589,6 @@ export function createWorkflowDeps(
   return {
     store,
     credentialStore,
-    holdRunOwner: holdRunLiveOwner,
     runEndedStarts: createRunEndedStarts({
       ...onBindings,
       endedCheckout,
