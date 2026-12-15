@@ -127,6 +127,7 @@ afterAll(async () => {
 async function environment() {
   const home = trackRoot(await mkdtemp(join(tmpdir(), 'archon-fork-plugin-')));
   return {
+    configPath: join(home, 'config.yaml'),
     pluginsDir: join(home, 'plugins'),
     projectDir: home,
     archonVersion: version,

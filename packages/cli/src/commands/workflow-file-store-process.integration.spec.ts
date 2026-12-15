@@ -18,10 +18,9 @@ import {
   isolatedCheckout,
   listRuns,
   until,
-  waitingForSlot,
   withoutClaudeLogin,
 } from '../test-support/file-store-scratch';
-import { getLogLevel, setLogLevel } from '@archon/paths';
+import { getArchonConfigPath, getLogLevel, setLogLevel } from '@archon/paths';
 import { clearPlatformPolicies } from '@archon/core/platforms/registry';
 
 // The file store where the CLI process is the subject: cli.ts store routing and startup
@@ -77,7 +76,7 @@ function fixture(
     trap = join(root, 'sql-opens');
   mkdirSync(join(project, '.archon/workflows'), { recursive: true });
   mkdirSync(home);
-  writeFileSync(join(home, 'config.yaml'), config);
+  writeFileSync(getArchonConfigPath(home), config);
   writeFileSync(
     join(project, '.archon/workflows/portable.yaml'),
     `name: portable
@@ -89,11 +88,9 @@ nodes:
     bash: echo executed >> before-count; echo before
   - id: review
     depends_on: [before]
-    approval:
-      message: Approve?
-      decisions:
-        - id: approve
-        - id: reject
+    wait:
+      attention: Approve?
+      form: approval
   - id: after
     depends_on: [review]
     bash: echo finished > result.txt
@@ -129,9 +126,6 @@ await import(${src('packages/cli/src/cli.ts')});`
     ...process.env,
     ARCHON_HOME: home,
     DATABASE_URL: '',
-    GITHUB_APP_ID: '',
-    GITHUB_APP_PRIVATE_KEY: '',
-    GITHUB_APP_PRIVATE_KEY_PATH: '',
     GITHUB_APP_CLIENT_ID: '',
     TOKEN_ENCRYPTION_KEY: '',
     ARCHON_USER_ID: 'file-operator',
@@ -151,7 +145,13 @@ async function cli(
 ): Promise<{ output: string; error: string; code: number }> {
   return f.scope.run([process.execPath, f.entry, ...args], launchCwd, env, input);
 }
-/** A Claude environment with no login, so only project settings can supply one. */
+/** Starts the CLI and resolves once it logs that its start waits for admission. */
+async function startUntilItWaits(f: Fixture, args: string[]) {
+  const command = [process.execPath, f.entry, ...args, '--verbose'];
+  const started = f.scope.start(command, f.project, f.env);
+  await until(() => started.printed().includes('workflow.start_wait'));
+  return started;
+}
 
 test('a foreground run refuses per-user GitHub under files, and prints its progress to the gate', async () => {
   const f = fixture();
@@ -178,7 +178,6 @@ test('a foreground run refuses per-user GitHub under files, and prints its progr
   expect(started.error).toContain('[workflow] Transcript: ');
   expect(started.error).toContain('[before] Started\n');
   expect(started.error).toMatch(/\[before\] Completed \(\d/);
-  expect(started.error).toContain('[review] Waiting for approval: Approve?\n');
   expect((await listRuns(f, false)).map(run => run.status)).toEqual(['paused']);
   expect(existsSync(f.trap)).toBe(false);
   expect(existsSync(join(f.home, 'archon.db'))).toBe(false);
@@ -200,17 +199,18 @@ test('a hand start waits while its resource is full and --no-wait refuses it', a
 
   const refused = await run('quick', '--no-wait');
   expect(refused.code, refused.output + refused.error).not.toBe(0);
-  expect(refused.output + refused.error).toContain("Resource 'build' is full");
+  // Both workflows are read-only, so the held run does not hold the checkout against this
+  // start; only the full slot refuses it.
+  expect(refused.output + refused.error).toContain("Resource 'build' is full (held by run ");
   expect(existsSync(join(f.project, 'quick-ran'))).toBe(false);
 
-  const waiting = run('quick');
-  await waitingForSlot(f, 'quick');
+  const quick = ['workflow', 'run', 'quick', '--folder', '--no-worktree'];
+  const waiting = await startUntilItWaits(f, quick);
   expect(existsSync(join(f.project, 'quick-ran'))).toBe(false);
   writeFileSync(join(f.project, 'release'), '');
   expect(await held).toMatchObject({ code: 0 });
-  const waited = await waiting;
+  const waited = await waiting.result;
   expect(waited, waited.output + waited.error).toMatchObject({ code: 0 });
-  expect(waited.output + waited.error).toContain("Waiting for resource 'build'");
   expect(readFileSync(join(f.project, 'quick-ran'), 'utf8')).toBe('ran\n');
 }, 60000);
 // Windows has no SIGINT or SIGTERM delivery to a child: kill() ends it at once, so no
@@ -230,12 +230,10 @@ test.skipIf(process.platform === 'win32')(
     const held = cli(f, args('held'));
     while (!existsSync(join(f.project, 'held-started'))) await Bun.sleep(50);
 
-    const waiting = f.scope.start([process.execPath, f.entry, ...args('quick')], f.project, f.env);
-    await waitingForSlot(f, 'quick');
+    const waiting = await startUntilItWaits(f, args('quick'));
     waiting.child.kill('SIGINT');
     const interrupted = await waiting.result;
     expect(interrupted.code).not.toBe(0);
-    expect(interrupted.output + interrupted.error).toContain("Waiting for resource 'build'");
     writeFileSync(join(f.project, 'release'), '');
     expect(await held).toMatchObject({ code: 0 });
 
@@ -287,11 +285,9 @@ nodes:
     bash: echo executed > before-count
   - id: review
     depends_on: [before]
-    approval:
-      message: Ready?
-      decisions:
-        - id: approve
-        - id: reject
+    wait:
+      attention: Ready?
+      form: approval
   - id: ai
     depends_on: [review]
     prompt: Say hello
@@ -517,20 +513,43 @@ nodes:
   expect(existsSync(f.trap)).toBe(false);
   expect(existsSync(join(f.home, 'archon.db'))).toBe(false);
 }, 30000);
-test('a refused detached JSON resume prints its refusal and exits 1', async () => {
+test('a refused JSON resume prints its refusal and exits 2', async () => {
   const f = fixture();
   // A folder run registers the project the resume resolves in.
   const started = await cli(f, ['workflow', 'run', 'portable', '--folder', '--no-worktree']);
   expect(started, started.output + started.error).toMatchObject({ code: 0 });
   const id = randomUUID();
-  const result = await cli(f, ['workflow', 'resume', id, '--detach', '--json']);
-  expect(result.code, result.error).toBe(1);
-  expect(JSON.parse(result.output)).toEqual({
+  const result = await cli(f, ['workflow', 'resume', '--run', id, '--json']);
+  expect(result.code, result.error).toBe(2);
+  expect(JSON.parse(result.output)).toMatchObject({
     ok: false,
-    runId: id,
-    action: 'resume',
-    error: `Workflow run not found: ${id}`,
+    refusal: { code: 'unknown_run' },
   });
+}, 30000);
+test('a resume from a directory outside every project continues the run', async () => {
+  const f = fixture();
+  writeFileSync(
+    join(f.project, '.archon/workflows/flaky.yaml'),
+    `name: flaky
+description: fails once, then passes
+worktree:
+  enabled: false
+nodes:
+  - id: once
+    bash: test -f failed-once || { touch failed-once; exit 1; }
+`
+  );
+  const failed = await cli(f, ['workflow', 'run', 'flaky', '--folder', '--no-worktree']);
+  expect(failed.code, failed.output + failed.error).toBe(1);
+  const [run] = await listRuns(f, true);
+  expect(run?.status).toBe('failed');
+  // The fixture root is neither a git repository nor a registered project. The resume names
+  // its run, and its detached owner reads everything from the run's record.
+  const resumed = await cli(f, ['workflow', 'resume', '--run', run?.id ?? ''], f.env, '', f.root);
+  expect(resumed, resumed.output + resumed.error).toMatchObject({ code: 0 });
+  await until(async () =>
+    (await listRuns(f, false)).some(r => r.id === run?.id && r.status === 'completed')
+  );
 }, 30000);
 test('state put --raw reads stdin as text and state get --raw prints the value alone', async () => {
   const f = fixture();

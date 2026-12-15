@@ -5,6 +5,7 @@ import type { InteractionAdmission } from '../interaction-admission';
 import { newNodeInvocation, startNodeExecution } from '../node-execution';
 import { observeCheckout } from '../checkout-observation';
 import { buildAiNodeEnvironment, hostCliEnvironment } from '../exec-environment';
+import { agentArchonHomeEnv } from '@archon/paths/archon-paths';
 import type { NodeExecutionResult } from '../node-record-serialization';
 import type { FanOutFrame, NodeExecutionRecord, NodeInvocation } from '../schemas/node-execution';
 import type { CheckoutObservation } from '../schemas/checkout-observation';
@@ -26,6 +27,7 @@ import type {
   WorkflowRun,
 } from '../schemas';
 import type { DagResumeSnapshot, PersistedNodeOutput, PriorFailedNode } from '../store';
+import type { ReplayPlan } from './replay-plan';
 import type { RunBudgetLedger } from '../run-budget';
 import {
   isExportedSessionKey,
@@ -230,9 +232,7 @@ export interface RunLayersContext extends RunInputs, RunDerived {
    * layer runs sequentially. Set per layer; never inherited.
    */
   guardedLayerSnapshots?: Set<string>;
-  bodyGateOwner?: { nodeId: string; bodyGateId: string; iteration: number };
   unfinishedInvocations?: DagResumeSnapshot['unfinishedInvocations'];
-  loopUsageBaselines?: DagResumeSnapshot['loopUsageBaselines'];
   /** Each workflow path dispatches once per segment; prior events are the fixed accounting baseline. */
   reportedChildUsage?: DagResumeSnapshot['reportedChildUsage'];
   unattributedChildUsagePaths?: DagResumeSnapshot['unattributedChildUsagePaths'];
@@ -255,6 +255,11 @@ export interface RunLayersContext extends RunInputs, RunDerived {
    * deletion still stop between layers, and unclaimed instances still cannot start.
    */
   claimedWorkPausePolicy?: ClaimedWorkPausePolicy;
+  /**
+   * What this pass does with each node of `layers`: reuse, replay a failure, run, or decide
+   * live. Run-start preflight checks the same plan, so a node it did not check never dispatches.
+   */
+  replayPlan: ReplayPlan;
   /** Resume cache: node ids that completed in a prior run (top-level only; undefined for body). */
   priorCompletedNodes?: Map<string, PersistedNodeOutput>;
   /**
@@ -308,21 +313,10 @@ export interface RunLayersContext extends RunInputs, RunDerived {
   fanOutPath: readonly FanOutFrame[];
   /**
    * One {@link LoopBodyScope} per enclosing loop_group iteration, outermost first; empty
-   * outside a loop_group body. Every body node template resolves its `$LOOP_PREV.*` and
-   * `$LOOP_USER_INPUT` references against these, in the same pass as its other references.
+   * outside a loop_group body. Every body node template resolves its `$LOOP_PREV.*`
+   * references against these, in the same pass as its other references.
    */
   loopBodyScopes: readonly LoopBodyScope[];
-  /**
-   * Per-iteration `$LOOP_USER_INPUT` free-text for loop_group body `exec:` nodes, delivered
-   * into the subprocess as an env var (#2115, #2725). `script:` nodes never splice this into
-   * source (unsafe for TS/Python) and rely on this env var exclusively. `bash:` nodes get it
-   * as a second channel alongside the loop scope's shell-quoted splice of the literal
-   * `$LOOP_USER_INPUT` token — this env var is what covers an indirect
-   * read (`${LOOP_USER_INPUT}`, `printenv`, `env`) that splice can't reach. Only non-empty on
-   * the first resumed iteration of an interactive group; undefined for the top-level DAG
-   * (top-level exec nodes have no loop user input).
-   */
-  bodyLoopUserInput?: string;
 }
 
 /**
@@ -391,7 +385,9 @@ export function aiNodeEnvironment(
 ): Record<string, string> {
   return buildAiNodeEnvironment(
     execution,
-    hostCliEnvironment(ctx.execContext, ctx.config.envVars ?? {})
+    hostCliEnvironment(ctx.execContext, ctx.config.envVars ?? {}),
+    // The engine's own home: project env cannot move the install a node acts on.
+    agentArchonHomeEnv()
   );
 }
 

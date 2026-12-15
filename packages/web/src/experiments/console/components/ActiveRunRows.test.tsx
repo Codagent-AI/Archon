@@ -20,13 +20,7 @@ const {
 function render(runs: Run[], expanded = false): string {
   return renderToStaticMarkup(
     <MemoryRouter>
-      <ActiveRunRows
-        runs={runs}
-        showProject={false}
-        selectedRunId={null}
-        promotedRunIds={new Set()}
-        expanded={expanded}
-      />
+      <ActiveRunRows runs={runs} showProject={false} selectedRunId={null} expanded={expanded} />
     </MemoryRouter>
   );
 }
@@ -115,7 +109,7 @@ describe('a compact row', () => {
     const html = render([attentionRun]);
 
     expect(html).toContain('Rotate the key');
-    expect(html).toContain('Resume');
+    expect(html).toContain('Abandon');
     expect(html).toContain('Waiting for action');
   });
 });

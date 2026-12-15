@@ -14,10 +14,10 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { removeTempTree } from '@archon/paths/test-utils';
-import { isRunOwnerAnswering } from '@archon/core/services/run-live-owner';
+import { probeRunOwner } from '@archon/core/services/run-live-owner';
 import { captureWorkflowCommand } from '../test-support/command';
 import { spyOnJsonStdout } from '../test-support/workflow-harness-output';
-import { workflowResumeCommand } from './workflow-control';
+import { continueResumedRun } from './workflow-control';
 import { workflowWaitCommand } from './workflow-query';
 import { workflowRunCommand } from './workflow-run-owned';
 
@@ -108,7 +108,7 @@ describe('wait immediately after resume', () => {
       const runId = await runForeground(fixture, name);
       expect(latestRun(fixture).status).toBe('paused');
       await inHost(fixture, async host => {
-        expect(await workflowResumeCommand(host, runId, false, fixture.projectRoot)).toBe(0);
+        await continueResumedRun(host, runId);
       });
       let code = -1;
       let payload: unknown;
@@ -188,7 +188,7 @@ describe('a durable wait deadline is enforced by the owning command', () => {
     const runId = await runForeground(fixture, 'wait-attention');
     expect(latestRun(fixture).status).toBe('paused');
     await inHost(fixture, async () => {
-      expect(await isRunOwnerAnswering(runId)).toBe(false);
+      expect(await probeRunOwner(runId)).toBe('absent');
     });
   }, 30_000);
 });

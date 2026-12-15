@@ -12,7 +12,6 @@ import { createLogger } from '@archon/paths';
 import {
   createTransactionReads,
   isConversationResetTarget,
-  isResumable,
   listRunEvents,
   newestFirst,
 } from './transaction-reads';
@@ -29,6 +28,7 @@ import { replaceStreamToolCallAttention } from '../schemas/run-attention';
 import { randomUUID } from 'node:crypto';
 import {
   WorkflowNotResumableError,
+  ResumeOutcomeUnknownError,
   WorkflowRunPauseConflictError,
   type IWorkflowStore,
   type WorkflowEventInput,
@@ -56,7 +56,9 @@ import {
   operatorPauseWrite,
 } from '../store';
 import { EXECUTION_OWNER_METADATA_KEY } from '../schemas/run-metadata';
+import { START_WAIT_METADATA_KEY } from '../schemas/start-wait';
 import {
+  isResumableRunStatus,
   isTerminalRunStatus,
   isWorkflowWaitContext,
   readWorkflowWaitContext,
@@ -66,11 +68,7 @@ import {
   type WorkflowRun,
 } from '../schemas/workflow-run';
 import type { WorkflowEventRow } from '../schemas/workflow-event';
-import {
-  PAUSE_CAUSE_METADATA_KEY,
-  pauseCauseOfApproval,
-  pauseCauseOfWait,
-} from '../schemas/pause-cause';
+import { PAUSE_CAUSE_METADATA_KEY, pauseCauseOfWait } from '../schemas/pause-cause';
 import {
   buildTerminalRecord,
   terminalArtifactsFor,
@@ -88,6 +86,8 @@ export type TransactionView = Omit<
   | 'upsertWorkflowNodeSession'
   | 'deleteWorkflowNodeSessions'
   | 'releasePausedRunSlot'
+  | 'readCheckoutRefusal'
+  | 'listCheckoutPaths'
   | 'getItemRuns'
   | 'getItem'
   | 'listItemRulings'
@@ -100,21 +100,25 @@ export type TransactionView = Omit<
   | 'recordItemMerge'
   | 'getItemLanding'
   | 'recordItemLanding'
+  | 'getItemRunConfig'
+  | 'recordItemRunConfigs'
+  | 'listProjectItems'
   | 'getItemChange'
   | 'recordItemChange'
   | 'recordItemTitle'
   | 'getItemPriority'
   | 'setItemPriority'
-  | 'clearItemPriority'
+  | 'withdrawItemPriority'
   | 'listItemLinks'
   | 'recordItemLink'
-  | 'endItemLink'
+  | 'withdrawItemLink'
   | 'listOpenItemAsks'
   | 'listItemAsks'
   | 'getItemAsk'
   | 'answerItemAsk'
   | 'withdrawItemAsk'
   | 'listOpenItemWaits'
+  | 'listRunFailures'
   | 'withdrawItemWaits'
   | 'countRunEventsPastRetention'
   | 'deleteRunEventsPastRetention'
@@ -245,33 +249,15 @@ export function createTransactionView(
     requireOwnerlessLease(id, cursor);
     const run = row(id);
     assertRunFilesNotRetired(run);
-    const statusAllows = isResumable(run) || cursor?.kind === 'ownerless';
+    // Resumable without a cursor; a `running` run needs a matching `ownerless` cursor too.
+    const statusAllows = isResumableRunStatus(run.status) || cursor?.kind === 'ownerless';
     if (!statusAllows || (cursor !== undefined && !resumeCursorMatches(run, cursor)))
       throw new WorkflowNotResumableError(id, run.status);
     // An automatic claim never continues a run holding a live unknown outcome.
     const runEvents = events.filter(event => event.workflow_run_id === id);
-    if (isAutomaticClaim(cursor) && liveUnknownOutcomes(run, runEvents).length > 0)
-      throw new WorkflowNotResumableError(id, run.status);
+    const unknown = isAutomaticClaim(cursor) ? liveUnknownOutcomes(run, runEvents) : [];
+    if (unknown.length > 0) throw new ResumeOutcomeUnknownError(id, run.status, unknown);
     return run;
-  };
-  const gateOpen = (
-    run: WorkflowRun | undefined,
-    expected: Parameters<IWorkflowStore['resolveApprovalGate']>[3]
-  ): boolean => {
-    if (!run) return false;
-    // Same rule as the SQL `unresolvedGateClause`: a paused run is open unless its recorded
-    // gate is resolved, so a run with no readable gate can still be rejected. Only an
-    // `expected` gate needs a gate to compare against.
-    if (run.status !== 'paused') return false;
-    const gate: unknown = run.metadata.approval;
-    const record: Record<string, unknown> =
-      typeof gate === 'object' && gate !== null ? Object.fromEntries(Object.entries(gate)) : {};
-    if (record.resolved != null) return false;
-    if (expected === undefined) return true;
-    return (
-      record.nodeId === (typeof expected === 'string' ? expected : expected.nodeId) &&
-      (record.pauseId ?? null) === (typeof expected === 'string' ? null : expected.pauseId)
-    );
   };
   interface TerminalChange {
     run: WorkflowRun;
@@ -412,6 +398,7 @@ export function createTransactionView(
       if (run?.status !== 'pending') return null;
       run.status = 'running';
       run.metadata[EXECUTION_OWNER_METADATA_KEY] = currentExecutionOwner();
+      delete run.metadata[START_WAIT_METADATA_KEY];
       run.working_path ??= workingPath ?? null;
       run.last_activity_at = new Date();
       return structuredClone(run);
@@ -475,6 +462,8 @@ export function createTransactionView(
       return { startReceipts: [] };
     },
     failWorkflowRun: async (id, error, options): ReturnType<IWorkflowStore['failWorkflowRun']> => {
+      // A start receipt names an item, and items are refused before a run starts.
+      if ((options?.startReceipts?.length ?? 0) > 0) throw new FileStoreUnsupportedError('items');
       const run = prepareWorkflowRunFailure(id, runs.get(id), error, options);
       if (!run) return { failed: false };
       terminal(run, {
@@ -483,35 +472,6 @@ export function createTransactionView(
         data: { error, ...(options?.exitReason ? { exit_reason: options.exitReason } : {}) },
       });
       return { failed: true };
-    },
-    pauseWorkflowRun: async (
-      id,
-      approval,
-      metadata,
-      event
-    ): ReturnType<IWorkflowStore['pauseWorkflowRun']> => {
-      const run = row(id);
-      if (run.status !== 'running') throw new WorkflowRunPauseConflictError(id);
-      run.status = 'paused';
-      run.metadata = mergeRunMetadata(run.metadata, mutableRunMetadata(metadata));
-      run.metadata.approval = structuredClone(approval);
-      run.metadata[PAUSE_CAUSE_METADATA_KEY] = pauseCauseOfApproval(approval);
-      // A gate replaces a finished wait's context, exactly as the SQL store does.
-      delete run.metadata.wait;
-      if (event) record(event);
-    },
-    resolveApprovalGate: async (
-      id,
-      metadata,
-      gateEvents,
-      expected
-    ): ReturnType<IWorkflowStore['resolveApprovalGate']> => {
-      validateWorkflowWaitMetadata(metadata);
-      const run = runs.get(id);
-      if (!run || !gateOpen(run, expected)) return { resolved: false };
-      run.metadata = mergeRunMetadata(run.metadata, mutableRunMetadata(metadata));
-      for (const event of gateEvents) record({ ...event, workflow_run_id: id });
-      return { resolved: true };
     },
     resumableRun: (id, cursor) => structuredClone(resumableRun(id, cursor)),
     recordCapacityWait: id => {
@@ -522,7 +482,8 @@ export function createTransactionView(
     clearCapacityWait: id => {
       Reflect.deleteProperty(row(id).metadata, CAPACITY_WAIT_METADATA_KEY);
     },
-    resumeWorkflowRun: async (id, cursor) => resumeRun(resumableRun(id, cursor), record),
+    resumeWorkflowRun: async (id, cursor, use) =>
+      resumeRun(resumableRun(id, cursor), record, use?.workingPath),
     setToolCallAttention: async (id, streamId, calls) => {
       const snapshot = toolCallAttentionArraySchema.parse(calls);
       if (snapshot.some(call => call.streamId !== streamId))
@@ -598,23 +559,6 @@ export function createTransactionView(
       }
       return { runIds };
     },
-    resolveAndCancelApprovalGate: async (id, gateEvents, cancellation, expected) => {
-      const run = structuredClone(runs.get(id));
-      if (!run || !gateOpen(run, expected)) return { resolved: false };
-      run.status = 'cancelled';
-      const { step_name, ...data } = cancellation;
-      terminal(
-        run,
-        {
-          workflow_run_id: id,
-          event_type: TERMINAL_RUN_EVENT_TYPE.cancelled,
-          step_name,
-          data: { ...data, cancel_reason: 'approval_rejected' },
-        },
-        gateEvents.map(event => ({ ...event, workflow_run_id: id }))
-      );
-      return { resolved: true };
-    },
     cancelResumableRunsForConversation: async (id, assertMayCancel) => {
       const targets = newestFirst(
         [...runs.values()].filter(run => isConversationResetTarget(run, id))
@@ -641,17 +585,22 @@ export function createTransactionView(
         (options?.pendingOnly && run.status !== 'pending')
       )
         return { cancelled: false };
-      if (run.status !== 'failed')
-        run.metadata = mergeRunMetadata(run.metadata, cancelledByNodeMetadata(details));
+      const byNode = run.status !== 'failed' ? cancelledByNodeMetadata(details) : undefined;
+      run.metadata = mergeRunMetadata(run.metadata, byNode);
       run.status = 'cancelled';
+      const nodeEvent = byNode ? options?.nodeEvent : undefined;
       const { step_name, ...data } = details ?? {};
-      terminal(run, {
-        workflow_run_id: id,
-        event_type: TERMINAL_RUN_EVENT_TYPE.cancelled,
-        step_name,
-        data,
-      });
-      return { cancelled: true };
+      terminal(
+        run,
+        {
+          workflow_run_id: id,
+          event_type: TERMINAL_RUN_EVENT_TYPE.cancelled,
+          step_name,
+          data,
+        },
+        nodeEvent ? [nodeEvent] : []
+      );
+      return { cancelled: true, ...(nodeEvent ? { nodeEvent } : {}) };
     },
     cancelFanOutRun: async (id, reason) => {
       const run = structuredClone(runs.get(id));
@@ -680,6 +629,7 @@ export function createTransactionView(
       run.completed_at = null;
       run.active_phase_started_at = new Date();
       run.metadata[EXECUTION_CLAIM_METADATA_KEY] = crypto.randomUUID();
+      run.metadata[EXECUTION_OWNER_METADATA_KEY] = currentExecutionOwner();
       run.last_activity_at = run.active_phase_started_at;
       delete run.metadata[CANCELLED_REASON_METADATA_KEY];
       Reflect.deleteProperty(run.metadata, TOOL_CALL_ATTENTION_METADATA_KEY);
@@ -730,13 +680,12 @@ export function createTransactionView(
       const run = row(id);
       if (run.status !== 'running') throw new WorkflowRunPauseConflictError(id);
       run.status = 'paused';
-      // A wait replaces the previous gate's context, exactly as the SQL store does: a
-      // stale answered gate left beside the wait would read as a gate awaiting continuation.
-      delete run.metadata.approval;
       run.metadata.wait = workflowWaitContextSchema.parse(wait);
       run.metadata[PAUSE_CAUSE_METADATA_KEY] = pauseCauseOfWait(wait);
-      if (pause.kind === 'started') record(waitStartedEvent(id, wait, pause.stepName));
-      else record(waitContinuedEvent(id, wait));
+      if (pause.kind === 'started') {
+        record(waitStartedEvent(id, wait, pause.stepName));
+        if (pause.nodeEvent) record(pause.nodeEvent);
+      } else record(waitContinuedEvent(id, wait));
     },
     clearWorkflowWaitContext: async (id, wait, completion) => {
       const run = runs.get(id);
@@ -745,6 +694,7 @@ export function createTransactionView(
       if (
         run.status !== 'running' ||
         !isWorkflowWaitContext(current) ||
+        current.kind === 'children' ||
         current.nodeId !== wait.nodeId ||
         current.pauseId !== wait.pauseId ||
         (current.kind === 'attention' ? current.waitingSince : current.resumeAt) !==

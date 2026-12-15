@@ -51,17 +51,15 @@ import { validateTypedOutputOrder } from './loader/typed-output-order';
 import { findWorkflowLoadError } from './schemas/workflow';
 import { isIncludeDirective, isLoopGroupNode, isComposeFanOutNode } from './schemas';
 import { validateDagStructure } from './loader/dag-structure';
-import { sessionResumeProviderError } from './loader/provider-checks';
 import { sessionInputNames } from './workflow-inputs';
 import { validateSessionArguments } from './include/inputs-macro';
-import type { ProviderRegistry } from '@archon/provider-contract';
-import {
-  validateLoopGroupProseCompletion,
-  validateRunBudgetShape,
-  validateWorkflowResultContract,
-} from './loader/contracts';
+import { validateRunBudgetShape, validateWorkflowResultContract } from './loader/contracts';
 import { resolveWorkflow } from './graph-plan';
-import { attachForwardedFanOutWith, type IncludeCommandContent } from './compiled-command';
+import {
+  attachComposedFanOutBody,
+  attachForwardedFanOutWith,
+  type IncludeCommandContent,
+} from './compiled-command';
 import { IncludeExpansionError } from './include/expansion-error';
 import {
   boundaryIdComponent,
@@ -91,7 +89,6 @@ export const INCLUDE_MAX_DEPTH = 3;
 
 /** One `expandWorkflowIncludes` call: its inputs and the workflows expanded so far. */
 interface IncludeExpansion {
-  providers: ProviderRegistry;
   rawByName: Map<string, WorkflowDefinition>;
   commandContents: ReadonlyMap<string, IncludeCommandContent>;
   namedScripts: ReadonlyMap<string, ExecInputSource>;
@@ -138,7 +135,6 @@ interface NodeListExpansion {
  */
 export function expandWorkflowIncludes(
   rawByName: Map<string, WorkflowDefinition>,
-  providers: ProviderRegistry,
   commandContents?: ReadonlyMap<string, IncludeCommandContent>,
   loadErrors: readonly WorkflowLoadError[] = [],
   namedScripts: ReadonlyMap<string, ExecInputSource> = new Map()
@@ -148,7 +144,6 @@ export function expandWorkflowIncludes(
 } {
   const expansion: IncludeExpansion = {
     rawByName,
-    providers,
     commandContents: commandContents ?? new Map(),
     namedScripts,
     loadErrors,
@@ -212,10 +207,9 @@ function expandOne(expansion: IncludeExpansion, name: string, stack: string[]): 
 
   // Collapse this workflow's own node-affecting scope onto its own nodes BEFORE
   // anything is inlined, so each node carries what its AUTHOR declared and the
-  // workflow-level layer is gone by the time a parent's could reach it. This replaces
-  // the old byte-for-byte fast path for include-free workflows — every workflow is
-  // cloned now, deliberately: the alternative is a workflow that behaves differently
-  // depending on whether it happens to contain an `include:`.
+  // workflow-level layer is gone by the time a parent's could reach it. Every workflow is
+  // cloned, include-free ones too, so behaviour never depends on whether a workflow
+  // contains an `include:`.
   const collapsed = collapseWorkflowScope(raw);
   // Capability requirements union UPWARD (#1764): a composed workflow's `requires:` is
   // a fact about what its nodes need, not a choice the composing run makes. Dropping it
@@ -236,10 +230,8 @@ function expandOne(expansion: IncludeExpansion, name: string, stack: string[]): 
       commandContents: expansion.commandContents,
       sessionInputs: sessionInputNames(collapsed.inputs),
     }) ||
-    validateLoopGroupProseCompletion(expanded.nodes) ||
     // Only here: a producer inside an included block is invisible before flattening.
-    validateTypedOutputOrder(expanded.nodes) ||
-    sessionResumeProviderError(expanded.nodes, undefined, expansion.providers);
+    validateTypedOutputOrder(expanded.nodes);
   if (structureError) {
     throw new IncludeExpansionError(structureError);
   }
@@ -420,14 +412,14 @@ function expandComposeFanOut(
   if (suspensionPaths.length > 0) {
     const details = suspensionPaths.map(path => `'${path.id}' (${path.reason})`).join(', ');
     throw new IncludeExpansionError(
-      `Node '${node.id}': composed fan-out block '${node.include}' contains unsupported suspension-capable path${suspensionPaths.length === 1 ? '' : 's'} ${details}. Composed fan-out is currently limited to deterministic, non-interactive bodies because the parent has no durable per-item pause cursor. Put gates and waits before or after the fan-out, use governed child runs, or follow #2810 for interactive instance support.`
+      `Node '${node.id}': composed fan-out block '${node.include}' contains unsupported suspension-capable path${suspensionPaths.length === 1 ? '' : 's'} ${details}. Composed fan-out is currently limited to deterministic, non-interactive bodies because the parent has no durable per-item pause cursor. Put waits before or after the fan-out, use governed child runs, or follow #2810 for interactive instance support.`
     );
   }
   warnDroppedWorkflowLevelFields({ id: node.id, kind: 'include', include: node.include }, child);
   // Exercise the exact ordinary-include instantiation once at load time. Width is
   // still deferred, but the block's input contract and packaged command resources
   // are static and must fail before upstream nodes can spend.
-  const { forwardedSettings } = instantiateResolvedInclude(
+  const { forwardedSettings, namespaced } = instantiateResolvedInclude(
     {
       id: node.id,
       kind: 'include',
@@ -447,6 +439,7 @@ function expandComposeFanOut(
   // supply, and each runtime item receives what it supplied. A forward still standing at
   // run time is left to each item's own same-pack instantiation (planComposeInstances).
   if (forwardedSettings.length === 0) {
+    attachComposedFanOutBody(node, namespaced);
     list.expandedNodes.push(node);
     return;
   }
@@ -458,6 +451,7 @@ function expandComposeFanOut(
     },
   };
   attachForwardedFanOutWith(forwarding, forwardedSettings);
+  attachComposedFanOutBody(forwarding, namespaced);
   list.expandedNodes.push(forwarding);
 }
 

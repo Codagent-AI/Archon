@@ -9,6 +9,7 @@
  * all show on the tick that delivered the event. A quiet tick reads only the stops it shows.
  */
 import { createLogger } from '@archon/paths';
+import type { AttentionQueueItem } from './attention-queue';
 import type { IWorkflowStore, StoppedItemRunsScope } from './store';
 import { itemsAffectedBy } from './work-order';
 
@@ -18,18 +19,28 @@ function getLog(): ReturnType<typeof createLogger> {
 
 /**
  * How long a stop no run event announces can go unseen: a refusal recorded after its run
- * ended, an item end, merge or link end recorded by hand, a queued or unprepared start leaving
+ * ended, an item end, merge or link withdrawal recorded by hand, a queued or unprepared start leaving
  * the item without a run, a run created and not yet started, a wait withdrawn.
  */
 const SWEEP_INTERVAL_MS = 30_000;
 
 /**
- * A watch read's scope, as run ids: `shown`, the runs whose stops the stream lists, and
+ * A watch read's scope, as run ids: `shown`, the runs whose stops or failures the stream lists
+ * (`scopedRunOf`), and
  * `changed`, the runs it was delivered events for since its last read succeeded.
  */
 export interface AttentionScope {
   shown: readonly string[];
   changed: readonly string[];
+}
+
+/**
+ * The run a scoped read must name to see `item` again, or none for an item every read lists.
+ * A kind read by scope that is left out here is closed on the next tick while still open.
+ */
+export function scopedRunOf(item: AttentionQueueItem): string[] {
+  if (item.kind === 'stopped') return [item.stoppedIn.runId];
+  return item.kind === 'run_failed' ? [item.failedIn.runId] : [];
 }
 
 /**

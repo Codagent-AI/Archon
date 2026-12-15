@@ -11,27 +11,24 @@ import type {
   WorkflowSource,
 } from './schemas/workflow';
 import { expandWorkflowIncludes } from './include-expander';
-import { providerRegistry } from '@archon/providers';
 import { resolveWorkflow } from './graph-plan';
 import type { CapturedSourceOwner } from './run-source';
 import type { IWorkflowStore, WorkflowEventInput } from './store';
 import type { WorkflowEventRow } from './schemas/workflow-event';
+import type { WorkflowRunStatus } from './schemas/run-status';
 import type { IncludeCommandContent } from './compiled-command';
+import { includeCommandContent } from './workflow-discovery/command-scan';
+import type { RunModelStart } from './dag/capability-preflight';
+import type { ResolvedAiProfile } from './model-validation';
 
-/** Graph fixtures use the test process's provider registry. */
+/** Expands fixture workflows with the engine's include expander. */
 export function expandTestWorkflowIncludes(
   definitions: Parameters<typeof expandWorkflowIncludes>[0],
-  commandContents?: Parameters<typeof expandWorkflowIncludes>[2],
-  loadErrors?: Parameters<typeof expandWorkflowIncludes>[3],
-  namedScripts?: Parameters<typeof expandWorkflowIncludes>[4]
+  commandContents?: Parameters<typeof expandWorkflowIncludes>[1],
+  loadErrors?: Parameters<typeof expandWorkflowIncludes>[2],
+  namedScripts?: Parameters<typeof expandWorkflowIncludes>[3]
 ): ReturnType<typeof expandWorkflowIncludes> {
-  return expandWorkflowIncludes(
-    definitions,
-    providerRegistry,
-    commandContents,
-    loadErrors,
-    namedScripts
-  );
+  return expandWorkflowIncludes(definitions, commandContents, loadErrors, namedScripts);
 }
 
 const DEFAULT_NODE = { id: 'default', command: 'test-command' };
@@ -238,7 +235,101 @@ export function commandBodies(
   return new Map(
     [...entries].map(([name, content]) => [
       name,
-      content === null ? null : { kind: 'found', path: `${name}.md`, content },
+      content === null
+        ? null
+        : includeCommandContent(
+            name,
+            content.trim()
+              ? { kind: 'found', path: `${name}.md`, content }
+              : { kind: 'empty', path: `${name}.md` }
+          ),
     ])
   );
 }
+
+type RunState = { status: WorkflowRunStatus; metadata: Record<string, unknown> };
+
+/** Run states whose attention the CLI prints through `runAttentionLines`, by name. */
+export const RUN_ATTENTION_CASES: readonly [string, RunState][] = [
+  [
+    'a run an older version paused at an approval gate',
+    { status: 'paused', metadata: { approval: { nodeId: 'review', message: 'Ship it?' } } },
+  ],
+  [
+    'a stalled tool call',
+    {
+      status: 'running',
+      metadata: {
+        tool_call_attention: [
+          {
+            streamId: 's1',
+            nodeId: 'build',
+            provider: 'claude',
+            toolCallId: 't1',
+            name: 'Bash',
+            startedAt: '2026-06-01T00:00:00.000Z',
+            lastProgressAt: '2026-06-01T00:00:00.000Z',
+            raisedAt: '2026-06-01T00:05:00.000Z',
+            thresholdMs: 60_000,
+          },
+        ],
+      },
+    },
+  ],
+  [
+    'an operator pause',
+    {
+      status: 'paused',
+      metadata: {
+        pause_cause: 'operator',
+        operator_pause: {
+          requested: { by: null, via: 'cli', at: '2026-06-01T00:00:00.000Z' },
+          pausedAt: '2026-06-01T00:01:00.000Z',
+        },
+      },
+    },
+  ],
+  [
+    'a usage-limit wait',
+    {
+      status: 'paused',
+      metadata: {
+        wait: {
+          owner: 'node',
+          nodeId: 'build',
+          kind: 'quota',
+          pauseId: 'pause-1',
+          waitingSince: '2026-06-01T00:00:00.000Z',
+          resumeAt: '2026-06-01T01:00:00.000Z',
+        },
+      },
+    },
+  ],
+];
+
+/** A run's model start where only the workflow-level provider, and optionally a profile, is set. */
+export function runStart(
+  provider: string | undefined,
+  aiProfile?: ResolvedAiProfile
+): RunModelStart {
+  return {
+    scope: {
+      provider,
+      providerOrigin: 'workflow',
+      model: undefined,
+      preset: undefined,
+      tier: undefined,
+      effort: undefined,
+    },
+    assistantModels: {},
+    aiProfile,
+  };
+}
+
+export {
+  OWNER_SENTINEL,
+  PAUSED_RUN_FIXTURES,
+  pauseAnswerProblems,
+  printedAnswers,
+  type PausedRunFixture,
+} from './pause-answer-fixtures';

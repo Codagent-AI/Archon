@@ -1,7 +1,7 @@
 /**
  * Ends of an item (`remote_agent_item_ends`) and the runs each saw
  * (`remote_agent_item_end_runs`, the item's steps and every run below them): append-only
- * facts, never updated or deleted. An end is an operator's act (`archon workflow end`) or a
+ * facts, never updated or deleted. An end is an operator's act (`archon item end`) or a
  * finishing outcome a workflow declares (`returns.ends`), which the engine records in the
  * write that completes the run. An end holds until work starts on the item again
  * (`schemas/item-end.ts`): a step in the item's tree the end did not see, a run resumed since
@@ -30,6 +30,7 @@ import { getDatabase, getDatabaseType, getDialect, pool } from './connection';
 import { actColumns, actRead, type ActColumns } from './item-act';
 import { queuedItemStarts, stepRun } from './item-step';
 import type { TransactionQuery } from './resource-slots';
+import { liveRunCondition } from './workflow-run-reads';
 import { getLog } from './workflow-run-shared';
 
 interface EndRow extends ActColumns {
@@ -49,8 +50,6 @@ function endRead(row: EndRow): ItemEnd | ItemEndDegraded {
   getLog().error({ endId: row.id }, 'item_end_unreadable');
   return { type: 'degraded', reason: 'end_unreadable', endId: row.id };
 }
-
-const LIVE = "('pending', 'running', 'paused')";
 
 /** The execution claim in run `alias`'s metadata, as text. */
 function claim(alias: string): string {
@@ -102,7 +101,7 @@ function holdsOverRuns(): string {
     AND NOT EXISTS (
       ${runTree('e.item_id')}
       SELECT 1 FROM remote_agent_workflow_runs n JOIN tree t ON t.id = n.id
-      WHERE n.status IN ${LIVE}
+      WHERE ${liveRunCondition('n')}
     )`;
 }
 
@@ -115,7 +114,7 @@ async function blockerOf(query: TransactionQuery, itemId: string): Promise<ItemE
   const run = await query<{ id: string; status: string }>(
     `${runTree('$1')}
      SELECT CAST(r.id AS TEXT) AS id, r.status FROM remote_agent_workflow_runs r
-     JOIN tree t ON t.id = r.id WHERE r.status IN ${LIVE} ORDER BY r.started_at LIMIT 1`,
+     JOIN tree t ON t.id = r.id WHERE ${liveRunCondition('r')} ORDER BY r.started_at LIMIT 1`,
     [itemId]
   );
   const live = run.rows[0];
@@ -170,7 +169,7 @@ async function insertItemEnd(
 /**
  * The end a run's finishing outcome records on its item (`returns.ends`), inside the
  * transaction that completes the run and only when that write won. It is the end
- * `archon workflow end` writes, from the engine, and no blocker refuses it. It sees the steps
+ * `archon item end` writes, from the engine, and no blocker refuses it. It sees the steps
  * up to the finishing run only: a step started after it is newer work, which opens the end,
  * as does a step still live or one queued on the item. Asks and waits stay as they are; the
  * attention queue leaves them out while the end holds.

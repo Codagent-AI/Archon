@@ -1,11 +1,11 @@
 // @archon-test-isolated
+import { pauseAtAttention } from '../test/pause-at-attention';
 import { splitAttentionRead } from '@archon/workflows/schemas/attention-degraded';
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { resourceStartFixtures } from '@archon/workflows/store-conformance';
 import { executionClaim, type IWorkflowStore } from '@archon/workflows/store';
-import { workflowPathPriorityTime } from '@archon/workflows/workflow-path-lock';
 import {
   describeWorkflowStoreConformance,
   CONFORMANCE_CONVERSATION_ID,
@@ -15,10 +15,13 @@ import {
   makeSqlConformanceHarness,
   describeSqlStatusReadConformance,
 } from './workflow-store.conformance-harness';
+import { describeInstallHoldResumeConformance } from './install-hold-resume.conformance';
 import { describeRunItemListingConformance } from './workflow-run-listing.conformance-harness';
 import { describeItemLandingConformance } from './item-landings.conformance-harness';
+import { describeItemRunConfigConformance } from './item-run-configs.conformance-harness';
 import { describeItemChangeConformance } from './item-changes.conformance-harness';
 import { describeItemPriorityConformance } from './item-priorities.conformance-harness';
+import { describeHoldConformance } from './holds.conformance-harness';
 import { describeItemLinkConformance } from './item-links.conformance-harness';
 import {
   describeLinkedStartConformance,
@@ -28,12 +31,20 @@ import {
 } from './linked-starts.conformance-harness';
 import { describeSqlItemAskStartConformance } from './item-ask-starts.conformance';
 import { describeSqlItemAskConformance } from './item-asks.conformance';
-import { describeSqlRunDeleteConformance } from './workflow-run-delete.conformance';
 import {
   describeSqlRunEventRetentionConformance,
   replyChunk,
 } from './run-event-retention.conformance';
-import { describeSqlItemStopConformance } from './item-stops.conformance';
+import {
+  describeSqlItemStopConformance,
+  expectHandedOnOnce,
+  incompleteHandOff,
+} from './item-stops.conformance';
+import { describeSqlItemStopHandOffConformance } from './item-stop-handoff.conformance';
+import { describeSqlDerivedItemStopConformance } from './item-derived-stops.conformance';
+import { describeSqlUsageHistoryConformance } from './usage-history.conformance';
+import { describeSqlCheckoutGoneWakeConformance } from './checkout-gone-wake.conformance';
+import { describeSqlRunFailureConformance } from './run-failures.conformance';
 import { describeSqlItemStopScopeConformance } from './item-stop-scopes.conformance';
 import { stoppedItemRunsSql } from './item-stops';
 import { listItemLinksSql } from './item-links';
@@ -44,6 +55,8 @@ import {
 } from './item-ends.conformance';
 import { describeSqlStartLimitConformance } from './start-limits.conformance';
 import { describeSqlLaunchRecordConformance } from './launch-records.conformance';
+import { describeSqlAdmissionOrderConformance } from './admission-order.conformance';
+import { describeEngineResumeCheckoutConformance } from '../workflows/engine-resume-checkout.conformance';
 import { describeSqlChildItemRefusalConformance } from './child-item-refusal.conformance';
 import {
   HEAD,
@@ -120,7 +133,7 @@ describe.skipIf(!baseUrl)('scratch PostgreSQL', () => {
           .findIndex(line => line.search(/\S/) <= depth || line.trimStart().startsWith('->'));
         return plan.slice(at, details === -1 ? undefined : at + 1 + details).join('\n');
       };
-      const explain = (sql: string, params: string[]): Promise<string[]> =>
+      const explain = (sql: string, params: unknown[]): Promise<string[]> =>
         harness.db.withTransaction(async query => {
           // A tiny table is cheapest to scan; disabling that choice leaves the planner a
           // scan only when the predicate cannot use the index at all.
@@ -128,11 +141,10 @@ describe.skipIf(!baseUrl)('scratch PostgreSQL', () => {
           const explained = await query<{ 'QUERY PLAN': string }>(`EXPLAIN ${sql}`, params);
           return explained.rows.map(row => row['QUERY PLAN']);
         });
-      for (const scope of [undefined, { runs: 2, items: 2 }]) {
-        const plan = await explain(
-          stoppedItemRunsSql(scope),
-          Array.from({ length: (scope?.runs ?? 0) + (scope?.items ?? 0) }, () => randomUUID())
-        );
+      const ids = (): string[] => [randomUUID(), randomUUID()];
+      for (const scope of [undefined, { runs: ids(), items: ids() }]) {
+        const params: unknown[] = [];
+        const plan = await explain(stoppedItemRunsSql(params, scope), params);
         // The later-step check seeks from the run's start, and the last-step seek and it
         // read only steps: neither filters observing runs out after the lookup.
         const later = node(plan, 'n');
@@ -155,80 +167,6 @@ describe.skipIf(!baseUrl)('scratch PostgreSQL', () => {
       await harness.close();
     }
   });
-  test.each(['initial', 'resumed', 'recovered', 'legacy-writer'] as const)(
-    '%s preserves an admitted holder across submillisecond arrivals in either id order',
-    async mode => {
-      const harness = await makeHarness();
-      try {
-        const { db, store } = harness;
-        const activate = async (id: string) => {
-          await store.claimPendingWorkflowRun(id);
-          if (mode === 'resumed') {
-            await store.failWorkflowRun(id, 'retry');
-            await store.resumeWorkflowRun(id);
-          } else if (mode === 'recovered') {
-            await store.cancelFanOutRun(id, 'fan_out_orphan');
-            await store.recoverCancelledFanOutRun(id);
-          }
-        };
-        const setPriority = async (id: string, fraction: string) => {
-          const priority = `2021-01-01T00:00:00.${fraction}Z`;
-          const phaseOwnsPriority = mode === 'resumed' || mode === 'recovered';
-          await db.query(
-            'UPDATE remote_agent_workflow_runs SET started_at = $2, active_phase_started_at = $3 WHERE id = $1',
-            [
-              id,
-              phaseOwnsPriority ? '2020-01-01T00:00:00Z' : priority,
-              phaseOwnsPriority
-                ? priority
-                : mode === 'legacy-writer'
-                  ? '2020-01-01T00:00:00Z'
-                  : null,
-            ]
-          );
-        };
-        const blocker = async (id: string, path: string) => {
-          const hydrated = await store.getWorkflowRun(id);
-          if (!hydrated) throw new Error('Missing priority fixture');
-          return store.getActiveWorkflowRunByPath(path, {
-            id,
-            startedAt: workflowPathPriorityTime(hydrated),
-          });
-        };
-        for (const holderFirst of [false, true]) {
-          const path = `/submillisecond-priority/${holderFirst}`;
-          const firstId = randomUUID();
-          const secondId = randomUUID();
-          const ascending = firstId < secondId;
-          const [holderId, contenderId] =
-            ascending === holderFirst
-              ? ([firstId, secondId] as const)
-              : ([secondId, firstId] as const);
-          const create = (id: string) =>
-            store.createWorkflowRun({
-              id,
-              workflow_name: 'priority',
-              user_message: '',
-              working_path: path,
-            });
-          const holder = await create(holderId);
-          await activate(holder.id);
-          await setPriority(holder.id, '123100');
-          expect(await blocker(holder.id, path)).toBeNull();
-
-          const contender = await create(contenderId);
-          await activate(contender.id);
-          await setPriority(contender.id, '123900');
-          expect((await blocker(contender.id, path))?.id).toBe(holder.id);
-          expect(await blocker(holder.id, path)).toBeNull();
-          expect((await store.getActiveWorkflowRunByPath(path))?.id).toBe(holder.id);
-          expect((await store.getWorkflowRun(holder.id))?.status).toBe('running');
-        }
-      } finally {
-        await harness.close();
-      }
-    }
-  );
   test('a pre-phase schema upgrades legacy rows and accepts old-style inserts', async () => {
     const harness = await makeHarness();
     try {
@@ -360,6 +298,7 @@ describe.skipIf(!baseUrl)('scratch PostgreSQL', () => {
             id: randomUUID(),
             working_path: '/shared',
           });
+          await store.claimPendingWorkflowRun(holder.id);
           for (const [mode, intent] of [
             [firstMode, first],
             [secondMode, second],
@@ -421,11 +360,14 @@ describe.skipIf(!baseUrl)('scratch PostgreSQL', () => {
   }
 
   describeSqlStatusReadConformance(makeHarness);
+  describeInstallHoldResumeConformance(makeHarness);
   describeRunItemListingConformance(makeHarness);
   describeItemLinkConformance(makeHarness);
   describeItemLandingConformance(makeHarness);
+  describeItemRunConfigConformance(makeHarness);
   describeItemChangeConformance(makeHarness);
   describeItemPriorityConformance(makeHarness);
+  describeHoldConformance(makeHarness);
   describeLinkedStartConformance(makeHarness);
   test('a linked start and an unlink of its link are ordered: the unlink waits for the completion', async () => {
     const harness = await makeHarness();
@@ -458,7 +400,7 @@ describe.skipIf(!baseUrl)('scratch PostgreSQL', () => {
       interception.mockRestore();
       interception = undefined;
       let ended = false;
-      unlink = store.endItemLink({ linkId, via: 'cli', by: null, fromRun: null }).then(() => {
+      unlink = store.withdrawItemLink({ linkId, via: 'cli', by: null, fromRun: null }).then(() => {
         ended = true;
       });
       let waiting = false;
@@ -492,12 +434,16 @@ describe.skipIf(!baseUrl)('scratch PostgreSQL', () => {
   describeSqlItemAskConformance(makeHarness);
   describeSqlItemWaitConformance(makeHarness);
   describeSqlItemStopConformance(makeHarness);
+  describeSqlItemStopHandOffConformance(makeHarness);
+  describeSqlDerivedItemStopConformance(makeHarness);
+  describeSqlCheckoutGoneWakeConformance(makeHarness);
   describeSqlItemStopScopeConformance(makeHarness);
+  describeSqlRunFailureConformance(makeHarness);
   describeSqlItemEndConformance(makeHarness);
   describePostgresItemEndOverlap(makeHarness);
   describeSqlItemAskStartConformance(makeHarness);
-  describeSqlRunDeleteConformance(makeHarness);
   describeSqlRunEventRetentionConformance(makeHarness);
+  describeSqlUsageHistoryConformance(makeHarness);
   describeSqlStartLimitConformance(makeHarness);
   test('a hand start release counts from its commit: a poll during it reads the last commit', async () => {
     const harness = await makeHarness();
@@ -516,7 +462,7 @@ describe.skipIf(!baseUrl)('scratch PostgreSQL', () => {
         store.admitPendingRun({ resource: 'resource', capacity: 1, launch: waiter });
       for (const waiter of [first, second]) {
         await store.createWorkflowRun({ ...waiter.run, working_path: waiter.execution.cwd });
-        expect(await admit(waiter)).toEqual({ kind: 'run', id: holderId });
+        expect(await admit(waiter)).toEqual({ kind: 'run', id: holderId, holds: 'slot' });
       }
       // A later poll, as `holdWorkflowResource` makes it: the read first, admission if it may fit.
       const poll = async (waiter: typeof first) =>
@@ -553,14 +499,52 @@ describe.skipIf(!baseUrl)('scratch PostgreSQL', () => {
       }
       expect(await poll(second)).toBeNull();
       // The earlier waiter is held again and keeps waiting; nothing fails it.
-      expect(await admit(first)).toEqual({ kind: 'run', id: second.run.id });
+      expect(await admit(first)).toEqual({ kind: 'run', id: second.run.id, holds: 'slot' });
     } finally {
-      await other.end();
+      await endPgPool(other);
+      await harness.close();
+    }
+  });
+  // Each retry locks the run row before it reads the stop, so two that overlap serialize there:
+  // the second reads the stop the first left and replays it. A gate holds the row until both
+  // wait on it, so they really overlap.
+  test('two retries of one incomplete hand-off that overlap: one writes its start, the other replays it', async () => {
+    const harness = await makeHarness();
+    const gate = new Pool({ connectionString: harness.url, max: 1 });
+    let gateOpen = false;
+    try {
+      const { runId, file, handOn } = await incompleteHandOff(harness);
+      await gate.query('BEGIN');
+      gateOpen = true;
+      await gate.query('SELECT 1 FROM remote_agent_workflow_runs WHERE id = $1 FOR UPDATE', [
+        runId,
+      ]);
+      const raced = Promise.all([
+        harness.store.completeHandOff(handOn),
+        harness.store.completeHandOff(handOn),
+      ]);
+      for (let tries = 0; ; tries++) {
+        const waiting = await harness.db.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM pg_stat_activity
+           WHERE datname = current_database() AND wait_event_type = 'Lock'`
+        );
+        if ((waiting.rows[0]?.n ?? 0) >= 2) break;
+        if (tries > 200) throw new Error('Expected both retries to wait on the run row');
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      await gate.query('COMMIT');
+      gateOpen = false;
+      await expectHandedOnOnce(harness, await raced, runId, file);
+    } finally {
+      if (gateOpen) await gate.query('ROLLBACK');
+      await endPgPool(gate);
       await harness.close();
     }
   });
   describeSqlLaunchRecordConformance(makeHarness);
   describeSqlChildItemRefusalConformance(makeHarness);
+  describeSqlAdmissionOrderConformance(makeHarness);
+  describeEngineResumeCheckoutConformance(makeHarness);
   // Each claim locks the rows it selects, so a resume committed while it waits leaves the
   // row failing the claim's guards and nothing is claimed.
   test.each([
@@ -901,9 +885,7 @@ describe.skipIf(!baseUrl)('scratch PostgreSQL', () => {
     const harness = await makeHarness();
     try {
       const { db, store } = harness;
-      const { listRunsNeedingAttention, listAttentionQueueRows } = await import(
-        './workflow-run-lists'
-      );
+      const { listAttentionQueueRows } = await import('./workflow-run-lists');
       const valid = await store.createWorkflowRun({ workflow_name: 'valid', user_message: '' });
       const bad = await store.createWorkflowRun({ workflow_name: 'bad', user_message: '' });
       await db.query('UPDATE remote_agent_workflow_runs SET origin = $1 WHERE id = $2', [
@@ -913,7 +895,19 @@ describe.skipIf(!baseUrl)('scratch PostgreSQL', () => {
       for (const id of [valid.id, bad.id]) {
         await db.query(
           "UPDATE remote_agent_workflow_runs SET status = 'paused', metadata = $1 WHERE id = $2",
-          [JSON.stringify({ approval: { nodeId: 'review', message: 'Approve?' } }), id]
+          [
+            JSON.stringify({
+              wait: {
+                owner: 'node',
+                nodeId: 'review',
+                kind: 'attention',
+                pauseId: 'review-1',
+                waitingSince: '2026-01-01T00:00:00.000Z',
+                message: 'Approve?',
+              },
+            }),
+            id,
+          ]
         );
       }
       const snapshot = async () => ({
@@ -921,11 +915,7 @@ describe.skipIf(!baseUrl)('scratch PostgreSQL', () => {
         events: (await db.query('SELECT * FROM remote_agent_workflow_events ORDER BY id')).rows,
       });
       const before = await snapshot();
-      for (const read of [
-        listRunsNeedingAttention,
-        listAttentionQueueRows,
-        () => store.listAttentionQueueRows(),
-      ]) {
+      for (const read of [listAttentionQueueRows, () => store.listAttentionQueueRows()]) {
         const { values, degraded } = splitAttentionRead(await read());
         expect(values.map(run => run.id)).toEqual([valid.id]);
         expect(degraded).toEqual([{ type: 'degraded', reason: 'run_unreadable', runId: bad.id }]);
@@ -949,11 +939,7 @@ describe.skipIf(!baseUrl)('scratch PostgreSQL', () => {
         let run = await store.createWorkflowRun({ workflow_name: 'source-lock', user_message: '' });
         await store.claimPendingWorkflowRun(run.id);
         if (resumed) {
-          await store.pauseWorkflowRun(run.id, {
-            nodeId: 'gate',
-            type: 'approval',
-            message: 'Review',
-          });
+          await pauseAtAttention(store, run.id);
           run = await store.resumeWorkflowRun(run.id);
         }
         const order: string[] = [];
@@ -998,25 +984,6 @@ describe.skipIf(!baseUrl)('scratch PostgreSQL', () => {
       }
     }
   );
-  test('explicit deletion retains SQL feed payloads from an earlier cursor', async () => {
-    const harness = await makeHarness();
-    try {
-      const { store } = harness;
-      const run = await store.createWorkflowRun({ workflow_name: 'delete-feed', user_message: '' });
-      const head = await store.getWorkflowEventHead();
-      await store.cancelWorkflowRun(run.id);
-      const committed = await store.listWorkflowEvents(run.id);
-      const { deleteWorkflowRun } = await import('./workflows');
-      await deleteWorkflowRun(run.id);
-      expect(await store.getWorkflowRun(run.id)).toBeNull();
-      expect(await store.listWorkflowEvents(run.id)).toEqual([]);
-      expect(
-        (await store.readWorkflowEventsAfter(head, { limit: 1 })).events.map(row => row.event)
-      ).toEqual(committed);
-    } finally {
-      await harness.close();
-    }
-  });
   test('an event removed before commit retains final commit order in the archive', async () => {
     const harness = await makeHarness();
     try {
@@ -1243,7 +1210,7 @@ describe.skipIf(!baseUrl)('scratch PostgreSQL', () => {
             },
           })
         )
-      ).toEqual({ kind: 'run', id: slotHolder });
+      ).toEqual({ kind: 'run', id: slotHolder, holds: 'item' });
     } finally {
       await harness.close();
     }
@@ -1258,12 +1225,7 @@ describe.skipIf(!baseUrl)('scratch PostgreSQL', () => {
         origin: { conversationId: CONFORMANCE_CONVERSATION_ID },
       });
       await store.claimPendingWorkflowRun(paused.id);
-      await store.pauseWorkflowRun(paused.id, {
-        nodeId: 'review',
-        message: 'Choose',
-        type: 'approval',
-        pauseId: 'first',
-      });
+      await pauseAtAttention(store, paused.id, { pauseId: 'first' });
       const failed = await store.createWorkflowRun({
         workflow_name: 'reset',
         user_message: 'test',

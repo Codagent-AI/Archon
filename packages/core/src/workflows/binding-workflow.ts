@@ -18,23 +18,6 @@ import type { ResourceStartBindingIntent } from '@archon/workflows/schemas/resou
 export type StartedWorkflow = { workflow: ResolvedWorkflow } | { refused: string };
 
 /**
- * Each workflow a binding can start (`selectStartedWorkflow`): its own, then, when its limit
- * names `atLimit`, that one, which starts with the same launch when the limit refuses a
- * start. A check of the started workflow checks each.
- */
-export function selectStartedWorkflows(
-  binding: Pick<ResourceStartBindingIntent, 'launch' | 'limit'>,
-  discovered: Pick<WorkflowLoadResult, 'workflows' | 'errors'>
-): StartedWorkflow[] {
-  const atLimit = binding.limit?.atLimit;
-  const launches =
-    atLimit === undefined
-      ? [binding.launch]
-      : [binding.launch, { ...binding.launch, workflowName: atLimit }];
-  return launches.map(launch => selectStartedWorkflow(launch, discovered));
-}
-
-/**
  * Without `discoveryCwd` the name resolves across every scope. With it, the workflow must
  * come from `<discoveryCwd>/.archon/workflows`: another scope's copy of the same name would
  * run while the run records the directory as its source (#5853). Commands, scripts and
@@ -61,7 +44,7 @@ export function selectStartedWorkflow(
   const checkout = checkoutRootAbove(root);
   return {
     refused:
-      `workflow '${workflowName}' is not in the binding's workflow source ${root}: Archon looked in ` +
+      `workflow '${workflowName}' is not in the workflow source ${root}: Archon looked in ` +
       `${join(root, '.archon', 'workflows')}` +
       (scope ? ` and found it only in the ${scope} scope` : '') +
       (failedToLoad ? `; ${failedToLoad}` : '') +
@@ -83,6 +66,19 @@ export function checkoutRootAbove(path: string): string | undefined {
 
 function quotedList(names: readonly string[]): string {
   return names.map(name => `'${name}'`).join(', ');
+}
+
+/**
+ * The binding names a workflow it cannot start, such as one its project no longer has. When
+ * the file that made the start is known (`FollowedStart.source`), the refusal names it, this
+ * reason and its fix; the text holds only names and paths, as `trigger check` prints. A
+ * refusal stores `problem` bare (`preparationRefusal`): a restart has no binding to name.
+ */
+export class BindingStartsNothingError extends Error {
+  constructor(readonly problem: string) {
+    super(`The binding starts nothing: ${problem}.`);
+    this.name = 'BindingStartsNothingError';
+  }
 }
 
 /** The workflow requires inputs the binding does not supply. */

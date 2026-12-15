@@ -1,0 +1,265 @@
+import { describe, expect, test } from 'bun:test';
+import type { AttentionQueueItem } from './attention-queue-item';
+import { attentionItemWithoutRunLines, runAttentionLines, stopCause } from './attention-text';
+import { CLI_WORKFLOW_SURFACE } from './deps';
+import type { RunAttentionInput } from './schemas/run-attention';
+
+const CHAT = {};
+const ID = 'run-1';
+
+const operatorPause = { requested: { by: null, via: 'cli', at: '2026-12-01T10:00:00.000Z' } };
+
+describe('runAttentionLines', () => {
+  test('a stall lists each call and the CLI-only next steps on every surface', () => {
+    const run: RunAttentionInput = {
+      id: ID,
+      status: 'running',
+      metadata: {
+        tool_call_attention: [
+          {
+            streamId: 's1',
+            nodeId: 'build',
+            provider: 'claude',
+            toolCallId: 't1',
+            name: 'Bash',
+            title: 'bun test',
+            startedAt: '2026-12-01T10:00:00.000Z',
+            lastProgressAt: '2026-12-01T10:00:00.000Z',
+            raisedAt: '2026-12-01T10:05:00.000Z',
+            thresholdMs: 60_000,
+          },
+        ],
+      },
+    };
+    const chat = runAttentionLines(CHAT, run);
+    expect(chat[0]).toBe('Tool calls need attention; work remains running.');
+    expect(chat[1]).toMatch(/^build · claude · Bash: bun test \(running \d+s; no progress \d+s\)$/);
+    expect(chat.slice(2)).toEqual([
+      'Inspect: `archon workflow logs run-1`',
+      "End the run's stalled turns, which discards their unfinished work: archon workflow end-turn run-1; or keep waiting: the run is still running",
+    ]);
+    expect(runAttentionLines(CLI_WORKFLOW_SURFACE, run).slice(2)).toEqual(chat.slice(2));
+  });
+
+  test('an operator-paused run asks only for a resume; a gate beside it is history', () => {
+    const run: RunAttentionInput = {
+      id: ID,
+      status: 'paused',
+      metadata: {
+        pause_cause: 'operator',
+        operator_pause: { ...operatorPause, pausedAt: '2026-12-01T10:01:00.000Z' },
+        approval: { nodeId: 'review', message: 'Ship it?' },
+      },
+    };
+    expect(runAttentionLines(CHAT, run)).toEqual([
+      'Paused by an operator (cli) at 2026-12-01T10:01:00.000Z',
+      'Resume: `archon workflow resume --run run-1`',
+    ]);
+  });
+
+  test('a requested pause on a running run says when it takes effect', () => {
+    const run: RunAttentionInput = {
+      id: ID,
+      status: 'running',
+      metadata: { operator_pause: operatorPause },
+    };
+    expect(runAttentionLines(CHAT, run)).toEqual([
+      'Pause requested by an operator (cli) at 2026-12-01T10:00:00.000Z; takes effect when the running nodes finish',
+    ]);
+  });
+
+  test('a usage-limit wait says when it retries, and how to retry sooner or stop', () => {
+    const run: RunAttentionInput = {
+      id: ID,
+      status: 'paused',
+      metadata: {
+        wait: {
+          owner: 'node',
+          nodeId: 'build',
+          kind: 'quota',
+          pauseId: 'pause-1',
+          waitingSince: '2026-12-01T10:00:00.000Z',
+          resumeAt: '2026-12-01T11:00:00.000Z',
+        },
+      },
+    };
+    expect(runAttentionLines(CHAT, run)).toEqual([
+      "Waiting out a provider usage or rate limit at 'build'; tries again by itself at 2026-12-01T11:00:00.000Z",
+      'Retry sooner: `archon workflow resume --run run-1`',
+      'Stop it: `archon workflow abandon --run run-1`',
+    ]);
+  });
+
+  test("a run waiting on its sub-run sends the operator to the sub-run's attention read", () => {
+    const blocked: RunAttentionInput = {
+      id: ID,
+      status: 'paused',
+      metadata: {
+        wait: {
+          owner: 'node',
+          nodeId: 'review',
+          kind: 'children',
+          pauseId: 'p1',
+          waitingSince: '2026-08-28T10:00:00.000Z',
+          childRunIds: ['child-1'],
+        },
+      },
+    };
+    expect(runAttentionLines(CHAT, blocked)).toEqual([
+      "Waiting on sub-run child-1 at 'review'; this run continues by itself when it finishes.",
+      'What it needs, and how to answer it: `archon workflow attention child-1`',
+    ]);
+  });
+
+  test('a run blocked on many sub-runs stays one size and points at the attention list', () => {
+    const childRunIds = Array.from({ length: 500 }, (_, index) => `child-${String(index)}`);
+    const lines = runAttentionLines(CHAT, {
+      id: ID,
+      status: 'paused',
+      metadata: {
+        wait: {
+          owner: 'node',
+          nodeId: 'review',
+          kind: 'children',
+          pauseId: 'p1',
+          waitingSince: '2026-12-01T10:00:00.000Z',
+          childRunIds,
+        },
+      },
+    });
+    // Two lines however wide: the count, then the attention list, from its project or anywhere.
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain('500 sub-runs');
+    expect(lines[1]).toContain('`archon workflow attention --all`');
+    expect(lines.join('\n')).not.toMatch(/approve|reject|respond|run id/);
+    // It names no stored field.
+    expect(lines.join('\n')).not.toContain('metadata');
+  });
+
+  test('a terminal run needs nothing', () => {
+    expect(runAttentionLines(CHAT, { id: ID, status: 'completed', metadata: {} })).toEqual([]);
+  });
+});
+
+describe('stopCause', () => {
+  const refusal = {
+    receiptId: 'r-1',
+    bindingId: 'b-1',
+    workflow: 'review',
+    refusedAt: '2026-12-01T10:00:00.000Z',
+  };
+
+  test('says each cause in words, joined, without naming the run', () => {
+    expect(
+      stopCause({
+        limit: {
+          name: 'fix-loop',
+          starts: 2,
+          granted: 1,
+          used: 3,
+          bindingId: 'b-0',
+          workflow: 'fix',
+        },
+        refused: [
+          { ...refusal, reason: 'no_default_provider' },
+          {
+            ...refusal,
+            workflow: 'ship',
+            reason: 'launch_preparation_failed',
+            binding: {
+              file: 'triggers/ship.yaml',
+              reason: 'it names no stage ship',
+              fix: 'edit it',
+            },
+          },
+        ],
+        handOffIncomplete: [{ file: 'triggers/a.yaml', reason: 'bad yaml', fix: 'edit it' }],
+      })
+    ).toBe(
+      "its start of fix was refused at start limit 'fix-loop': 3 of 3 starts used" +
+        ' and the start of review was refused: no default AI provider is set' +
+        ' and the start of ship was refused: it names no stage ship' +
+        ' and its hand-off may be incomplete: a trigger file that may bind its end does not read'
+    );
+  });
+
+  test('is undefined for a stop that records no cause', () => {
+    expect(stopCause({})).toBeUndefined();
+  });
+});
+
+describe('a failed run whose stop reason asks for a fix and a resume', () => {
+  const base = { project: null, priority: false, revision: 1, labels: {}, pausedAt: null };
+  const item = { id: 'i-1', projectKey: 'acme/web', key: 'pr-7' };
+  const stopped = (
+    failed: NonNullable<Extract<AttentionQueueItem, { kind: 'stopped' }>['failed']>
+  ): Extract<AttentionQueueItem, { kind: 'stopped' }> => ({
+    ...base,
+    kind: 'stopped',
+    ref: 'stopped:run-9',
+    item,
+    stoppedIn: { runId: 'run-9', workflow: 'build', outcome: null },
+    summary: null,
+    checkout: null,
+    failed,
+  });
+  const runFailed = (
+    failed: Extract<AttentionQueueItem, { kind: 'run_failed' }>['failed'],
+    restart: 'record' | 'binding'
+  ): Extract<AttentionQueueItem, { kind: 'run_failed' }> => ({
+    ...base,
+    kind: 'run_failed',
+    ref: 'run-failed:run-9',
+    item,
+    failedIn: { runId: 'run-9', workflow: 'build' },
+    failed,
+    checkout: null,
+    restart,
+    resumable: true,
+  });
+  /** Resume is offered, and before every restart line. */
+  const leadsWithResume = (lines: string[]): void => {
+    const resume = lines.findIndex(line => line.includes('archon workflow resume --run run-9'));
+    expect(resume).toBeGreaterThan(0);
+    const restarts = lines.flatMap((line, index) =>
+      line.includes('restart --run') || line.includes('a new event its binding matches')
+        ? [index]
+        : []
+    );
+    expect(restarts.length).toBeGreaterThan(0);
+    for (const restart of restarts) expect(resume).toBeLessThan(restart);
+  };
+  const error =
+    "Workflow 'build' ended, and its worktree is on 'other'. Nothing was moved: put the work on 'feat', switch the worktree at '/w' back to it, then resume the run.";
+
+  test('a stopped entry leads with resume under the error that names the fix', () => {
+    const lines = attentionItemWithoutRunLines(stopped({ error, resumeAfterFix: true }));
+    expect(lines[0]).toContain('then resume the run.');
+    leadsWithResume(lines);
+  });
+
+  test('a run_failed entry leads with resume, from its record or its binding', () => {
+    for (const restart of ['record', 'binding'] as const)
+      leadsWithResume(
+        attentionItemWithoutRunLines(runFailed({ error, resumeAfterFix: true }, restart))
+      );
+  });
+
+  test('any other failure renders as before: restart first', () => {
+    expect(attentionItemWithoutRunLines(stopped({ error: 'boom' }))).toEqual([
+      'build failed: boom',
+      'start it again from its record, which closes this: archon workflow restart --run run-9',
+      'or with other inputs: archon workflow run build --supersedes run-9 --input <name>=<value>',
+      'show the run: archon workflow get run-9',
+      'read the item: archon workflow runs --item-of run-9',
+    ]);
+    expect(attentionItemWithoutRunLines(runFailed({ error: 'boom' }, 'record'))).toEqual([
+      'build failed: boom',
+      'no stop on the item shows this failure, and no other step on it clears it',
+      'to clear this, start it again from its record: archon workflow restart --run run-9',
+      'or resume it: archon workflow resume --run run-9, or abandon it: archon workflow abandon --run run-9',
+      'show the run: archon workflow get run-9',
+      'read the item: archon workflow runs --item-of run-9',
+    ]);
+  });
+});

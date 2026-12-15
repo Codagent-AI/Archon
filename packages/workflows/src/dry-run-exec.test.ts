@@ -36,6 +36,60 @@ describe('dry-run code execution', () => {
     expect(String(run('worktree', 'list', '--porcelain')).match(/^worktree /gm)).toHaveLength(1);
   });
 
+  test('refuses a stubbed script whose resolved file disagrees with its runtime', async () => {
+    const cwd = temporaryDirectory();
+    mkdirSync(join(cwd, '.archon', 'scripts'), { recursive: true });
+    const marker = join(cwd, 'check-ran');
+    writeFileSync(
+      join(cwd, '.archon', 'scripts', 'check.ts'),
+      `await Bun.write(${JSON.stringify(marker)}, 'x')`
+    );
+    const result = await dryRunWorkflow({
+      cwd,
+      workflow: makeTestWorkflow({
+        name: 'chosen-script',
+        nodes: [
+          { id: 'choose', bash: 'echo check' },
+          { id: 'run', script: '$choose.output', runtime: 'uv', depends_on: ['choose'] },
+        ],
+      }),
+      stubs: { choose: 'check', run: 'stubbed' },
+    });
+    expect(result.trace.find(entry => entry.nodeId === 'run')).toMatchObject({ state: 'failed' });
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  test('checks only the selected script, not unrelated duplicate names', async () => {
+    const cwd = temporaryDirectory();
+    const scripts = join(cwd, '.archon', 'scripts');
+    mkdirSync(scripts, { recursive: true });
+    writeFileSync(join(scripts, 'check.ts'), 'console.log("ok")');
+    writeFileSync(join(scripts, 'unrelated.ts'), '');
+    writeFileSync(join(scripts, 'unrelated.py'), '');
+    const runWith = (runtime: 'bun' | 'uv') =>
+      dryRunWorkflow({
+        cwd,
+        workflow: makeTestWorkflow({
+          name: 'chosen-script',
+          nodes: [
+            { id: 'choose', bash: 'echo check' },
+            { id: 'run', script: '$choose.output', runtime, depends_on: ['choose'] },
+          ],
+        }),
+        stubs: { choose: 'check', run: 'stubbed' },
+      });
+    const matching = await runWith('bun');
+    expect(matching.trace.find(entry => entry.nodeId === 'run')).toMatchObject({
+      state: 'stubbed',
+    });
+    const mismatched = await runWith('uv');
+    expect(mismatched.trace.find(entry => entry.nodeId === 'run')).toMatchObject({
+      state: 'failed',
+      reason:
+        "Node 'run' declares runtime 'uv', but named script 'check' is check.ts, which runs with 'bun'. Set the node's runtime to 'bun', or name a .py script.",
+    });
+  });
+
   test('executes bash only with execCode and captures failures', async () => {
     const success = makeTestWorkflow({
       name: 'bash-ok',
@@ -723,7 +777,7 @@ process.exit(9);`,
       nodes: [
         {
           id: 'code',
-          bash: `printf '%s|%s|%s|%s|%s|%s|%s' "$WORKFLOW_ID" "$BASE_BRANCH" "$ARGUMENTS" "$LOG_DIR" "$LOOP_PREV_OUTPUT" "$REJECTION_REASON" "$ARCHON_RUN_ENV_KEYS"`,
+          bash: `printf '%s|%s|%s|%s|%s|%s' "$WORKFLOW_ID" "$BASE_BRANCH" "$ARGUMENTS" "$LOG_DIR" "$LOOP_PREV_OUTPUT" "$ARCHON_RUN_ENV_KEYS"`,
         },
       ],
     });
@@ -738,8 +792,8 @@ process.exit(9);`,
     expect(fields.slice(0, 3)).toEqual(['dry-run', 'dry-run-base', 'hello']);
     expect(fields[3]).toContain(`${sep}dry-run-`);
     expect(fields[3]).toEndWith(`${sep}logs`);
-    expect(fields.slice(4, 6)).toEqual(['', '']);
-    expect(JSON.parse(fields[6] ?? 'null')).toEqual([...EXEC_NODE_ENVIRONMENT_NAMES]);
+    expect(fields[4]).toBe('');
+    expect(JSON.parse(fields[5] ?? 'null')).toEqual([...EXEC_NODE_ENVIRONMENT_NAMES]);
   });
 
   test('a dry run that executes nothing creates no temp directory', async () => {

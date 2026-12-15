@@ -1,4 +1,5 @@
 import { userRoleSchema } from '@archon/core/schemas/user';
+import { operationEntry } from './options';
 import type { HelpGroup } from './types';
 
 export const operatorHelp: HelpGroup = {
@@ -27,17 +28,40 @@ export const operatorHelp: HelpGroup = {
       spec: 'project config <id|name>',
       description: "Show a project's merged config with secrets removed (env key names only)",
     },
+    operationEntry(
+      'projectSet',
+      "Set a project's base branch (--base-branch), or follow the remote default (--clear-base-branch)"
+    ),
+    operationEntry(
+      'projectRemove',
+      'Remove a project and its worktrees; refused (exit 2) while work holds its checkouts'
+    ),
     {
       command: 'trigger',
-      spec: 'trigger <fire|drain|list|inspect|withdraw|recover-preparation|schedule>',
+      spec: 'trigger <fire|retry|drain|list|inspect|withdraw|recover-preparation|schedule>',
       description: 'Start configured workflows and inspect durable resource admission',
     },
-    {
-      command: 'hold',
-      spec: 'hold <set|lift>',
-      description:
-        'Hold all new runs on this install, or lift the hold and start what it kept;\nrunning runs continue',
-    },
+    operationEntry(
+      'holdSet',
+      'Hold new runs on the install, a --project or an --item in it; running runs continue'
+    ),
+    operationEntry(
+      'holdAllow',
+      'Allow a project, or an --item in it, through every broader hold that keeps it,\nthen drain, so what that opens starts'
+    ),
+    operationEntry(
+      'holdWithdraw',
+      'Withdraw the hold, or the allows, on the install, a --project or an --item in it,\nthen drain, so what it kept starts'
+    ),
+    operationEntry('holdList', 'List every hold and every allow through one'),
+    operationEntry(
+      'capacityList',
+      "Show each resource's limit and its source, holders and queue (--resource <name> for one)"
+    ),
+    operationEntry(
+      'capacitySet',
+      'Set how many runs a resource admits at once in the install config, then drain, so queued\nstarts that now fit start; lowering it ends no running run'
+    ),
     {
       command: 'pack',
       subcommand: 'graph',
@@ -56,7 +80,7 @@ export const operatorHelp: HelpGroup = {
       subcommand: 'bindings',
       spec: 'pack bindings <pack>',
       description:
-        "Write a pack's recommended trigger bindings as files for one repository;\nregisters and schedules nothing. Needs --repo; prints each default it uses",
+        "Write a pack's recommended trigger bindings as files for one repository;\nwith --apply, also bring its triggers, files and timers in step with the pack. Needs --repo; prints each default it uses",
       scopedFlags: [
         { spec: '--repo <host>/<owner>/<name>', description: 'The repository the bindings act on' },
         {
@@ -92,7 +116,24 @@ export const operatorHelp: HelpGroup = {
           spec: '--labellers <login,...>',
           description: 'Only these forge logins start the label bindings written',
         },
-        { spec: '--force', description: 'Replace binding files that already exist' },
+        {
+          spec: '--apply',
+          description:
+            "Make ARCHON_HOME/triggers hold exactly the pack's run-ended and asks-settled files for --repo, remove its dropped files from --out, unschedule its dropped timers and reschedule changed ones, and name dropped event bindings; a hand-written file or timer is never touched",
+        },
+        {
+          spec: '--schedule',
+          description: 'With --apply: also install the timers the pack added',
+        },
+        {
+          spec: '--dry-run',
+          description: 'With --apply: print the plan, schedules included, and change nothing',
+        },
+        {
+          spec: '--force',
+          description:
+            'Replace binding files that already exist; with --apply, also hand-written files at the paths the pack writes',
+        },
       ],
     },
     { command: 'chat', spec: 'chat <message>', description: 'Send a message to the orchestrator' },
@@ -173,9 +214,22 @@ export const operatorHelp: HelpGroup = {
     },
     {
       command: 'trigger',
+      subcommand: 'remove',
+      spec: 'trigger remove <binding-id>',
+      description:
+        'Remove the trigger file with this binding id; work it already started keeps running',
+    },
+    {
+      command: 'trigger',
       subcommand: 'check',
-      spec: 'trigger check',
+      spec: 'trigger check [--require-bindings]',
       description: 'Check every trigger binding and installed timer against the workflow it starts',
+      scopedFlags: [
+        {
+          spec: '--require-bindings',
+          description: 'Fail when no run-ended, run-failed or asks-settled binding is registered',
+        },
+      ],
     },
     {
       command: 'trigger',
@@ -183,6 +237,10 @@ export const operatorHelp: HelpGroup = {
       spec: 'trigger inspect <receipt-or-request-id>',
       description: 'Show causal receipt, disposition, blockers, and recovery guidance',
     },
+    operationEntry(
+      'triggerRetry',
+      "Start a refused start again from the start it recorded once its cause is fixed (--receipt), or finish a stopped run's hand-off once its trigger files read (--ref)"
+    ),
     {
       command: 'trigger',
       subcommand: 'execute',
