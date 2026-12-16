@@ -8,7 +8,7 @@ import {
 import type { IWorkflowRunNodeSessionStore } from '@archon/workflows/store';
 import { getDialect, pool } from './connection';
 
-import { toHydratedTimestamp } from './timestamps';
+import { toIsoTimestamp } from './timestamps';
 
 type SessionRow = Omit<WorkflowRunNodeSession, 'created_at' | 'updated_at' | 'session_path'> & {
   session_path: string | null;
@@ -53,8 +53,8 @@ export async function listWorkflowRunNodeSessions(
   return result.rows.map(row => ({
     ...row,
     session_path: parseSessionPath(row),
-    created_at: toHydratedTimestamp(row.created_at).toISOString(),
-    updated_at: toHydratedTimestamp(row.updated_at).toISOString(),
+    created_at: toIsoTimestamp(row.created_at),
+    updated_at: toIsoTimestamp(row.updated_at),
   }));
 }
 

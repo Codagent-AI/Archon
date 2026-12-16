@@ -1,4 +1,4 @@
-import { isBinaryReceipt, type PluginReceipt } from '@archon/plugin-manifest';
+import { isBinaryReceipt, pluginExecutableFile, type PluginReceipt } from '@archon/plugin-manifest';
 import { scanReceipts, type BrokenReceipt } from '@archon/plugin-manifest/store';
 import { parsePluginRef, resolveSource, type PluginRef } from './plugin-source';
 import { brokenReceiptNote, type PluginEnvironment } from './plugin-common';
@@ -65,11 +65,7 @@ export async function installPlugin(
   }
   const upgrade =
     source.kind === 'provider'
-      ? olderProviderUpgrade(
-          ref.id,
-          source.manifest.executable + (platform === 'win32' ? '.exe' : ''),
-          broken
-        )
+      ? olderProviderUpgrade(ref.id, pluginExecutableFile(source.manifest, platform), broken)
       : undefined;
   if (oldStock && upgrade !== oldStock) {
     throw new Error(

@@ -1,12 +1,7 @@
 import { expect, it } from 'bun:test';
 import { expandWorkflowIncludes } from '../../../../include-expander';
 import { mapOf, wf } from '../../../../include-expander.fixtures';
-import {
-  createMockStore,
-  mockProviderRegistry,
-  mockSendQueryDag,
-  persistedEvents,
-} from '../../../test-utils';
+import { createMockStore, mockSendQueryDag, persistedEvents } from '../../../test-utils';
 import type { setupAddressableTests } from './sessions-owner-branches';
 
 export function registerComposedSessionInputTests(
@@ -81,8 +76,7 @@ export function registerComposedSessionInputTests(
       group('own__own-loop', [fix('fix', 'audit')], ['outer-two']),
     ]);
     const { workflows, errors } = expandWorkflowIncludes(
-      mapOf(composed, twin, forward, leaf, nested, two, ownLoop),
-      mockProviderRegistry
+      mapOf(composed, twin, forward, leaf, nested, two, ownLoop)
     );
     expect(errors).toEqual([]);
     const first = [...workflows.get('composed')!.nodes];

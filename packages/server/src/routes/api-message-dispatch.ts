@@ -1,3 +1,4 @@
+import type { OperatorDeps } from '@archon/core/operations/operator-operations';
 import { randomUUID } from 'crypto';
 import { mkdir, unlink, writeFile } from 'fs/promises';
 import { basename, join } from 'path';
@@ -16,6 +17,11 @@ import { getLog } from './api-route-kit';
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 /** Maximum number of files per message (enforced server-side) */
 export const MAX_FILES_PER_MESSAGE = 5;
+/** A multipart field parsed with `all: true` is absent, one entry, or a list of them. */
+export function formEntries(raw: string | File | (string | File)[] | undefined): (string | File)[] {
+  if (Array.isArray(raw)) return raw;
+  return raw === undefined ? [] : [raw];
+}
 /**
  * Binary (non-text) MIME types explicitly allowed for upload.
  * All text/* types are accepted separately via isAllowedUploadType().
@@ -168,14 +174,18 @@ export async function persistUploadedFiles(
   return { ok: true, savedFiles };
 }
 
+/** What a route hands the dispatch: the message context, less what the dispatch supplies itself. */
+export type DispatchContext = Omit<HandleMessageContext, 'isolationHints' | 'operatorDeps'>;
+
 export function createOrchestratorDispatch(
   webAdapter: WebAdapter,
-  lockManager: ConversationLockManager
+  lockManager: ConversationLockManager,
+  operatorDeps: OperatorDeps
 ) {
   return async function dispatchToOrchestrator(
     conversationId: string,
     message: string,
-    extraContext: Omit<HandleMessageContext, 'isolationHints'>,
+    extraContext: DispatchContext,
     filesToCleanup?: AttachedFile[]
   ): Promise<{ accepted: boolean; status: string; turnId: string }> {
     const result = await lockManager.acquireLock(conversationId, async (signal, turnId) => {
@@ -186,6 +196,7 @@ export function createOrchestratorDispatch(
         await handleMessage(webAdapter, conversationId, message, {
           isolationHints: { workflowType: 'thread', workflowId: conversationId },
           ...extraContext,
+          operatorDeps,
           abortSignal: signal,
         });
       } catch (error) {
@@ -204,6 +215,15 @@ export function createOrchestratorDispatch(
           getLog().error({ err: sseError, conversationId }, 'sse_error_emit_failed');
         }
       } finally {
+        // A run launch waits for its outcome; a turn that ended without one started nothing
+        // it could name. Ignored when the dispatch already reported.
+        extraContext.onLaunchOutcome?.({
+          started: false,
+          refusal: {
+            kind: 'start_failed',
+            message: 'The workflow did not start. Its conversation shows why.',
+          },
+        });
         await webAdapter.emitLockEvent(conversationId, false);
         // Clean up uploaded files AFTER handleMessage completes so the AI subprocess
         // has had a chance to read them. Doing this in the HTTP handler's finally block

@@ -29,7 +29,7 @@ const include = (id: string, target: string, from: unknown, depends_on = ['audit
 const loop = (id: string, nodes: unknown[], depends_on: string[] = []) => ({
   id,
   depends_on,
-  loop_group: { until: 'DONE', max_iterations: 2, nodes },
+  loop_group: { until_bash: 'true', max_iterations: 2, nodes },
 });
 
 function parse(nodes: unknown[], declared: unknown = inputs, configured?: ReadonlySet<string>) {
@@ -130,13 +130,12 @@ test('CHECK-3 rejects session references in workflow value positions', () => {
 test('CHECK-4 rejects session references inside command and loop command files', () => {
   for (const node of [
     { id: 'read', command: 'check' },
-    { id: 'read', loop: { command: 'check', until: 'DONE', max_iterations: 2 } },
+    { id: 'read', loop: { command: 'check', until_bash: 'true', max_iterations: 2 } },
   ]) {
     const block = wf('block', [node], { inputs });
     const caller = wf('caller', [source, include('use', 'block', 'audit')]);
     const { errors } = expandWorkflowIncludes(
       mapOf(block, caller),
-      providerRegistry,
       commandBodies([['check', 'Read $INPUTS.implementor']])
     );
     expect(errors.find(error => error.filename === 'caller')?.error).toContain(
@@ -154,7 +153,6 @@ test("CHECK-4 a command node's own with: binding shadows a session input of the 
   const caller = wf('caller', [source, include('use', 'block', 'audit')]);
   const { workflows, errors } = expandWorkflowIncludes(
     mapOf(block, caller),
-    providerRegistry,
     commandBodies([['check', 'Read $INPUTS.implementor']])
   );
   expect(errors).toEqual([]);
@@ -363,9 +361,9 @@ test('CHECK-7 rejects invalid, unknown, generated and missing arguments even whe
     'prefix-$INPUTS.mode',
   ]) {
     const caller = wf('caller', [source, include('use', 'block', value)], { inputs: { mode: {} } });
-    expect(
-      expandWorkflowIncludes(mapOf(caller, block), providerRegistry).errors[0]?.error
-    ).toContain("session input 'implementor' takes a node id, an include id or a session input");
+    expect(expandWorkflowIncludes(mapOf(caller, block)).errors[0]?.error).toContain(
+      "session input 'implementor' takes a node id, an include id or a session input"
+    );
   }
   for (const value of ['none', 'audit__internal', 'local']) {
     const caller = wf('caller', [
@@ -373,15 +371,14 @@ test('CHECK-7 rejects invalid, unknown, generated and missing arguments even whe
       loop('round', [{ id: 'local', prompt: 'Local' }]),
       include('use', 'block', value),
     ]);
-    const error = expandWorkflowIncludes(mapOf(caller, block, audit), providerRegistry).errors[0]
-      ?.error;
+    const error = expandWorkflowIncludes(mapOf(caller, block, audit)).errors[0]?.error;
     expect(error).toContain("Node 'use'");
     expect(error).toContain(`references '${value}'`);
   }
   const missing = wf('caller', [{ id: 'use', include: 'block' }]);
-  expect(
-    expandWorkflowIncludes(mapOf(missing, block), providerRegistry).errors[0]?.error
-  ).toContain("requires input 'implementor'");
+  expect(expandWorkflowIncludes(mapOf(missing, block)).errors[0]?.error).toContain(
+    "requires input 'implementor'"
+  );
 });
 
 test('CHECK-8 rejects passing a session as an ordinary value or to workflow with', () => {
@@ -391,7 +388,7 @@ test('CHECK-8 rejects passing a session as an ordinary value or to workflow with
     [{ id: 'use', include: 'block', with: { mode: '$INPUTS.implementor' } }],
     { inputs }
   );
-  expect(expandWorkflowIncludes(mapOf(caller, block), providerRegistry).errors[0]?.error).toContain(
+  expect(expandWorkflowIncludes(mapOf(caller, block)).errors[0]?.error).toContain(
     "session input 'implementor' as a value for non-session input 'mode'"
   );
   expect(
@@ -407,7 +404,6 @@ test('CHECK-9 validates resolved session producers and ancestry, including loop 
     { returns: 'setup' }
   );
   const relay = wf('relay', [include('inner', 'block', '$INPUTS.implementor', [])], { inputs });
-  const codex = wf('codex-block', [{ ...resume, provider: 'codex' }], { inputs });
   const scenarios = [
     {
       nodes: [source, include('use', 'block', 'audit', [])],
@@ -430,11 +426,6 @@ test('CHECK-9 validates resolved session producers and ancestry, including loop 
         "Node 'use' session input 'implementor' (resumed by 'use__inner__fix') source 'audit' is not a session-producing command, prompt, or loop node",
     },
     {
-      nodes: [{ ...source, provider: 'claude' }, include('use', 'codex-block', 'audit')],
-      error:
-        "Node 'use' session input 'implementor' (resumed by 'use__fix') source 'audit' uses provider 'claude', but the consumer uses 'codex'",
-    },
-    {
       nodes: [source, loop('round', [include('use', 'block', 'audit', [])])],
       error:
         "loop_group 'round' body: Node 'use' session input 'implementor' (resumed by 'use__fix') source 'audit' is not an upstream dependency of the loop_group",
@@ -443,8 +434,7 @@ test('CHECK-9 validates resolved session producers and ancestry, including loop 
   for (const { nodes, error } of scenarios) {
     const caller = wf('caller', nodes);
     expect(
-      expandWorkflowIncludes(mapOf(caller, block, deterministic, relay, codex), providerRegistry)
-        .errors[0]?.error
+      expandWorkflowIncludes(mapOf(caller, block, deterministic, relay)).errors[0]?.error
     ).toBe(error);
   }
   const transitive = wf('caller', [
@@ -452,7 +442,7 @@ test('CHECK-9 validates resolved session producers and ancestry, including loop 
     { id: 'middle', bash: 'true', depends_on: ['audit'] },
     include('use', 'block', 'audit', ['middle']),
   ]);
-  expect(expandWorkflowIncludes(mapOf(transitive, block), providerRegistry).errors).toEqual([]);
+  expect(expandWorkflowIncludes(mapOf(transitive, block)).errors).toEqual([]);
 });
 
 test('CHECK-13 refuses direct and forwarded fan-out inputs but resolves internal sources per instance', async () => {
@@ -479,17 +469,13 @@ test('CHECK-13 refuses direct and forwarded fan-out inputs but resolves internal
     ]);
   for (const target of ['block', 'forwarding']) {
     const error = expandWorkflowIncludes(
-      mapOf(parent(target, { implementor: 'audit' }), block, forwarding),
-      providerRegistry
+      mapOf(parent(target, { implementor: 'audit' }), block, forwarding)
     ).errors[0]?.error;
     expect(error).toContain(
       `Node 'fan': session input 'implementor' of block '${target}' cannot cross a fan-out include`
     );
   }
-  const { workflows, errors } = expandWorkflowIncludes(
-    mapOf(parent('internal'), internal, block),
-    providerRegistry
-  );
+  const { workflows, errors } = expandWorkflowIncludes(mapOf(parent('internal'), internal, block));
   expect(errors).toEqual([]);
   const fan = workflows.get('parent')!.nodes.find(isComposeFanOutNode)!;
   for (const [idx, item] of [1, 2].entries()) {

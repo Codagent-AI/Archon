@@ -136,7 +136,7 @@ for full details and install-layout paths.
 
 ```bash
 archon version
-archon doctor     # lists installed providers and their diagnostics
+archon doctor     # lists installed providers and diagnoses the ones in use
 ```
 
 ## Next Steps

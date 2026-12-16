@@ -103,6 +103,9 @@ function materializeCommandAgent(
   source: Extract<AgentNode['source'], { kind: 'command' }>,
   scope: BlockCommandScope
 ): DagNode {
+  // An empty body has nothing to compile. The node stays a command node, so admission
+  // refuses it on its own node and field, and an already admitted run fails it there.
+  if (scope.commandContents.get(source.name)?.kind === 'empty') return node;
   const compiled = compileBlockCommand(
     node,
     source.name,
@@ -156,23 +159,16 @@ function compileBlockCommand(
       error: `Node '${includeNode.id}': included workflow '${child.name}' node '${nodePath}' command '${commandName}': ${content.message}`,
     };
   }
-  const body = content.content;
-  if (body.trim().length === 0) {
-    return {
-      error: `Node '${includeNode.id}': included workflow '${child.name}' node '${nodePath}' command '${commandName}' is empty. Included commands must contain a non-whitespace prompt body.`,
-    };
-  }
-
   const sessionNames = new Set(
     [...sessionInputNames(child.inputs)].filter(name => !boundNames.has(name))
   );
-  const session = referencedSessionInput(body, sessionNames);
+  const session = referencedSessionInput(content.content, sessionNames);
   if (session !== undefined) {
     throw new IncludeExpansionError(
       `Node '${includeNode.id}': included workflow '${child.name}' node '${nodePath}' command '${commandName}' reads session input '${session}' as a value`
     );
   }
-  const prompt = resolveIncludeOutputAliases(node, body);
+  const prompt = resolveIncludeOutputAliases(node, content.content);
   const offendingRef = firstRefOutsideScope(prompt, scope);
   if (offendingRef !== undefined) {
     return {

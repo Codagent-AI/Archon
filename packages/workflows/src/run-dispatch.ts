@@ -1,5 +1,5 @@
 import { resolveRunExecutionMode, type RunExecutionMode } from './container-context';
-import { getDefaultBranch, getDefaultRemote, toRepoPath } from '@archon/git';
+import { getDefaultBranch, toRepoPath } from '@archon/git';
 import { createLogger } from '@archon/paths';
 import { requireProvider } from '@archon/provider-contract';
 import type { IWorkflowPlatform, WorkflowConfig, WorkflowDeps } from './deps';
@@ -9,7 +9,9 @@ import { type RunPhase } from './executor-shared';
 import { validateRunBudgetShape, validateWorkflowResultContract } from './loader/contracts';
 import { hasRunModelOverrides, runOverrideAppliesToRef, selectModelRef } from './model-validation';
 import { RUN_AI_CONFIGURATION_METADATA_KEY } from './run-ai-configuration';
+import { providerConflictMessage } from './node-model-resolution';
 import { isFolderCodebase } from './run-paths';
+import { resolveRunRemote } from './run-remote';
 import { prepareRunAiConfiguration, type PreparedRunAiConfiguration } from './run-preflight';
 import { runProjectConfigRoot } from './workflow-source/load';
 import type {
@@ -28,6 +30,7 @@ import {
   readContinuationMode,
   readRunDispatchMetadata,
   readSubrunMetadata,
+  type ContinuationMode,
   type RunDispatchMetadata,
 } from './schemas';
 import type { JsonValue } from './output-ref';
@@ -288,14 +291,14 @@ async function refuseContainerResumeWithoutBackend(
 ): Promise<WorkflowExecutionResult | undefined> {
   // Guard: a container run MUST be resumed with its container rewired (the CLI does
   // this via backend.resumeEnv, threading a `container` context). A resume that
-  // reaches here for a container run WITHOUT that context — e.g. approving a
-  // --container run from chat/web, which has no docker backend wired — would run
-  // host-side and SILENTLY skip the write-back apply, losing the approved changes.
+  // reaches here for a container run WITHOUT that context — e.g. answering a
+  // --container run's write-back wait from chat/web, which has no docker backend wired —
+  // would run host-side and SILENTLY skip the write-back apply, losing the changes the answer chose to apply.
   // A pending submission owns no execution claim; only a running continuation can settle one.
   if (preCreatedRun && isContainerRun(preCreatedRun) && !container) {
     const msg =
       `Run '${preCreatedRun.id}' executed inside an isolation container. Resume it from the ` +
-      'CLI in the same project (`archon workflow approve/reject/resume <id>`), where the ' +
+      'CLI in the same project (`archon workflow resume --run <id>`), where the ' +
       'container is rediscovered — chat/web resume cannot rewire it.';
     getLog().warn({ workflowRunId: preCreatedRun.id }, 'workflow.container_resume_without_backend');
     await safeSendMessage(platform, conversationId, `⚠️ ${msg}`);
@@ -316,6 +319,23 @@ async function refuseContainerResumeWithoutBackend(
   return undefined;
 }
 
+/** A caller may restate a pre-created run's continuation, but never contradict it. */
+function assertCallerMatchesRecord(
+  opts: ExecuteWorkflowOptions,
+  preCreatedRun: NonNullable<ExecuteWorkflowOptions['preCreatedRun']>,
+  recordedMode: ContinuationMode
+): void {
+  if (
+    opts.adoptedFromRunId !== undefined &&
+    opts.adoptedFromRunId !== preCreatedRun.adopted_from_run_id
+  ) {
+    throw new Error('Caller ancestor conflicts with recorded continuation ancestor.');
+  }
+  if (opts.continuationMode !== undefined && opts.continuationMode !== recordedMode) {
+    throw new Error('Caller mode conflicts with recorded continuation mode.');
+  }
+}
+
 async function findAdoptedAiRun(
   deps: WorkflowDeps,
   opts: ExecuteWorkflowOptions,
@@ -324,25 +344,13 @@ async function findAdoptedAiRun(
 ) {
   const { preCreatedRun } = opts;
   const recordedMode = readContinuationMode(preCreatedRun?.metadata) ?? CONTINUATION_MODES.adopt;
-  if (preCreatedRun) {
-    if (
-      opts.adoptedFromRunId !== undefined &&
-      opts.adoptedFromRunId !== preCreatedRun.adopted_from_run_id
-    ) {
-      throw new Error('Caller ancestor conflicts with recorded continuation ancestor.');
-    }
-    if (opts.continuationMode !== undefined && opts.continuationMode !== recordedMode) {
-      throw new Error('Caller mode conflicts with recorded continuation mode.');
-    }
-  }
+  if (preCreatedRun) assertCallerMatchesRecord(opts, preCreatedRun, recordedMode);
+  if (isContinuation || recorded) return undefined;
   const aiAncestorId = preCreatedRun ? preCreatedRun.adopted_from_run_id : opts.adoptedFromRunId;
   const aiContinuationMode = preCreatedRun
     ? recordedMode
     : (opts.continuationMode ?? CONTINUATION_MODES.adopt);
-  return !isContinuation &&
-    !recorded &&
-    aiAncestorId &&
-    continuationInheritsEstate(aiContinuationMode)
+  return aiAncestorId && continuationInheritsEstate(aiContinuationMode)
     ? await deps.store.getWorkflowRun(aiAncestorId)
     : undefined;
 }
@@ -376,6 +384,7 @@ async function prepareDispatchAiConfiguration(
     modelOverrideLayer: opts.modelOverrideLayer,
     ...(isContinuation ? { continuationRun: preCreatedRun } : {}),
     aiConfigurationRun: recorded ? preCreatedRun : (adoptedAiRun ?? undefined),
+    // A restored record's own config layer is part of it, not an override.
     ...(recorded ? { inheritAiConfiguration: true } : {}),
   });
 }
@@ -407,12 +416,13 @@ async function resolveBaseBranch(
   if (await isFolderCodebase(deps, opts.codebaseId)) return '';
   try {
     const repoPath = toRepoPath(cwd);
-    const remote = config.remote?.trim() || (await getDefaultRemote(repoPath));
-    // No remote to detect from is the normal state of a local repository. A CLI or trigger
-    // worktree run already has its base from creation (`resolvedBaseBranch` above);
-    // otherwise, like a folder project, $BASE_BRANCH stays unresolved.
-    if (!remote) return '';
-    return await getDefaultBranch(repoPath, remote);
+    const remote = await resolveRunRemote(config, cwd);
+    // No remote to detect from is the normal state of a local repository, and several leave
+    // nothing to detect from. A CLI or trigger worktree run already has its base from creation
+    // (`resolvedBaseBranch` above); otherwise, like a folder project, $BASE_BRANCH stays
+    // unresolved.
+    if (remote.kind !== 'remote') return '';
+    return await getDefaultBranch(repoPath, remote.name);
   } catch (error) {
     // Intentional fallback: auto-detection failure is non-fatal.
     // substituteWorkflowVariables throws if $BASE_BRANCH is actually referenced in a prompt.
@@ -458,7 +468,7 @@ async function resolveWorkflowProvider(
   // or model: composition collapses them onto its own nodes and removes the layer (#1764),
   // so this normally resolves to `config.assistant`. It still has to behave correctly for
   // a programmatic caller that hands over an unexpanded definition.
-  const { provider: resolvedProvider, model: resolvedModel, preset: workflowPreset } = scope;
+  const { provider: resolvedProvider, model: resolvedModel } = scope;
   const workflowRef = selectModelRef(workflow.model, aiProfile);
   const providerSource = runOverrideAppliesToRef(resolvedModelOverrides, workflowRef)
     ? 'run-override'
@@ -468,20 +478,21 @@ async function resolveWorkflowProvider(
         ? 'workflow definition'
         : 'config';
 
-  if (workflow.provider && workflowPreset && workflow.provider !== workflowPreset.provider) {
+  if (scope.providerConflict) {
+    const conflict = scope.providerConflict;
     getLog().warn(
       {
         workflowName: workflow.name,
-        configuredProvider: workflow.provider,
-        resolvedProvider: workflowPreset.provider,
-        modelRef: workflowRef,
+        configuredProvider: conflict.declared,
+        resolvedProvider: conflict.resolved,
+        modelRef: conflict.modelRef,
       },
       'workflow.model_provider_conflict'
     );
     const delivered = await safeSendMessage(
       platform,
       conversationId,
-      `Warning: Workflow '${workflow.name}' sets provider '${workflow.provider}' but model '${workflowRef ?? ''}' resolves to provider '${workflowPreset.provider}' — using '${workflowPreset.provider}'.`
+      `Warning: ${providerConflictMessage(`Workflow '${workflow.name}'`, conflict)}`
     );
     if (!delivered) {
       getLog().error(

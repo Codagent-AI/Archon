@@ -1,6 +1,9 @@
 import { formatDuration } from '@archon/paths/duration';
+import { eventWaitLine } from './event-wait-text';
 import { toolCallDisplayName } from '@archon/provider-contract';
 import {
+  describeProviderSlotWait,
+  providerSlotWaitEventDataSchema,
   describeStallMessage,
   stallMessageEventDataSchema,
   type WorkflowEventRow,
@@ -12,18 +15,17 @@ import { readNodeEmitterEvent } from '@archon/workflows/node-event-write';
 import type { WorkflowHost } from '@archon/core/workflows/host-store';
 import { deadlineWaitCursor, resumeCursorMatches } from '@archon/workflows/store';
 import type { ResolvedWorkflow, WorkflowExecutionResult } from '@archon/workflows/schemas/workflow';
-import {
-  isApprovalContext,
-  runAttention,
-  type WorkflowRun,
-} from '@archon/workflows/schemas/workflow-run';
-import { isOperatorPaused } from '@archon/workflows/schemas/pause-cause';
-import { CLI_WORKFLOW_SURFACE, attentionAnswerLines } from '@archon/workflows/deps';
+import { runAttention, type WorkflowRun } from '@archon/workflows/schemas/workflow-run';
+import { CLI_WORKFLOW_SURFACE, spellRunCommand } from '@archon/workflows/deps';
 import type { CLIAdapter } from '../adapters/cli-adapter';
 import { WorkflowRunFailedError } from '../utils/workflow-exit-code';
 import { formatUsageReport } from '@archon/workflows/run-usage-format';
 import { readRunUsageReport } from '@archon/workflows/run-usage-read';
-import { refusedStartLines } from '@archon/workflows/attention-text';
+import {
+  handOffIncompleteLines,
+  refusedStartLines,
+  runAttentionLines,
+} from '@archon/workflows/attention-text';
 import { readItemStopped } from '@archon/workflows/schemas/run-metadata';
 import { cancelledByNodeLabel } from '@archon/workflows/schemas/run-terminal-reason';
 import { formatSkipCause } from './workflow-node-summaries';
@@ -143,10 +145,6 @@ export function workflowEventLine(
       return typeof row.data.transcriptPath === 'string'
         ? `[workflow] Transcript: ${row.data.transcriptPath}`
         : undefined;
-    case 'approval_requested':
-      return typeof row.data.message === 'string'
-        ? `[${row.step_name}] Waiting for approval: ${row.data.message}`
-        : undefined;
     case 'pause_notice_undelivered':
       return `[${row.step_name}] Pause notice not delivered; the run is still waiting`;
     case 'container_created':
@@ -162,6 +160,12 @@ export function workflowEventLine(
       return verbose ? toolLine(row, openToolCalls) : undefined;
     case 'stall_message':
       return stallMessageLine(row);
+    case 'provider_slot_wait': {
+      const parsed = providerSlotWaitEventDataSchema.safeParse(row.data);
+      return parsed.success
+        ? describeProviderSlotWait(row.step_name ?? '?', parsed.data)
+        : undefined;
+    }
     default:
       // Workflow-level, loop, artifact, and cancelled events are intentionally not rendered.
       return undefined;
@@ -195,22 +199,22 @@ export async function presentRunResult(
   // Check result and exit appropriately
   if ('paused' in result) {
     // A durable wait with a deadline (time, event or usage limit) is this process's own
-    // cursor to wake; a gate or `attention` pause has no deadline and stays with whoever resolves it.
+    // cursor to wake; an `attention` pause has no deadline and stays with whoever answers it.
     if (result.waitCursor !== undefined) {
       return presentDurableWait(host, result.workflowRunId, result.waitCursor, destination);
     }
     // A paused run has no outcome: it is written only when the run completes.
     if (result.byOperator)
       console.log(
-        `\nWorkflow paused by an operator. Resume: archon workflow resume ${result.workflowRunId}`
+        `\nWorkflow paused by an operator. Resume: ${spellRunCommand(CLI_WORKFLOW_SURFACE, 'resume', result.workflowRunId)}`
       );
     else printPausedRun(run, result.workflowRunId);
   } else if ('cancelledByNode' in result) {
     console.log(`\n${cancelledByNodeLabel(result.cancelledByNode)}`);
     await printRunUsage(host, run);
   } else if (result.success) {
-    // Surface workflow result to Web UI as a result card (mirrors the background dispatch
-    // result message in core's orchestrator/dispatch/background-run.ts).
+    // Surface workflow result to Web UI as a result card (as a chat-started run's result
+    // card does, in core's workflows/run-result-message.ts).
     // Paused workflows are handled in the branch above and intentionally do not get a result card.
     if ('summary' in result && result.summary) {
       await sendResultCard(
@@ -234,42 +238,19 @@ export async function presentRunResult(
 }
 
 function printPausedRun(run: WorkflowRun | null, runId: string): void {
-  if (run !== null && isOperatorPaused(run)) {
-    console.log(`\nWorkflow paused by an operator. Resume: archon workflow resume ${runId}`);
+  // Answers printed here name the pause this launch showed by its ref; a later one is refused.
+  const lines = run === null ? [] : runAttentionLines(CLI_WORKFLOW_SURFACE, run);
+  if (run === null || lines.length === 0) {
+    // An unavailable row or unclassified pause must not invent a question.
+    const detail = run === null ? ' — persisted pause details unavailable' : '';
+    console.log(`\nWorkflow paused${detail}. Inspect: archon workflow get ${runId}`);
     return;
   }
-  const attention = run === null ? null : runAttention(run);
-  if (attention?.kind === 'attention') {
-    console.log('\nWorkflow paused — waiting for an answer to its ask.');
+  console.log('\nWorkflow paused.');
+  for (const line of lines) console.log(`  ${line}`);
+  // The queue entry holds the full question and the commands pinned to this occurrence.
+  if (runAttention(run)?.kind === 'attention')
     console.log(`  Read the full question: archon workflow attention ${runId}`);
-    for (const line of attentionAnswerLines(CLI_WORKFLOW_SURFACE, attention))
-      console.log(`  ${line}`);
-    return;
-  }
-  if (attention?.kind === 'awaiting_response') {
-    const approval = run?.metadata.approval;
-    const interactive = isApprovalContext(approval) && approval.type === 'interactive_loop';
-    console.log(
-      interactive
-        ? '\nWorkflow paused — waiting for interactive input.'
-        : '\nWorkflow paused — waiting for approval.'
-    );
-    console.log(`  Read the gate: archon workflow attention ${runId}`);
-    console.log(
-      `  Respond: archon workflow approve ${runId} --occurrence ${attention.occurrence} ` +
-        (interactive ? '<your feedback>' : '[comment]') +
-        ', or reject or respond <decision> the same way.'
-    );
-    return;
-  }
-  // An unavailable row or unclassified pause must not invent an approval request.
-  const detail =
-    attention?.kind === 'unreadable'
-      ? ` — ${attention.detail}`
-      : run === null
-        ? ' — persisted pause details unavailable'
-        : '';
-  console.log(`\nWorkflow paused${detail}. Inspect: archon workflow get ${runId}`);
 }
 
 /** Why the run failed, with this surface's way to name an item when that was refused. */
@@ -332,14 +313,24 @@ async function printRunUsage(host: WorkflowHost, run: WorkflowRun | null): Promi
 }
 
 /**
- * The run completed, but a start its end caused was refused: say so, from its stop. Here and
- * in `workflow get`, which `trigger fire` points to for a detached run.
+ * The run completed, but a start its end caused was refused, or a trigger file that may bind
+ * its end did not read: say so, from its stop. Here and in `workflow get`, which `trigger fire`
+ * points to for a detached run.
  */
 export function printRefusedStart(run: WorkflowRun | null): void {
-  const refused = run === null ? undefined : readItemStopped(run.metadata)?.refused;
-  if (refused === undefined) return;
-  console.log('  Next stage not started:');
-  for (const line of refusedStartLines(refused)) console.log(`    ${line}`);
+  if (run === null) return;
+  const stopped = readItemStopped(run.metadata);
+  if (stopped?.refused === undefined && stopped?.handOffIncomplete === undefined) return;
+  console.log(
+    stopped.refused === undefined
+      ? '  Next stage may not have started:'
+      : '  Next stage not started:'
+  );
+  for (const line of [
+    ...refusedStartLines(stopped.refused ?? []),
+    ...handOffIncompleteLines(run.id, stopped.handOffIncomplete ?? []),
+  ])
+    console.log(`    ${line}`);
 }
 
 async function presentDurableWait(
@@ -356,6 +347,8 @@ async function presentDurableWait(
     `\nWorkflow paused — waiting for '${wait.stepName}' until ${wait.cursor.resumeAt}; ` +
       'this process resumes the run at its deadline.'
   );
+  const signal = eventWaitLine(pausedRun);
+  if (signal !== undefined) console.log(signal);
   return { run: pausedRun, wait: { ...wait, cursor: waitCursor }, destination };
 }
 

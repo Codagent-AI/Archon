@@ -12,8 +12,7 @@ interface StripRun {
   quiet: boolean;
 }
 
-// Inline colours: the console scope's wildcard border-color rule repaints Tailwind
-// utilities (see theme.css), and a segment's colour is its whole meaning.
+// A segment's colour is its whole meaning.
 const STEP_COLOR: Record<RunStep['state'], string> = {
   completed: 'var(--success)',
   running: 'var(--running)',
@@ -36,7 +35,7 @@ const NAME_CLASS: Record<RunStep['state'], string> = {
   skipped: 'font-medium text-text-tertiary line-through',
 };
 
-/** A running step the run is not working: it waits at a gate, or the run went quiet. */
+/** A running step the run is not working: it waits at a pause, or the run went quiet. */
 function isHeld(step: RunStep, run: StripRun): boolean {
   return step.state === 'running' && (run.paused || run.quiet);
 }

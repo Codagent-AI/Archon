@@ -13,7 +13,7 @@ import {
   prRefFromAudits,
   type WorkItemAnswer,
 } from '@archon/adapters/forge-host';
-import { sanitizeCredentials } from '@archon/core/utils/credential-sanitizer';
+import { maskRemoteCredentials } from '@archon/paths/git-remote';
 import type { IWorkflowStore } from '@archon/workflows/store';
 import { splitAttentionRead } from '@archon/workflows/schemas/attention-degraded';
 import type { WorkflowRun } from '@archon/workflows/schemas/workflow-run';
@@ -28,6 +28,7 @@ import {
   CHANGES_KEPT,
   type ForgeAnswerFile,
   ISSUES_KEPT,
+  issueKey,
   type Kept,
   keepBounded,
 } from './forge-answer-file';
@@ -96,7 +97,7 @@ const getForgeSubjectsRoute = createRoute({
   tags: ['Workflows'],
   summary: "What the project's forge says of some issues and delivered changes",
   description:
-    "Each issue's title, state and URL, and for each change a run delivered: its URL, pull request number and whether it merged. A change its item recorded as merged (a land run, or `archon workflow merged`) is merged at the recorded time without asking the forge. Otherwise answers are cached on the server, in memory and in a file under its home so a restarted server keeps them (a change that has not merged for 60 s, an issue for 6 h and an issue the forge could not read for 10 min, a stale answer served while it refreshes); a change URL is looked up only in the repository the project's registered remote resolves to, and one elsewhere answers `unknown` with a `reason`, without the forge being asked about it; a first lookup slower than a few seconds answers `pending` (a change) or `pending: true` (an issue) for that read only, so read again shortly.",
+    "Each issue's title, state and URL, and for each change a run delivered: its URL, pull request number and whether it merged. A change its item recorded as merged (a land run, or `archon item merge-record`) is merged at the recorded time without asking the forge. Otherwise answers are cached on the server, in memory and in a file under its home so a restarted server keeps them (a change that has not merged for 60 s, an issue for 6 h and an issue the forge could not read for 10 min, a stale answer served while it refreshes); a change URL is looked up only in the repository the project's registered remote resolves to, and one elsewhere answers `unknown` with a `reason`, without the forge being asked about it; a first lookup slower than a few seconds answers `pending` (a change) or `pending: true` (an issue) for that read only, so read again shortly.",
   request: { query: forgeSubjectsQuerySchema },
   responses: {
     200: {
@@ -287,7 +288,7 @@ export function changeStateCache(
   const lookups = limiter(CHANGE_LOOKUPS);
   const keyOf = (change: Change, remote: string | null): string =>
     change.kind === 'url'
-      ? `${sanitizeCredentials(remote ?? '')}|${change.url}`
+      ? `${maskRemoteCredentials(remote ?? '')}|${change.url}`
       : `run:${change.run}`;
   const answers = keyedOnce(
     (
@@ -375,10 +376,6 @@ export function changeStateCache(
     return shown(await within(lookup(change, branches, remote), waitMs, pending), change);
   };
 }
-
-/** An issue's cache key: its project's remote, without credentials, and its number. */
-const issueKey = (remote: string | null, number: number): string =>
-  `${sanitizeCredentials(remote ?? '')}#${String(number)}`;
 
 type IssueAnswer = z.infer<typeof forgeSubjectsResponseSchema>['issues'][number];
 
