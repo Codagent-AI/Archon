@@ -14,6 +14,7 @@
 import { access, chmod, constants, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join } from 'node:path';
+import { FORK_INSTALL_URL } from '@archon/paths/distribution';
 import { bunTarget, releaseAsset } from '@archon/paths/release-asset';
 import { downloadVerifiedAsset } from '../utils/github-release';
 import type { UpdateDeps, UpdateFlags } from './update';
@@ -138,7 +139,7 @@ export class ReleaseMove implements Move {
               '-o',
               'pipefail',
               '-c',
-              'curl -fsSL https://archon.diy/install | bash',
+              `curl -fsSL ${FORK_INSTALL_URL} | bash`,
             ],
             cwd,
           };
