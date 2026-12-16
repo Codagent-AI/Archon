@@ -11,17 +11,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 This is upstream Archon's `dev` at `0b82cde24`, after 0.19.0, with the fork's own changes. This section lists only what changed in the fork; upstream's changes up to 0.19.0 are in upstream's sections. [The fork's change list](https://github.com/Codagent-AI/agent-workflows/blob/main/docs/archon-fork.md) says where each fork change stands upstream.
 
-Updating from `0.18.0+codagent.2`? Finish or abandon paused runs first, then follow both of upstream's upgrade pages, [0.19](https://github.com/Codagent-AI/Archon/blob/v0.19.0%2Bcodagent.1/packages/docs-web/src/content/docs/upgrading/0-19.md) and [0.20](https://github.com/Codagent-AI/Archon/blob/v0.19.0%2Bcodagent.1/packages/docs-web/src/content/docs/upgrading/0-20.md). The second applies because this release includes upstream changes made after 0.19.0. Where those pages name upstream's installer, Homebrew or Docker image, use the fork's `install.sh` instead.
+Updating from `0.18.0+codagent.2`?
 
-### Added
-
-- `archon update` updates an installed release. Upstream added it after 0.19.0, and here it downloads from the fork's releases. When it can't write to the folder Archon is installed in, the command it prints runs the fork's installer. (Codagent-AI/Archon#28, Codagent-AI/Archon#29)
+1. Finish or abandon paused runs, and failed runs you mean to resume, on the old version first.
+2. Follow both of upstream's upgrade pages, [0.19](https://github.com/Codagent-AI/Archon/blob/v0.19.0%2Bcodagent.1/packages/docs-web/src/content/docs/upgrading/0-19.md) and [0.20](https://github.com/Codagent-AI/Archon/blob/v0.19.0%2Bcodagent.1/packages/docs-web/src/content/docs/upgrading/0-20.md). The second applies because this release includes upstream changes made after 0.19.0. Where the two differ, use the 0.20 commands.
+3. Where those pages name upstream's installer or Homebrew, use the fork's `install.sh`. The fork publishes no Docker image, so a Docker deployment rebuilds its image from the fork's source and recreates the container.
 
 ### Breaking
 
 - The run commands follow upstream's new forms. `archon workflow answer --ref <run-id>:<occurrence>` replaces `answer <run-id> --occurrence`, `approve`, `reject` and `respond`. `resume`, `cancel` and `abandon` take `--run <run-id>` instead of a bare run id. `resume` always runs in the background and refuses `--detach`. (Codagent-AI/Archon#28)
 - Answering a paused run records the answer and no longer continues the run in the same command. `archon serve` or `archon workflow wake` continues it, or run `archon workflow resume --run <run-id>`. (Codagent-AI/Archon#28)
 - Rerunning a finished step is now `archon workflow resume --run <run-id> --rerun <node-id>`. Repeat `--rerun` to name more than one step. (Codagent-AI/Archon#28)
+
+### Added
+
+- `archon update` updates an installed release. Upstream added it after 0.19.0, and here it downloads from the fork's releases. When it can't write to the folder Archon is installed in, the command it prints runs the fork's installer. (Codagent-AI/Archon#28, Codagent-AI/Archon#29)
 
 ### Changed
 
