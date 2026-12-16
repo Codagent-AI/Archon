@@ -1151,7 +1151,7 @@ describe('archon update on a quick-installer install', () => {
                 '-o',
                 'pipefail',
                 '-c',
-                'curl -fsSL https://archon.diy/install | bash',
+                'curl -fsSL https://github.com/Codagent-AI/Archon/releases/latest/download/install.sh | bash',
               ],
               cwd: '/projects/site',
             },

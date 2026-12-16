@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0+codagent.1] - 2026-12-16
+
+This is upstream Archon's `dev` at `0b82cde24`, after 0.19.0, with the fork's own changes. This section lists only what changed in the fork; upstream's changes up to 0.19.0 are in upstream's sections. [The fork's change list](https://github.com/Codagent-AI/agent-workflows/blob/main/docs/archon-fork.md) says where each fork change stands upstream.
+
+Updating from `0.18.0+codagent.2`? Finish or abandon paused runs first, then follow both of upstream's upgrade pages, [0.19](https://github.com/Codagent-AI/Archon/blob/v0.19.0%2Bcodagent.1/packages/docs-web/src/content/docs/upgrading/0-19.md) and [0.20](https://github.com/Codagent-AI/Archon/blob/v0.19.0%2Bcodagent.1/packages/docs-web/src/content/docs/upgrading/0-20.md). The second applies because this release includes upstream changes made after 0.19.0. Where those pages name upstream's installer, Homebrew or Docker image, use the fork's `install.sh` instead.
+
+### Added
+
+- `archon update` updates an installed release. Upstream added it after 0.19.0, and here it downloads from the fork's releases. When it can't write to the folder Archon is installed in, the command it prints runs the fork's installer. (Codagent-AI/Archon#28, Codagent-AI/Archon#29)
+
+### Breaking
+
+- The run commands follow upstream's new forms. `archon workflow answer --ref <run-id>:<occurrence>` replaces `answer <run-id> --occurrence`, `approve`, `reject` and `respond`. `resume`, `cancel` and `abandon` take `--run <run-id>` instead of a bare run id. `resume` always runs in the background and refuses `--detach`. (Codagent-AI/Archon#28)
+- Answering a paused run records the answer and no longer continues the run in the same command. `archon serve` or `archon workflow wake` continues it, or run `archon workflow resume --run <run-id>`. (Codagent-AI/Archon#28)
+- Rerunning a finished step is now `archon workflow resume --run <run-id> --rerun <node-id>`. Repeat `--rerun` to name more than one step. (Codagent-AI/Archon#28)
+
+### Changed
+
+- A block that would continue a session from another provider is refused when the run starts, not when the workflow loads. (Codagent-AI/Archon#28)
+- Upstream's own fixes replace the fork's for a parent run that looked ownerless while it continued after its sub-runs, and for a run's named pipe on Windows. (Codagent-AI/Archon#28)
+
 ## [0.19.0] - 2026-12-10
 
 Pi and ChatGPT subscriptions reach providers as request data, Claude, Codex and Pi run on their latest SDKs, the full suite passes on Windows, a run's GitHub token is bound to the run and its repositories, holds can cover one project or item, a pack applies and retires its bindings as one set, the Console says why work is stuck, and Copilot, OpenCode and the bundled Telegram, Discord, Gitea and GitLab adapters are removed.
