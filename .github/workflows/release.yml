@@ -75,6 +75,8 @@ jobs:
     needs: web-dist
     strategy:
       matrix:
+        # Bun cross-compiles the macOS binaries on Linux, so a release does not
+        # wait for a hosted macOS runner.
         include:
           - os: ubuntu-latest
             target: bun-linux-x64
@@ -82,10 +84,10 @@ jobs:
           - os: ubuntu-latest
             target: bun-linux-arm64
             binary: archon-linux-arm64
-          - os: macos-latest
+          - os: ubuntu-latest
             target: bun-darwin-x64
             binary: archon-darwin-x64
-          - os: macos-latest
+          - os: ubuntu-latest
             target: bun-darwin-arm64
             binary: archon-darwin-arm64
 
