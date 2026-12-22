@@ -1,10 +1,5 @@
 import type { DagNode, IncludeDirective, ResolvedWorkflow } from '../schemas';
-import {
-  isComposeFanOutNode,
-  isIncludeDirective,
-  isLoopGroupNode,
-  startsSequentialSession,
-} from '../schemas';
+import { isComposeFanOutNode, isLoopGroupNode, startsSequentialSession } from '../schemas';
 import type { JsonValue } from '../output-ref';
 import { validateDagStructure } from '../loader/dag-structure';
 import { sessionInputNames } from '../workflow-inputs';
@@ -83,7 +78,7 @@ function markComposedNode(node: DagNode, patch: ComposedNodeMeta): void {
   // enclosing outer-graph include, though it still inherits that boundary.
   if (isLoopGroupNode(node)) {
     for (const body of node.loop_group.nodes) {
-      if (!isIncludeDirective(body)) markComposedNode(body, bodyComposedMeta(patch, body));
+      markComposedNode(body, bodyComposedMeta(patch, body));
     }
   }
 }
@@ -212,6 +207,17 @@ function inlineInclude(
     namespaced = child.nodes.map(cn => inlineChildNode(scope, cn));
   }
 
+  // Session names are dropped from the values the block receives (`inlineScope`), so a
+  // body that still reads one, such as a command file, lands here as missing.
+  const sessionReads = [...sessionInputNames(child.inputs)].filter(name =>
+    scope.missingInputs.has(name)
+  );
+  if (sessionReads.length > 0) {
+    const names = sessionReads.sort().map(name => `'${name}'`);
+    throw new IncludeExpansionError(
+      `Node '${includeNode.id}': included block '${includeNode.include}' reads session input${names.length === 1 ? '' : 's'} ${names.join(', ')} as a value; a session input cannot be read as a value`
+    );
+  }
   if (scope.missingInputs.size > 0) {
     const names = [...scope.missingInputs].sort().map(name => `$INPUTS.${name}`);
     throw new IncludeExpansionError(
@@ -320,6 +326,8 @@ function inlineScope(
   forwarded: readonly string[]
 ): InlineScope {
   const prefix = `${includeNode.id}__`;
+  // A session input is never a value: it reaches no prompt, condition or environment, only
+  // the `context.resume` of the block's steps that name it.
   const resumeInputs = new Map<string, string>();
   const valueInputs = { ...resolvedInputs };
   for (const name of sessionInputNames(child.inputs)) {
@@ -430,7 +438,7 @@ function namespaceBoundaryOwners(node: DagNode, includeId: string): void {
   }
   if (isLoopGroupNode(node)) {
     for (const body of node.loop_group.nodes) {
-      if (!isIncludeDirective(body)) namespaceBoundaryOwners(body, includeId);
+      namespaceBoundaryOwners(body, includeId);
     }
   }
 }

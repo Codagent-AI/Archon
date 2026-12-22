@@ -42,6 +42,7 @@ export {
 export type {
   WorktreeLayout,
   WorktreeBaseOverride,
+  WorktreeProject,
   GitCheckoutIdentity,
   WorktreeLock,
 } from './worktree';
@@ -57,7 +58,8 @@ export {
   countCommitsAhead,
   countCommitsNotReachedBy,
   hasUncommittedChanges,
-  hasUncommittedChangesStrict,
+  readRemovalWork,
+  removalWorkReason,
   readIndexHiding,
   isBranchMerged,
   isPatchEquivalent,
@@ -69,11 +71,13 @@ export {
   readUncommittedWork,
   recordUntrackedCopies,
 } from './copy-record';
-export type { IndexHiding } from './branch';
+export type { IndexHiding, RemovalWork } from './branch';
 export type { UncommittedWork } from './copy-record';
 
 export { GITHUB_COM_HOST, parseGitHubHost, readGitHubHost, resolveGitHubHost } from './github-host';
 export type { GitHubHost } from './github-host';
+
+export { fetchWithRetry } from './fetch';
 
 // Repository operations
 export {
@@ -82,7 +86,7 @@ export {
   getDefaultRemote,
   listChildRepos,
   syncWorkspace,
-  fetchWithRetry,
+  fetchBranch,
   cloneRepository,
   validateCloneUrl,
   syncRepository,

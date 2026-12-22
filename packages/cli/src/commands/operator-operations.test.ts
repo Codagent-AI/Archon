@@ -15,17 +15,18 @@ import { kebab } from '@archon/core/operations/operation-names';
 import { type CliOperations, operationSpec, operationUsage } from '../routes/operator-operations';
 import { operatorOperations } from '@archon/core/operations/operator-operations';
 import { captureCli, captureCommand } from '../test-support/command';
+import { createCliWorkflowHost } from '../utils/workflow-host';
 import { runOperationCommand, type OperationCommandDeps } from './operator-operations';
 
 const track = trackTempRoots();
 
-/** The fixture table, served over the CLI's workflow host as the operator table is. */
+/** The fixture table, served over a CLI workflow host as the operator table is. */
 const echoCli: CliOperations<typeof echoOperations> = {
   declarations: echoOperations,
-  run: (route, name) =>
+  run: async (route, name) =>
     runOperationCommand(
       echoOperations,
-      { store: route.host.deps.store },
+      { store: (await createCliWorkflowHost()).deps.store },
       name,
       route.values,
       route.json
@@ -61,6 +62,60 @@ test('a repeatable key=value flag fills a map, split at the first =', async () =
   expect(twice.status).toBe(1);
 });
 
+test('a pairs flag spelled its own way takes key=path pairs from files beside it', async () => {
+  const dir = track(await mkdtemp(join(tmpdir(), 'archon-echo-note-')));
+  await writeFile(join(dir, 'brief.md'), 'line one\n\nline two\n');
+  const { status, stdout } = await echo(
+    '--value',
+    'x',
+    '--note',
+    'a=1',
+    '--note-file',
+    `b=${join(dir, 'brief.md')}`,
+    '--json'
+  );
+  // The file's exact content, not trimmed; the CLI read it, so the operation gets text.
+  expect(JSON.parse(stdout)).toEqual({
+    ok: true,
+    value: 'x',
+    notes: { a: '1', b: 'line one\n\nline two\n' },
+  });
+  expect(status).toBe(0);
+  const both = await echo(
+    '--value',
+    'x',
+    '--note',
+    'b=1',
+    '--note-file',
+    `b=${join(dir, 'brief.md')}`,
+    '--json'
+  );
+  expect(JSON.parse(both.stdout).error).toBe(
+    "'b' is given by both --note and --note-file: give it once."
+  );
+  expect(both.status).toBe(1);
+  const missing = await echo('--value', 'x', '--note-file', `b=${join(dir, 'gone.md')}`, '--json');
+  expect(JSON.parse(missing.stdout).error).toContain('--note-file b cannot read');
+  expect(missing.status).toBe(1);
+});
+
+test('a document flag reads a YAML or JSON file into the value', async () => {
+  const dir = track(await mkdtemp(join(tmpdir(), 'archon-echo-doc-')));
+  await writeFile(join(dir, 'doc.yaml'), 'assistant: claude\ntiers:\n  small: haiku\n');
+  await writeFile(join(dir, 'doc.json'), '{"assistant": "codex"}');
+  await writeFile(join(dir, 'empty.yaml'), '');
+  await writeFile(join(dir, 'bad.yaml'), 'a: [unclosed\n');
+  const yaml = await echo('--value', 'x', '--doc', join(dir, 'doc.yaml'), '--json');
+  expect(JSON.parse(yaml.stdout).doc).toEqual({ assistant: 'claude', tiers: { small: 'haiku' } });
+  const json = await echo('--value', 'x', '--doc', join(dir, 'doc.json'), '--json');
+  expect(JSON.parse(json.stdout).doc).toEqual({ assistant: 'codex' });
+  const empty = await echo('--value', 'x', '--doc', join(dir, 'empty.yaml'), '--json');
+  expect(JSON.parse(empty.stdout).doc).toEqual({});
+  const bad = await echo('--value', 'x', '--doc', join(dir, 'bad.yaml'), '--json');
+  expect(JSON.parse(bad.stdout).error).toContain('--doc is not YAML or JSON');
+  expect(bad.status).toBe(1);
+});
+
 test('an integer flag carries a whole number; other text is a usage error naming the flag', async () => {
   const { status, stdout } = await echo('--value', 'x', '--times', '3', '--json');
   expect(JSON.parse(stdout)).toEqual({ ok: true, value: 'xxx' });
@@ -86,7 +141,11 @@ test('an operation whose every input is optional runs with no input', async () =
   const home = track(await mkdtemp(join(tmpdir(), 'archon-capacity-cli-')));
   const table = { capacityList: operatorOperations.capacityList };
   const deps: OperationCommandDeps<typeof table> = {
-    store: { getWorkflowRun: async () => null },
+    store: {
+      getWorkflowRun: async () => null,
+      listQueuedStartsOffHosts: async () => [],
+      getProjectByKey: async () => null,
+    },
     drainQueuedStarts: async () => ({ hostIds: [], failures: [] }),
     capacity: { store: { listResourceSlots: async () => [] } },
   };
@@ -144,10 +203,10 @@ test('a flag it does not read, a positional, or no input at all is a usage error
 /** The two `tally` operations on one command, served as the operator table is. */
 const tallyCli: CliOperations<typeof tallyOperations> = {
   declarations: tallyOperations,
-  run: (route, name) =>
+  run: async (route, name) =>
     runOperationCommand(
       tallyOperations,
-      { store: route.host.deps.store },
+      { store: (await createCliWorkflowHost()).deps.store },
       name,
       route.values,
       route.json
@@ -172,7 +231,7 @@ async function tally(...args: string[]) {
 
 test("an operation's usage is derived from its declaration as one flat flag list", () => {
   expect(operationSpec(echoOperations.testEcho.cli)).toBe(
-    'test echo --value <value> [--times <n>] [--tag <k=v>]... [--data-file <path|->] [--as <name>] [--json]'
+    'test echo --value <value> [--times <n>] [--tag <k=v>]... [--note <k=text>]... [--note-file <k=path>]... [--doc <path>] [--data-file <path|->] [--as <name>] [--json]'
   );
   // A flag the call must give, or that selects the operation, is bare; the rest are bracketed.
   // An operation that does not record a declared name (no `takesAs`) does not offer --as.
@@ -186,12 +245,12 @@ test('the flag an operation is selected by runs it', async () => {
 });
 
 test('a mode flag selects its operation, which runs on no input when all of it is optional', async () => {
-  expect(await tally('--every')).toEqual({
+  expect(await tally('--tally-all')).toEqual({
     status: 0,
     printed: { ok: true, includeHidden: false },
   });
   // A camelCase input key is its flag in kebab case.
-  expect(await tally('--every', '--include-hidden')).toEqual({
+  expect(await tally('--tally-all', '--include-hidden')).toEqual({
     status: 0,
     printed: { ok: true, includeHidden: true },
   });
@@ -200,7 +259,7 @@ test('a mode flag selects its operation, which runs on no input when all of it i
 });
 
 test('a mode flag wins over --data-file, which alone selects the other operation', async () => {
-  expect(await tally('--every', '--data-file', '<file>', '{"includeHidden":true}')).toEqual({
+  expect(await tally('--tally-all', '--data-file', '<file>', '{"includeHidden":true}')).toEqual({
     status: 0,
     printed: { ok: true, includeHidden: true },
   });
@@ -227,7 +286,7 @@ test('a --data-file key in its flag spelling is refused naming the input key it 
 });
 
 test("a flag only the command's other operation reads is refused with the usage", async () => {
-  const mixed = await tally('--every', '--at-most', '3');
+  const mixed = await tally('--tally-all', '--at-most', '3');
   expect(mixed.status).toBe(1);
   expect(String(mixed.printed.error)).toContain('--at-most does not apply');
   const stray = await tally('--at-most', '3', '--include-hidden');

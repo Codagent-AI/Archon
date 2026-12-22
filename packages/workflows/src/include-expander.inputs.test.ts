@@ -1,6 +1,6 @@
 import type { WorkflowPack } from './schemas';
 import { describe, test, expect } from 'bun:test';
-import { expandTestWorkflowIncludes as expandWorkflowIncludes } from './test-utils';
+import { expandWorkflowIncludes } from './include-expander';
 import {
   wf,
   mapOf,

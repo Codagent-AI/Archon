@@ -5,12 +5,13 @@ import { z } from '@hono/zod-openapi';
 import {
   codebaseRowSchema,
   codebaseSourceSchema,
-  codebaseSourceError,
   projectBaseBranchInspectionSchema,
 } from '@archon/core/schemas/codebase';
 
 /** A codebase record (wire shape with ISO string dates). */
 export const codebaseSchema = codebaseRowSchema
+  // `project list` answers the project's key; the stored column is not part of the API.
+  .omit({ storage_key: true })
   .extend({
     created_at: z.string().datetime(),
     updated_at: z.string().datetime(),
@@ -31,27 +32,6 @@ export const codebaseListResponseSchema = z
 
 /** Path params for routes with :id (codebase ID). */
 export const codebaseIdParamsSchema = z.object({ id: z.string() });
-
-const registrationFields = { base_branch: z.string().trim().min(1).nullable().optional() };
-/** POST /api/codebases request body. Exactly one of url or path must be provided. */
-export const addCodebaseBodySchema = z
-  .union(
-    [
-      codebaseSourceSchema.options[0].extend(registrationFields),
-      codebaseSourceSchema.options[1].extend({
-        ...registrationFields,
-        folder: z.boolean().optional(),
-      }),
-    ],
-    { error: codebaseSourceError }
-  )
-  .openapi('AddCodebaseBody');
-
-/** PATCH /api/codebases/:id request body. */
-export const renameCodebaseBodySchema = z
-  .object({ name: z.string().trim().min(1).max(255) })
-  .strict()
-  .openapi('RenameCodebaseBody');
 
 /** Response for GET /api/codebases/:id/env — returns only keys, never values */
 export const codebaseEnvVarsResponseSchema = z

@@ -22,7 +22,7 @@ import {
 import { executeDagWorkflow } from '../../../dag-executor';
 import type { DagNode } from '../../../schemas';
 import { workflowDefinitionSchema } from '../../../schemas';
-import { expandTestWorkflowIncludes as expandWorkflowIncludes } from '../../../test-utils';
+import { expandWorkflowIncludes } from '../../../include-expander';
 import type { IWorkflowStore } from '../../../store';
 import { commandBodies } from '../../../test-utils';
 

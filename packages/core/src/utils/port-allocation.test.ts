@@ -4,7 +4,6 @@ import {
   calculatePortOffset,
   getPort,
   isPortAvailable,
-  resolveBindHost,
   resolveWorktreePort,
 } from './port-allocation';
 
@@ -121,7 +120,7 @@ describe('getPort', () => {
 
   it('should return PORT env var when explicitly set to valid number', async () => {
     process.env.PORT = '4000';
-    const port = await getPort();
+    const port = await getPort(HOSTNAME);
     expect(port).toBe(4000);
   });
 
@@ -133,14 +132,14 @@ describe('getPort', () => {
 
     // An explicit PORT is an instruction: probing must not move the operator off it.
     process.env.PORT = String(port);
-    expect(await getPort()).toBe(port);
+    expect(await getPort(HOSTNAME)).toBe(port);
   });
 
   it('should return a valid port when no PORT env is set', async () => {
     delete process.env.PORT;
     // Note: If running in a worktree, port will be auto-allocated (base 3090 + offset 100-999)
     // If running in main repo, port will be 3090
-    const port = await getPort();
+    const port = await getPort(HOSTNAME);
     const maxPort = BASE_PORT + 999;
     expect(port).toBeGreaterThanOrEqual(BASE_PORT);
     expect(port).toBeLessThanOrEqual(maxPort);
@@ -149,7 +148,7 @@ describe('getPort', () => {
   it('returns the same port twice when nothing is holding it', async () => {
     delete process.env.PORT;
     // The deterministic-port promise still holds in the common case.
-    expect(await getPort()).toBe(await getPort());
+    expect(await getPort(HOSTNAME)).toBe(await getPort(HOSTNAME));
   });
 });
 
@@ -227,50 +226,3 @@ describe('resolveWorktreePort', () => {
 // 4. Multiple worktrees: Start in 2+ worktrees → different ports
 // 5. Colliding worktrees: occupy a worktree's hashed port, start it → "worktree_port_reallocated"
 // 6. Invalid PORT: `PORT=abc bun dev` → should exit with error message
-
-describe('resolveBindHost', () => {
-  it('binds loopback when HOST is unset and the login does not gate the API', () => {
-    expect(resolveBindHost({})).toEqual({
-      hostname: '127.0.0.1',
-      source: 'loopback_default',
-    });
-  });
-
-  it('binds all interfaces when HOST is unset and the login gates the API', () => {
-    expect(resolveBindHost({ DATABASE_URL: 'postgres://x', BETTER_AUTH_SECRET: 's' })).toEqual({
-      hostname: '0.0.0.0',
-      source: 'api_gated',
-    });
-  });
-
-  it('binds loopback when web auth is on but the API is not gated', () => {
-    expect(
-      resolveBindHost({
-        DATABASE_URL: 'postgres://x',
-        BETTER_AUTH_SECRET: 's',
-        ARCHON_WEB_AUTH_REQUIRED: 'false',
-      }).source
-    ).toBe('loopback_default');
-  });
-
-  it('lets HOST win, gated or not', () => {
-    expect(resolveBindHost({ HOST: '0.0.0.0' })).toEqual({
-      hostname: '0.0.0.0',
-      source: 'HOST',
-    });
-    expect(
-      resolveBindHost({
-        HOST: '127.0.0.1',
-        DATABASE_URL: 'postgres://x',
-        BETTER_AUTH_SECRET: 's',
-      })
-    ).toEqual({
-      hostname: '127.0.0.1',
-      source: 'HOST',
-    });
-  });
-
-  it('treats an empty HOST as unset', () => {
-    expect(resolveBindHost({ HOST: '' }).source).toBe('loopback_default');
-  });
-});

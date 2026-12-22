@@ -37,6 +37,7 @@ const project = (id: string, itemPacks: string[]): Project => ({
 function item(key: string, stage: string | null, state: ItemRead['standing']['state']): ItemRead {
   return {
     item: { id: `id-${key}`, projectKey: 'acme/web', key, title: `Title of ${key}` },
+    project: null,
     standing: { runId: `run-${key}`, state, pack: stage === null ? null : 'flow' },
     runs: [
       {
@@ -139,7 +140,7 @@ const graph: PackGraph = {
 };
 
 const ask: ItemAsk = {
-  kind: 'attention',
+  kind: 'ask',
   ref: 'ask:a1',
   project: { key: 'acme/web', codebaseId: 'web', name: 'web' },
   item: { id: 'id-issue-2', projectKey: 'acme/web', key: 'issue-2' },
@@ -188,6 +189,7 @@ test('each open item is under the stage it stands at, in the order the pack grap
           at: '2026-11-20T09:00:00.000Z',
           via: 'cli',
           by: null,
+          byProof: null,
           fromRun: null,
           ended: null,
         },
@@ -360,6 +362,7 @@ function partOf(key: string, title: string | null): ItemRead['links'][number] {
     at: '2026-11-20T09:00:00.000Z',
     via: 'cli',
     by: null,
+    byProof: null,
     fromRun: null,
     ended: null,
   };

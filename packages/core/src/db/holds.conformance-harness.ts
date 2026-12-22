@@ -8,7 +8,7 @@ import { pauseAtAttention } from '../test/pause-at-attention';
 import { expect, test } from 'bun:test';
 import { projectKeyForCodebase } from '@archon/paths/archon-paths';
 import { HoldRefusedError, StartHeldError, type IWorkflowStore } from '@archon/workflows/store';
-import type { HoldTarget } from '@archon/workflows/schemas/hold';
+import type { SetTarget } from '@archon/workflows/schemas/hold';
 import {
   CONFORMANCE_CONVERSATION_ID,
   resourceStartFixtures,
@@ -17,8 +17,8 @@ import {
 import type { IDatabase } from './adapters/types';
 
 type Harness = WorkflowStoreHarness & { db: IDatabase };
-const byCli = { via: 'cli', by: null, fromRun: null } as const;
-const INSTALL: HoldTarget = { scope: 'install' };
+const byCli = { via: 'cli', by: null, byProof: null, fromRun: null } as const;
+const INSTALL: SetTarget = { scope: 'install' };
 
 /** A registered project: its key, and launches of starts in it. */
 async function project(db: IDatabase, name: string) {
@@ -31,7 +31,7 @@ async function project(db: IDatabase, name: string) {
   ]);
   return {
     id,
-    key: projectKeyForCodebase({ name, default_cwd: cwd }, cwd),
+    key: projectKeyForCodebase({ name, default_cwd: cwd, storage_key: null }, cwd),
     launch: resourceStartFixtures(id, CONFORMANCE_CONVERSATION_ID).launch,
   };
 }
@@ -85,7 +85,7 @@ async function start(store: IWorkflowStore, site: Project, item: string, resourc
   return prepare(store, await fire(store, item, resource), site);
 }
 
-const holdOn = (store: IWorkflowStore, target: HoldTarget, setBy = 'operator') =>
+const holdOn = (store: IWorkflowStore, target: SetTarget, setBy = 'operator') =>
   store.setHold({ target, setBy, reason: null });
 
 export function describeHoldConformance(makeHarness: () => Promise<Harness>): void {
@@ -313,22 +313,25 @@ export function describeHoldConformance(makeHarness: () => Promise<Harness>): vo
       await db.query("DELETE FROM remote_agent_install_hold WHERE id = 'install'");
       const theirs = await holdOn(store, INSTALL, 'owner');
       await atTick();
-      if (!mine.setId || !theirs.setId) throw new Error('an install hold was set without a set id');
-      expect(theirs.setId).not.toBe(mine.setId);
+      if (!mine.hold.setId || !theirs.hold.setId)
+        throw new Error('an install hold was set without a set id');
+      expect(theirs.hold.setId).not.toBe(mine.hold.setId);
 
       // The allow excepted the earlier set, so it does not open the one set again.
       expect((await store.listHolds()).allows).toEqual([]);
       const [held] = (await store.listHolds()).holds;
-      expect(await store.withdrawHold(INSTALL, { setId: mine.setId })).toEqual({ withdrawn: null });
+      expect(await store.withdrawHold(INSTALL, { setId: mine.hold.setId })).toEqual({
+        withdrawn: null,
+      });
       expect((await store.listHolds()).holds).toEqual([held]);
-      expect(await store.withdrawHold(INSTALL, { setId: theirs.setId })).toMatchObject({
+      expect(await store.withdrawHold(INSTALL, { setId: theirs.hold.setId })).toMatchObject({
         withdrawn: 'hold',
         hold: { setBy: 'owner' },
       });
 
       // A scoped hold's set id is its own id, new on each set.
       const scoped = await holdOn(store, allowSite);
-      expect(scoped.setId).toBe(scoped.hold.id);
+      expect(scoped.hold.setId).toBe(scoped.hold.id);
       await store.withdrawHold(allowSite);
       const again = await holdOn(store, allowSite);
       expect(await store.withdrawHold(allowSite, { setId: scoped.hold.id })).toEqual({
@@ -365,8 +368,8 @@ export function describeHoldConformance(makeHarness: () => Promise<Harness>): vo
       await db.query(
         "INSERT INTO remote_agent_install_hold (id, set_by, reason) VALUES ('install', 'older', NULL)"
       );
-      const { hold, alreadySet, setId } = await holdOn(store, INSTALL);
-      expect({ alreadySet, setId }).toEqual({ alreadySet: true, setId: null });
+      const { hold, alreadySet } = await holdOn(store, INSTALL);
+      expect({ alreadySet, setId: hold.setId }).toEqual({ alreadySet: true, setId: null });
       const { allows } = await store.allowHold({ target: allowSite, setBy: 'lead', reason: null });
       expect(allows).toMatchObject([{ excepts: hold }]);
       expect((await store.listHolds()).allows).toHaveLength(1);

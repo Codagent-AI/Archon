@@ -1,7 +1,6 @@
 // @archon-test-isolated
 import { applyRunEnvironment } from './run-preflight';
 /** Tests for the declared-data dry-run fixture runner (#2772). */
-import { providerRegistry } from '@archon/providers';
 import { describe, it, expect, beforeAll, afterAll, mock, spyOn } from 'bun:test';
 import {
   cpSync,
@@ -41,7 +40,7 @@ import * as gitModule from '@archon/git';
 import * as subprocess from './subprocess';
 import { parseWorkflow } from './loader';
 import { discoverWorkflows } from './workflow-discovery';
-import { expandTestWorkflowIncludes as expandWorkflowIncludes } from './test-utils';
+import { expandWorkflowIncludes } from './include-expander';
 import type { WorkflowWithSource } from './schemas/workflow';
 import {
   DEFAULT_WORKFLOW_SOURCE_CONFIG,
@@ -54,7 +53,7 @@ import {
 function workflowsOnDisk(cwd: string, names: string[], pack = 'pack'): WorkflowWithSource[] {
   return names.map(name => {
     const path = join(cwd, '.archon', 'workflows', pack, `${name}.yaml`);
-    const parsed = parseWorkflow(readFileSync(path, 'utf8'), `${name}.yaml`, providerRegistry);
+    const parsed = parseWorkflow(readFileSync(path, 'utf8'), `${name}.yaml`);
     if (!parsed.workflow) throw new Error(parsed.error.error);
     const raw = new Map([[parsed.workflow.name, parsed.workflow]]);
     const expanded = expandWorkflowIncludes(raw);
@@ -1713,7 +1712,6 @@ describe('discovery and fixture execution agree (#3183)', () => {
       writeWorkflowDirs(cwd, [path]);
 
       const discovered = await discoverWorkflows(cwd, {
-        providers: providerRegistry,
         loadDefaults: false,
         sourceRoots: isolatedSourceRoots(cwd),
       });
@@ -1923,8 +1921,8 @@ describe('runFixtures exec-code isolation (#2851)', () => {
       // Node scratch release lists worktrees once per node end, whatever the fixture's
       // isolation does; it is not the preflight this guards against.
       const isolationCalls = execSpy.mock.calls
-        .filter(([cmd, args]) => cmd === 'git' && !(args[0] === '-C' && args[3] === 'list'))
-        .map(([, args]) => args.slice(0, 2));
+        .filter(([cmd, args]) => cmd === 'git' && args[3] !== 'list')
+        .map(([, args]) => args.slice(2, 4));
       expect(isolationCalls).toEqual([
         ['worktree', 'add'],
         ['worktree', 'remove'],
@@ -2005,7 +2003,9 @@ describe('runFixtures exec-code isolation (#2851)', () => {
     });
     expect(report.results[0].pass).toBe(true);
     for (const output of [formatFixtureReport(report), JSON.stringify(report)]) {
-      expect(output).toContain("Script node 'code' failed [exit 7]: no diagnostic output");
+      expect(output).toContain(
+        "Script node 'code' failed [exit 7] running 'bun': no diagnostic output"
+      );
       expect(output).not.toContain('private-inline-body-marker');
       expect(output).not.toContain('Command [REDACTED]');
     }

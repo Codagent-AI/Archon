@@ -4,6 +4,8 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { trackTempRoots } from '@archon/paths/test-utils';
 import { providerRegistry } from '@archon/providers';
+import { registerBuiltinProviders } from '@archon/providers/in-process';
+import { validateWorkflowResources } from './validator';
 import { discoverWorkflows, liveSourceRoots } from './workflow-discovery';
 import { expandWorkflowIncludes } from './include-expander';
 import { composedInputs, mapOf, wf } from './include-expander.fixtures';
@@ -16,6 +18,7 @@ import { createDryRunStubScaffold } from './dry-run-test-utils';
 import { isIncludeDirective, isLoopGroupNode } from './schemas';
 import type { DagNode } from './schemas';
 
+registerBuiltinProviders();
 const roots = trackTempRoots();
 const inputs = { implementor: { session: true } };
 const resume = { id: 'fix', prompt: 'Fix', context: { resume: '$INPUTS.implementor' } };
@@ -36,7 +39,6 @@ function parse(nodes: unknown[], declared: unknown = inputs, configured?: Readon
   return parseWorkflow(
     JSON.stringify({ name: 'block', description: 'Block', inputs: declared, nodes }),
     'block.yaml',
-    providerRegistry,
     configured
   );
 }
@@ -125,6 +127,10 @@ test('CHECK-3 rejects session references in workflow value positions', () => {
       parse([source, node.id === source.id ? { ...node, id: 'consumer' } : node]).error?.error
     ).toContain("session input 'implementor'");
   }
+  // The message must not point at a position this language refuses.
+  expect(parse([{ ...source, prompt: '$INPUTS.implementor' }]).error?.error).toEndWith(
+    'a session input cannot be read as a value; pass it only to another session input or to context.resume'
+  );
 });
 
 test('CHECK-4 rejects session references inside command and loop command files', () => {
@@ -139,7 +145,7 @@ test('CHECK-4 rejects session references inside command and loop command files',
       commandBodies([['check', 'Read $INPUTS.implementor']])
     );
     expect(errors.find(error => error.filename === 'caller')?.error).toContain(
-      "node 'read' command 'check' reads session input 'implementor'"
+      "included block 'block' reads session input 'implementor' as a value"
     );
   }
 });
@@ -193,7 +199,6 @@ test('CHECK-5 rejects code input reads before accepting a configured name or pac
       nodes: [{ id: 'code', bash: 'echo "$INPUTS_IMPLEMENTOR"' }],
     }),
     'block.yaml',
-    providerRegistry,
     undefined,
     {
       pack: {
@@ -226,7 +231,6 @@ async function writePack(
     })
   );
   return discoverWorkflows(cwd, {
-    providers: providerRegistry,
     loadDefaults: false,
     sourceRoots: {
       ...liveSourceRoots(cwd),
@@ -341,13 +345,31 @@ test('CHECK-6 CHECK-14 INTEG-1 discovers the same graph as its hand-inlined twin
         },
         {}
       );
-      expect(env.INPUTS_IMPLEMENTOR).toBeUndefined();
+      expect(env.env.INPUTS_IMPLEMENTOR).toBeUndefined();
       if (isLoopGroupNode(node))
         noSessionValues(node.loop_group.nodes.filter(node => !isIncludeDirective(node)));
     }
   };
   noSessionValues(caller.nodes);
   expect(JSON.stringify(createDryRunStubScaffold(caller))).not.toContain('implementor');
+});
+
+test('a session input across providers meets the one named-resume provider check', async () => {
+  const result = await writePack({
+    block: { inputs, nodes: [{ ...resume, provider: 'codex' }] },
+    caller: { nodes: [{ ...source, provider: 'claude' }, include('use', 'block', 'audit')] },
+  });
+  expect(result.errors).toEqual([]);
+  const caller = result.workflows.find(({ workflow }) => workflow.name === 'caller')!;
+  const issues = await validateWorkflowResources(caller.workflow, '/tmp', providerRegistry);
+  expect(issues).toContainEqual(
+    expect.objectContaining({
+      level: 'error',
+      nodeId: 'use__fix',
+      field: 'context',
+      message: expect.stringMatching(/audit.*claude.*codex|audit.*codex.*claude/),
+    })
+  );
 });
 
 test('CHECK-7 rejects invalid, unknown, generated and missing arguments even when unused', () => {

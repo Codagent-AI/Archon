@@ -17,6 +17,7 @@ import { mkdtemp, mkdir, writeFile, readFile, stat, unlink } from 'node:fs/promi
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
+import { getLogLevel, setLogLevel } from '@archon/paths';
 import { trackTempRoots } from '@archon/paths/test-utils';
 import * as connection from '@archon/core/db/connection';
 import { SqliteAdapter, sqliteDialect } from '@archon/core/db/adapters/sqlite';
@@ -47,6 +48,15 @@ import {
   triggerStoreFixtures,
 } from '../test-support/trigger-store-fixture';
 import { drainHost, triggerCommand } from './trigger';
+import { awaitOthersPreparation, drainReceipt, PREPARATION_WAIT } from './trigger-receipt';
+import { followStartedRun } from './workflow-run-follow';
+import { readStartBack } from '@archon/core/operations/start-read-back';
+import { retryRefusedStart } from '@archon/core/workflows/retry-start';
+import { operatorOperationCommand } from './operator-operations';
+import { routeContext } from '../test-support/cli-route';
+import { operationOf } from '../routes/operator-operations';
+import { operatorDeclarations } from '@archon/core/operations/operator-declarations';
+import { recoverPreparationCommand, withdrawCommand } from '@archon/workflows/trigger-commands';
 import { workflowGetCommand } from './workflow-query';
 import { createFileWorkflowStore } from '@archon/workflows/file-store';
 
@@ -162,10 +172,6 @@ test('admission preserves FIFO, skips overlap, deduplicates receipts and fences 
   expect(await store.resetStartBindingPreparation({ ...owner, ownerId: 'loser' })).toBe(false);
   expect(await store.resetStartBindingPreparation(owner)).toBe(true);
   expect(await store.claimStartBindingPreparation(owner)).toBe(true);
-  expect(
-    await store.failStartBindingPreparation({ ...owner, error: 'retry', retryable: true })
-  ).toBe(true);
-  expect(await store.claimStartBindingPreparation(owner)).toBe(true);
   const prepared = launch(codebase.id);
   expect(await store.completeStartBindingPreparation({ ...owner, launch: prepared })).toEqual({
     status: 'queued',
@@ -194,6 +200,27 @@ test('admission preserves FIFO, skips overlap, deduplicates receipts and fences 
     requestStatus: 'admitted',
   });
 });
+
+/**
+ * Run a repair command as attention and `trigger inspect` print it: parsed with the CLI's own
+ * options, routed to the operation its words and flags select, and run over `host`, so the
+ * printed spelling and the operation's CLI address cannot drift apart.
+ */
+async function runPrinted(
+  host: WorkflowHost,
+  command: string
+): Promise<{ exitCode: number; printed: Record<string, unknown> }> {
+  const ctx = routeContext(process.cwd(), command.split(' ').slice(1));
+  const name = operationOf(operatorDeclarations, ctx.positionals, ctx.values);
+  if (name === undefined) throw new Error(`No operation serves '${command}'`);
+  // Silent, as the CLI makes every --json command, so a log line cannot reach the payload.
+  const level = getLogLevel();
+  setLogLevel('silent');
+  const { value, stdout } = await captureStreams(() =>
+    operatorOperationCommand(host, name, { ...ctx.values, json: undefined }, true, process.env)
+  ).finally(() => setLogLevel(level));
+  return { exitCode: value, printed: JSON.parse(stdout) as Record<string, unknown> };
+}
 
 test('trigger withdraw removes queued recorded source and preserves admitted source', async () => {
   const root = tempRoots(await mkdtemp(join(tmpdir(), 'archon-trigger-withdraw-')));
@@ -232,13 +259,17 @@ test('trigger withdraw removes queued recorded source and preserves admitted sou
     requests.push(prepared);
   }
   const [admitted, queued] = requests;
-  await expect(triggerCommand(host, 'withdraw', [admitted.run.id], {})).rejects.toThrow(
-    'Only untouched queued requests can be withdrawn.'
-  );
+  expect(await runPrinted(host, withdrawCommand(admitted.run.id))).toEqual({
+    exitCode: 2,
+    printed: { ok: false, refusal: { code: 'not_queued', message: expect.any(String) } },
+  });
   expect((await store.getResourceStartRequest(admitted.run.id))?.status).toBe('admitted');
   expect(await readFile(join(root, 'admitted', 'workflow.yaml'), 'utf8')).toBe('frozen source');
 
-  await triggerCommand(host, 'withdraw', [queued.run.id], {});
+  expect(await runPrinted(host, withdrawCommand(queued.run.id))).toEqual({
+    exitCode: 0,
+    printed: { ok: true, requestId: queued.run.id, source: 'released' },
+  });
   expect((await store.getResourceStartRequest(queued.run.id))?.status).toBe('withdrawn');
   await expect(stat(join(root, 'queued'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
@@ -278,7 +309,7 @@ test('trigger withdraw succeeds when the queued request has an unsupported block
       `Unsupported workflow run status for run ${owner.run.id}: "unexpected"`
     );
 
-    await triggerCommand(host, 'withdraw', [queued.run.id], {});
+    expect((await runPrinted(host, withdrawCommand(queued.run.id))).exitCode).toBe(0);
 
     expect(
       (
@@ -300,7 +331,53 @@ test('trigger withdraw succeeds when the queued request has an unsupported block
   }
 });
 
-test('trigger preparation recovery requires confirmation before releasing the recorded owner', async () => {
+test('trigger withdraw withdraws a queued request whose launch does not read, and says so', async () => {
+  const root = tempRoots(await mkdtemp(join(tmpdir(), 'archon-trigger-withdraw-unreadable-')));
+  const db = new SqliteAdapter(join(root, 'store.db'));
+  const spies = [
+    spyOn(connection, 'getDatabase').mockReturnValue(db),
+    spyOn(connection, 'getDialect').mockReturnValue(sqliteDialect),
+    spyOn(connection, 'getDatabaseType').mockReturnValue('sqlite'),
+  ];
+  try {
+    const store = createWorkflowStore();
+    const host = await hostForTest({ store });
+    const codebaseId = randomUUID();
+    await db.query(
+      "INSERT INTO remote_agent_codebases (id, name, default_cwd) VALUES ($1, 'test', $2)",
+      [codebaseId, root]
+    );
+    const [admitted, queued] = [launch(codebaseId), launch(codebaseId)];
+    for (const prepared of [admitted, queued])
+      await store.admitResourceStart({
+        resource: 'one',
+        capacity: 1,
+        hostId: 'host',
+        overlap: 'queue',
+        launch: prepared,
+      });
+    await db.query("UPDATE remote_agent_resource_start_requests SET launch = '{' WHERE id = $1", [
+      queued.run.id,
+    ]);
+
+    expect(await runPrinted(host, withdrawCommand(queued.run.id))).toEqual({
+      exitCode: 0,
+      printed: { ok: true, requestId: queued.run.id, source: 'unreadable_launch' },
+    });
+    expect(
+      (
+        await db.query('SELECT status FROM remote_agent_resource_start_requests WHERE id = $1', [
+          queued.run.id,
+        ])
+      ).rows
+    ).toEqual([{ status: 'withdrawn' }]);
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+    await db.close();
+  }
+});
+
+test('trigger preparation recovery requires confirmation and the recorded owner before releasing it', async () => {
   const host = await hostForTest();
   const store = host.deps.store;
   const binding: ResourceStartBindingIntent = {
@@ -323,15 +400,26 @@ test('trigger preparation recovery requires confirmation before releasing the re
   const owner = { receiptId: receipt.receipt.id, bindingId: binding.bindingId, ownerId: 'owner' };
   expect(await store.claimStartBindingPreparation(owner)).toBe(true);
   const claimed = await store.getStartReceipt(owner.receiptId);
-  const args = [owner.receiptId, owner.bindingId];
-  await expect(
-    triggerCommand(host, 'recover-preparation', args, { owner: owner.ownerId })
-  ).rejects.toThrow('--yes');
-  expect(await store.getStartReceipt(owner.receiptId)).toEqual(claimed);
+  const printed = recoverPreparationCommand({
+    receipt: owner.receiptId,
+    binding: owner.bindingId,
+    owner: owner.ownerId,
+  });
   const nextOwner = { ...owner, ownerId: 'next-owner' };
+
+  // Without --yes nothing is reset.
+  const unconfirmed = await runPrinted(host, printed.replace(' --yes', ''));
+  expect(unconfirmed.printed).toMatchObject({ ok: false, refusal: { code: 'input_invalid' } });
+  // A different owner than the one recorded resets nothing either.
+  const stale = await runPrinted(host, printed.replace('--owner owner', '--owner someone-else'));
+  expect(stale.printed).toMatchObject({ ok: false, refusal: { code: 'owner_changed' } });
+  expect(await store.getStartReceipt(owner.receiptId)).toEqual(claimed);
   expect(await store.claimStartBindingPreparation(nextOwner)).toBe(false);
 
-  await triggerCommand(host, 'recover-preparation', args, { owner: owner.ownerId, yes: true });
+  expect(await runPrinted(host, printed)).toEqual({
+    exitCode: 0,
+    printed: { ok: true, receiptId: owner.receiptId, bindingId: owner.bindingId },
+  });
   expect(await store.claimStartBindingPreparation(nextOwner)).toBe(true);
   expect((await store.getStartReceipt(owner.receiptId))?.bindings[0]).toMatchObject({
     status: 'preparing',
@@ -381,7 +469,6 @@ test('trigger list shows a refused binding with its forge refusal and omits the 
   expect(
     await host.deps.store.failStartBindingPreparation({
       ...identity,
-      retryable: false,
       error: 'launch_preparation_failed',
       forgeRefusal,
     })
@@ -395,6 +482,7 @@ test('trigger list shows a refused binding with its forge refusal and omits the 
       refusal: null,
       // A fire records its start, so a retry can start it again.
       retry: `archon trigger retry --receipt ${accepted.receipt.id} --binding refused`,
+      retriedBy: null,
     },
   ]);
 });
@@ -433,7 +521,6 @@ test('trigger list shows the typed refusal a database store recorded beside its 
     expect(
       await host.deps.store.failStartBindingPreparation({
         ...identity,
-        retryable: false,
         error: 'launch_preparation_failed',
         refusal: 'no_default_provider',
       })
@@ -446,6 +533,7 @@ test('trigger list shows the typed refusal a database store recorded beside its 
         forgeRefusal: null,
         refusal: { reason: 'no_default_provider' },
         retry: `archon trigger retry --receipt ${accepted.receipt.id} --binding refused`,
+        retriedBy: null,
       },
     ]);
   } finally {
@@ -610,7 +698,9 @@ test('fire exits 0 naming the owner when another process holds preparation past 
       )
     );
     expect(printed.bindings[0]).toMatchObject({ status: 'preparing', ownerId: 'stuck' });
-    expect(stderr).toContain(`recover-preparation ${printed.id} fired --owner stuck`);
+    expect(stderr).toContain(
+      `recover-preparation --receipt ${printed.id} --binding fired --owner stuck --yes`
+    );
     expect((await store.getStartReceipt(printed.id))?.bindings[0]?.status).toBe('preparing');
   } finally {
     restore();
@@ -627,7 +717,6 @@ test("fire fails when another process's preparation of its binding fails", async
     await store.claimStartBindingPreparation(identity);
     await store.failStartBindingPreparation({
       ...identity,
-      retryable: false,
       error: 'launch_preparation_failed',
     });
     return accepted;
@@ -839,7 +928,9 @@ test.each([true, false])(
       expect(stderr).toContain(request.id);
       await expect(
         triggerCommand(host, 'drain', [], { host: 'host' }, { dispatch: noDispatch })
-      ).rejects.toThrow('resource start operation');
+      ).rejects.toThrow(
+        `The drain of host host failed: Queued request '${request.id}' is invalid; withdraw it: archon trigger withdraw --request ${request.id}`
+      );
     } finally {
       restore();
     }
@@ -886,6 +977,235 @@ test('a damaged receipt does not stop preparing a healthy binding on the same ho
     expect((await store.getResourceStartRequest(started[0]!))?.launch.run.metadata).toMatchObject({
       resource_start: { receiptId: healthy.receipt.id, bindingId: 'healthy' },
     });
+  } finally {
+    restore();
+  }
+});
+
+test('a binding that does not read is shown by inspect, refused by retry, and named by the fire after its sibling drains', async () => {
+  const { host, project, userId, stateRoot, restore } = await fireFixture(true);
+  const store = host.deps.store;
+  const binding = (bindingId: string, hostId: string): ResourceStartBindingIntent => ({
+    bindingId,
+    bindingRevision: null,
+    hostId,
+    runAsUserId: userId,
+    resource: bindingId,
+    capacity: 1,
+    overlap: 'queue',
+    launch: { cwd: project, workflowName: 'portable', inputs: {}, isolation: { kind: 'in-place' } },
+  });
+  const input: SourceReceiptAcceptance = {
+    receipt: acceptance(binding('healthy', 'host'), 'two-bindings').receipt,
+    outcome: 'matched',
+    bindings: [binding('healthy', 'host'), binding('damaged', 'other-host')],
+  };
+  const id = input.receipt.id;
+  try {
+    await store.acceptStartReceipt(input);
+    const path = join(
+      stateRoot,
+      `resource/receipts/${createHash('sha256').update(id).digest('hex')}.json`
+    );
+    const document = JSON.parse(await readFile(path, 'utf8')) as {
+      bindings: { bindingId: string; intent: unknown }[];
+    };
+    for (const item of document.bindings) if (item.bindingId === 'damaged') item.intent = '{';
+    await writeFile(path, JSON.stringify(document));
+
+    const printed = await printedJson(() => triggerCommand(host, 'inspect', [id], {}));
+    expect(printed.bindings).toMatchObject([{ bindingId: 'healthy', status: 'pending' }]);
+    expect(printed.damagedBindings).toEqual([
+      {
+        bindingId: 'damaged',
+        error: expect.stringContaining(`Unreadable start binding 'damaged' of receipt '${id}'`),
+      },
+    ]);
+    expect(await retryRefusedStart(host, id, 'damaged')).toEqual({
+      kind: 'not_refused',
+      message: expect.stringContaining(`Binding damaged of receipt ${id} does not read:`),
+    });
+
+    const drained: string[] = [];
+    await drainReceipt(host, id, async hostId => {
+      drained.push(hostId);
+      await drainResourceStartHost({ ...host, hostId, startAdmitted: noDispatch });
+    });
+    await expect(
+      awaitOthersPreparation(host, { receiptId: id, replay: false }, PREPARATION_WAIT)
+    ).rejects.toThrow(`Receipt ${id} is retained, but binding(s) damaged do not read`);
+    expect(drained).toEqual(['host']);
+    expect((await store.getStartReceipt(id))?.bindings).toMatchObject([
+      { bindingId: 'healthy', status: 'complete', disposition: { status: 'admitted' } },
+    ]);
+  } finally {
+    restore();
+  }
+});
+
+/** Change the stored binding `bindingId` of receipt `id` in the file store at `stateRoot`. */
+async function rewriteBinding(
+  stateRoot: string,
+  id: string,
+  fields: Record<string, unknown>
+): Promise<void> {
+  const name = createHash('sha256').update(id).digest('hex');
+  const path = join(stateRoot, `resource/receipts/${name}.json`);
+  const document = JSON.parse(await readFile(path, 'utf8')) as { bindings: object[] };
+  for (const item of document.bindings) Object.assign(item, fields);
+  await writeFile(path, JSON.stringify(document));
+}
+
+/** What following `start` printed as it ended with exit 1. */
+async function followFailure(
+  host: WorkflowHost,
+  start: Parameters<typeof followStartedRun>[1],
+  cwd: string
+): Promise<string> {
+  const printed = spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    expect(await followStartedRun(host, start, cwd)).toBe(1);
+    return printed.mock.calls.join('\n');
+  } finally {
+    printed.mockRestore();
+  }
+}
+
+test('a start whose only binding does not read is not reported as waiting: its read-back says why and its follow ends', async () => {
+  const { host, project, userId, stateRoot, restore } = await fireFixture(true);
+  const input = acceptance(
+    {
+      bindingId: 'only',
+      bindingRevision: null,
+      hostId: 'host',
+      runAsUserId: userId,
+      resource: 'only',
+      capacity: 1,
+      overlap: 'queue',
+      launch: {
+        cwd: project,
+        workflowName: 'portable',
+        inputs: {},
+        isolation: { kind: 'in-place' },
+      },
+    },
+    'only'
+  );
+  const receiptId = input.receipt.id;
+  try {
+    await host.deps.store.acceptStartReceipt(input);
+    await rewriteBinding(stateRoot, receiptId, { intent: '{' });
+    const why = `Unreadable start binding 'only' of receipt '${receiptId}'`;
+
+    const read = await readStartBack(host.deps.store.getStartReceipt, receiptId, input);
+    expect(read).toEqual({
+      unreadable: { code: 'start_unreadable', receiptId, message: expect.stringContaining(why) },
+    });
+    const started = {
+      receiptId,
+      workflowName: 'portable',
+      status: 'pending' as const,
+      runId: null,
+      start: { receiptId, outcome: 'matched' as const, bindings: [] },
+    };
+    expect(await followFailure(host, started, project)).toContain(
+      `Error: The start does not read: ${why}`
+    );
+  } finally {
+    restore();
+  }
+});
+
+test('a queued start whose stored binding cannot leave the queue is reported and not admitted', async () => {
+  const { host, configPath, project, stateRoot, restore } = await fireFixture(true);
+  const store = host.deps.store;
+  const codebase = await host.records.codebases.findCodebaseByDefaultCwd(project);
+  if (!codebase) throw new Error('Expected registered project');
+  const holder = launch(codebase.id);
+  holder.execution.cwd = project;
+  await store.admitResourceStart({
+    resource: 'portable',
+    capacity: 1,
+    hostId: 'host',
+    overlap: 'queue',
+    launch: holder,
+  });
+  try {
+    const fired = await printedJson(() =>
+      triggerCommand(
+        host,
+        'fire',
+        [],
+        { binding: configPath },
+        { dispatch: noDispatch, env: NO_RUN }
+      )
+    );
+    const [request] = await store.listQueuedResourceStartsForHost('host');
+    // A status this binary does not know, as a newer one may write.
+    await rewriteBinding(stateRoot, fired.id, { status: 'newer' });
+    await store.claimPendingWorkflowRun(holder.run.id);
+    await store.completeWorkflowRun(holder.run.id, { duration_ms: 1 });
+
+    const failure = await drainResourceStartHost({
+      ...host,
+      hostId: 'host',
+      startAdmitted: noDispatch,
+    }).catch((error: unknown) => error);
+    if (!(failure instanceof ResourceStartDrainError)) throw new Error('Expected drain failure');
+    expect(failure.failures).toMatchObject([{ receiptId: fired.id }]);
+    expect((await store.getResourceStartRequest(String(request?.id)))?.status).toBe('queued');
+  } finally {
+    restore();
+  }
+});
+
+test('following a queued start names the binding that does not read, and an operator withdrawal as one', async () => {
+  const { host, configPath, project, stateRoot, restore } = await fireFixture(true);
+  const store = host.deps.store;
+  const codebase = await host.records.codebases.findCodebaseByDefaultCwd(project);
+  if (!codebase) throw new Error('Expected registered project');
+  const holder = launch(codebase.id);
+  holder.execution.cwd = project;
+  await store.admitResourceStart({
+    resource: 'portable',
+    capacity: 1,
+    hostId: 'host',
+    overlap: 'queue',
+    launch: holder,
+  });
+  const queued = async () => {
+    const fired = await printedJson(() =>
+      triggerCommand(
+        host,
+        'fire',
+        [],
+        { binding: configPath },
+        { dispatch: noDispatch, env: NO_RUN }
+      )
+    );
+    const receiptId = String(fired.id);
+    return {
+      receiptId,
+      workflowName: 'portable',
+      status: 'queued' as const,
+      runId: String(fired.bindings[0]?.disposition?.requestId),
+      start: { receiptId, outcome: 'matched' as const, bindings: [] },
+    };
+  };
+  try {
+    const [damaged, withdrawn] = [await queued(), await queued()];
+    await store.withdrawQueuedResourceStart(withdrawn.runId);
+    await rewriteBinding(stateRoot, damaged.receiptId, { intent: '{' });
+    await expect(
+      drainResourceStartHost({ ...host, hostId: 'host', startAdmitted: noDispatch })
+    ).rejects.toBeInstanceOf(ResourceStartDrainError);
+
+    expect(await followFailure(host, damaged, project)).toContain(
+      `The start does not read: Unreadable start binding 'fired' of receipt '${damaged.receiptId}'`
+    );
+    expect(await followFailure(host, withdrawn, project)).toContain(
+      `The queued start ${withdrawn.runId} was withdrawn.`
+    );
   } finally {
     restore();
   }
@@ -1300,7 +1620,7 @@ test('launch diagnostics retain all lines in both inspect forms and workflow get
         host,
         hostId: 'host',
         requestId: binding.disposition.requestId,
-        createPlatform: () => {
+        createDelivery: async () => {
           throw new Error(diagnostic);
         },
       })

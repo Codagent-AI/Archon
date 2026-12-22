@@ -4,7 +4,7 @@
  */
 import { join as joinPath } from 'path';
 import { requireProvider, sessionPreview } from '@archon/provider-contract';
-import type { AgentNode, SessionCursor } from '../../../schemas';
+import type { AgentNode, NamedSessionRecord, SessionCursor } from '../../../schemas';
 import type { NodeExecutionResult } from '../../../node-record-serialization';
 import type { WorkflowNodeSession } from '../../../schemas';
 import {
@@ -38,7 +38,7 @@ import {
   forkableHandle,
   sessionCheckpoint,
 } from '../../run-context';
-import { namedStart, type NamedSessionRecord, type ResumeFork } from '../../resume-lineage';
+import { namedStart, type ResumeFork } from '../../resume-lineage';
 import { executeAgentNode } from './agent';
 
 interface SessionSelection {
@@ -143,6 +143,7 @@ export async function dispatchAgentNode(
             {
               intent: session.resumeIntent,
               fork: session.fork,
+              record: session.record,
               inPlace,
               ...(session.checkpoint !== undefined ? { checkpoint: session.checkpoint } : {}),
             }
@@ -207,8 +208,8 @@ export async function dispatchAgentNode(
   // erase a newer session a sibling run just wrote. A provider that cannot fork
   // still writes its row: the next run never continues it, but reads it to record
   // which session it did not continue. A `context: same` node writes under the item
-  // every round, so a later run, or a resume that restarts mid-loop without saved
-  // cursors, continues the newest round.
+  // every round, so a later run, or a resume that starts again in round one,
+  // continues the newest round.
   const writeScope = usesPersistedScope
     ? ctx.persistScope
     : isNodeContextSame(node.context)
@@ -275,6 +276,7 @@ function recordingEnded(
     await checkpoint(sessionId, kept);
     ended.sessionId = sessionId;
     ended.checkpoint = kept;
+    return kept;
   };
 }
 
@@ -540,7 +542,7 @@ async function reportLookupFailed(
   await safeSendMessage(
     ctx.platform,
     ctx.conversationId,
-    `⚠️ Could not load the persisted session for node \`${node.id}\` — it will run without prior context. Session continuity may be broken; if this recurs, check server logs or run \`${spellWorkflowCommand(ctx.platform, `reset-sessions ${scope.workflowName}`)}\`.`,
+    `⚠️ Could not load the persisted session for node \`${node.id}\` — it will run without prior context. Session continuity may be broken; if this recurs, check server logs or run \`${spellWorkflowCommand(ctx.platform, `reset-sessions --workflow ${scope.workflowName} --scope ${scope.key}`)}\`.`,
     { workflowId: ctx.workflowRun.id, nodeName: node.id }
   );
 }

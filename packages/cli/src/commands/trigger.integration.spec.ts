@@ -30,7 +30,7 @@ import {
 import type { WorkflowHost } from '@archon/core/workflows/host-store';
 import { operatorOperationCommand } from './operator-operations';
 import { triggerCommand } from './trigger';
-import { workflowGetCommand, workflowRunCommand, workflowRunsCommand } from './workflow';
+import { workflowGetCommand, workflowRunsCommand } from './workflow';
 
 registerTriggerScratch();
 
@@ -118,7 +118,7 @@ describe('trigger durable execution', () => {
     expect(shown.stdout).toContain(metadata.error);
   }, 30_000);
 
-  test("a trigger's and a CLI start's worktree setup run the base's landed postCreate, not the checkout's", async () => {
+  test("a trigger start's worktree setup runs the base's landed postCreate, not the checkout's", async () => {
     const fixture = await heldTriggerRun('landed-setup');
     fixture.writeWorkflow('echo done');
     const setup = (command: string) => `worktree:\n  postCreate:\n    - ${command}\n`;
@@ -145,10 +145,9 @@ describe('trigger durable execution', () => {
     await inProcess(fixture.archonHome, async host => {
       const [requestId] = await fixture.fire(host);
       await execute(host, fixture.hostId, String(requestId));
-      await workflowRunCommand(host, fixture.projectRoot, 'landed-setup-proof', '', {});
     });
 
-    expect(fixture.runs().map(run => run.status)).toEqual(['completed', 'completed']);
+    expect(fixture.runs().map(run => run.status)).toEqual(['completed']);
     expect(Bun.spawnSync(['git', '-C', fixture.projectRoot, 'rev-parse', 'HEAD']).stdout).toEqual(
       head.stdout
     );
@@ -217,7 +216,7 @@ describe('trigger durable execution', () => {
     fixture.writeWorkflow('echo done');
     const runs = () =>
       readRows<{ id: string; status: string; item_key: string | null }>(
-        fixture.databasePath,
+        fixture.archonHome,
         `SELECT r.id, r.status, i.key AS item_key FROM remote_agent_workflow_runs r
            LEFT JOIN remote_agent_items i ON i.id = r.item_id ORDER BY r.started_at, r.id`
       );
@@ -511,13 +510,13 @@ describe('trigger durable execution', () => {
     writeFileSync(inputs, JSON.stringify({ key: 'issue-946', source: 'github' }));
     const runs = () =>
       readRows<{ status: string; item: string | null; metadata: string }>(
-        fixture.databasePath,
+        fixture.archonHome,
         `SELECT r.status, i.key AS item, r.metadata
            FROM remote_agent_workflow_runs r LEFT JOIN remote_agent_items i ON i.id = r.item_id
           ORDER BY r.started_at`
       );
     const receipts = () =>
-      readRows(fixture.databasePath, 'SELECT id FROM remote_agent_start_receipts').length;
+      readRows(fixture.archonHome, 'SELECT id FROM remote_agent_start_receipts').length;
 
     await inProcess(fixture.archonHome, async host => {
       const run = (requestId: string) => execute(host, fixture.hostId, requestId);
@@ -567,7 +566,7 @@ describe('trigger durable execution', () => {
     const otherConfig = await writeOtherProject(fixture.root, fixture.configPath);
     const runs = () =>
       readRows<{ workflow_name: string; status: string; item: string | null }>(
-        fixture.databasePath,
+        fixture.archonHome,
         `SELECT r.workflow_name, r.status, i.key || ' in ' || i.project_key AS item
            FROM remote_agent_workflow_runs r LEFT JOIN remote_agent_items i ON i.id = r.item_id
           ORDER BY r.workflow_name`
@@ -597,29 +596,10 @@ describe('trigger durable execution', () => {
     expect(new Set(runs().map(run => run.item)).size).toBe(2);
     expect(
       readRows<{ count: number }>(
-        fixture.databasePath,
+        fixture.archonHome,
         'SELECT COUNT(*) AS count FROM remote_agent_start_receipts'
       )
     ).toEqual([{ count: 2 }]);
-
-    // Superseding the other project's run from this one cannot stay on its item.
-    const otherRun = readRows<{ id: string }>(
-      fixture.databasePath,
-      "SELECT id FROM remote_agent_workflow_runs WHERE workflow_name = 'other-proof'"
-    )[0];
-    if (!otherRun) throw new Error("Expected the other project's run");
-    await inProcess(fixture.archonHome, async host => {
-      // The engine's refusal names no flag; the CLI names its own way to name the item.
-      for (const detached of [false, true])
-        await expect(
-          workflowRunCommand(host, fixture.projectRoot, 'item-cross-proof', '', {
-            noWorktree: true,
-            supersedesRunId: otherRun.id,
-            detach: detached,
-          })
-        ).rejects.toThrow('--item');
-    });
-    expect(runs()).toHaveLength(2);
   }, 30_000);
 
   test('--priority gives the fired item priority, and a fire on no item is refused with it', async () => {
@@ -633,7 +613,7 @@ describe('trigger durable execution', () => {
     });
     expect(
       readRows<{ key: string }>(
-        fixture.databasePath,
+        fixture.archonHome,
         `SELECT i.key FROM remote_agent_item_priorities p
            JOIN remote_agent_items i ON i.id = p.item_id`
       )
@@ -653,7 +633,6 @@ describe('trigger durable execution', () => {
     const gitInit = Bun.spawn(['git', 'init', '-q'], { cwd: projectRoot });
     expect(await gitInit.exited).toBe(0);
 
-    const databasePath = join(archonHome, 'archon.db');
     const configPath = join(root, 'trigger.json');
     const runConfigPath = join(root, 'run-config.json');
     writeFileSync(
@@ -683,7 +662,7 @@ describe('trigger durable execution', () => {
     writeFileSync(configPath, JSON.stringify(config));
     const requests = () =>
       readRows<RequestRow>(
-        databasePath,
+        archonHome,
         'SELECT id,status,launch FROM remote_agent_resource_start_requests ORDER BY queue_position'
       );
 
@@ -739,10 +718,10 @@ describe('trigger durable execution', () => {
         }),
       ],
     });
-    expect(readRows(databasePath, 'SELECT id FROM remote_agent_start_receipts')).toHaveLength(2);
+    expect(readRows(archonHome, 'SELECT id FROM remote_agent_start_receipts')).toHaveLength(2);
     expect(requests()).toHaveLength(2);
     const runs = readRows<RunRow>(
-      databasePath,
+      archonHome,
       'SELECT id,status,metadata,output_root FROM remote_agent_workflow_runs ORDER BY started_at'
     );
     expect(runs.map(run => run.status)).toEqual(['completed', 'completed']);

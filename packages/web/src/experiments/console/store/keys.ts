@@ -63,9 +63,12 @@ export const K = {
   health: 'health' as const,
   providers: 'providers' as const,
   observing: 'observing' as const,
+  events: (projectId: string): string => `events:${projectId}`,
   updateCheck: 'update-check' as const,
   githubConnection: 'github-connection' as const,
   providerConnections: 'provider-connections' as const,
+  /** The stored credentials and defaults; under `provider-connections` so one invalidation refreshes both. */
+  storedCredentials: 'provider-connections:stored' as const,
   userAiPrefs: 'user-ai-prefs' as const,
   /**
    * A provider's model listing for a Settings scope; under `provider-connections`, so

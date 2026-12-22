@@ -1,12 +1,7 @@
-import { describe, test, expect, mock } from 'bun:test';
+import { describe, test, expect } from 'bun:test';
 import { makeTestWorkflowWithSource } from '@archon/workflows/test-utils';
 import type { Codebase } from '../types';
-import {
-  buildInvokeWorkflowTool,
-  buildRegisterProjectTool,
-  type ChatLaunch,
-  type ProjectRegistration,
-} from './chat-tools';
+import { buildInvokeWorkflowTool, type ChatLaunch } from './chat-tools';
 
 function makeCodebase(name: string): Codebase {
   return {
@@ -14,6 +9,7 @@ function makeCodebase(name: string): Codebase {
     name,
     repository_url: null,
     default_cwd: `/repos/${name}`,
+    storage_key: null,
     default_branch: null,
     ai_assistant_type: 'claude',
     kind: 'repo',
@@ -223,30 +219,8 @@ test('invoke_workflow resolves a project registered after the tool was built', a
   expect(launches[0]?.codebase.name).toBe('fresh-app');
 });
 
-describe('register_project', () => {
-  function build(impl: (r: ProjectRegistration) => Promise<string>) {
-    const registerProject = mock(impl);
-    return { tool: buildRegisterProjectTool({ registerProject }), registerProject };
-  }
-
-  test('passes folder: true through and omits it when absent', async () => {
-    const { tool, registerProject } = build(() => Promise.resolve('ok'));
-    await tool.handler({ name: 'app', path: '/srv/app', folder: true });
-    await tool.handler({ name: 'app', path: '/srv/app' });
-    expect(registerProject.mock.calls).toEqual([
-      [{ projectName: 'app', projectPath: '/srv/app', folder: true }],
-      [{ projectName: 'app', projectPath: '/srv/app' }],
-    ]);
-  });
-
-  test('an unexpected registration failure reaches the provider failure channel', async () => {
-    const { tool } = build(() => Promise.reject(new Error('disk full')));
-    await expect(tool.handler({ name: 'app', path: '/srv/app' })).rejects.toThrow('disk full');
-  });
-});
-
-test('CHECK-12 INTEG-3 refuses chat launch of an include-only block', async () => {
-  const launch = mock(() => null);
+test('an include-only block is refused and nothing is queued', async () => {
+  const launches: ChatLaunch[] = [];
   const tool = buildInvokeWorkflowTool({
     workflows: [
       makeTestWorkflowWithSource({
@@ -254,11 +228,13 @@ test('CHECK-12 INTEG-3 refuses chat launch of an include-only block', async () =
         inputs: { implementor: { session: true } },
       }),
     ],
-    listCodebases: async () => [makeCodebase('my-app')],
-    onLaunch: launch,
+    listCodebases: () => Promise.resolve([makeCodebase('my-app')]),
+    onLaunch: launch => {
+      launches.push(launch);
+      return null;
+    },
   });
-  expect(
-    await tool.handler({ workflow: 'review-cycle', project: 'my-app', prompt: 'review' })
-  ).toMatch(/session input 'implementor'.*must be included/);
-  expect(launch).not.toHaveBeenCalled();
+  const out = await tool.handler({ workflow: 'review-cycle', project: 'my-app', prompt: 'review' });
+  expect(out).toMatch(/session input 'implementor'.*must be included/);
+  expect(launches).toEqual([]);
 });

@@ -88,7 +88,8 @@ export function registerNamedForkTests(fixture: ReturnType<typeof setupAddressab
       session_source_node_id: 'writer1',
       session_forked: true,
     });
-    // Each completed node names its own session in `session_id` and nowhere else.
+    // Each completed node names its own session in `session_id`, the sessions a named turn
+    // descends from in `session_record`, and no session anywhere else.
     expect(
       events
         .filter(event => event.event_type === 'node_completed')
@@ -104,6 +105,7 @@ export function registerNamedForkTests(fixture: ReturnType<typeof setupAddressab
       events.map(event => {
         const data = { ...event.data };
         delete data.session_id;
+        delete data.session_record;
         return { ...event, data };
       })
     );
@@ -236,6 +238,12 @@ export function registerNamedForkTests(fixture: ReturnType<typeof setupAddressab
       provider_session_id: 'T1',
       session_path: [{ key: 'c', sessionId: 'T1', checkpoint: 'turn3' }],
     });
+    // The record carries the checkpoint too: the failure resume of a loop group restores the
+    // session from it, and would otherwise continue a later turn's thread.
+    const completed = (store.createWorkflowEvent as ReturnType<typeof mock>).mock.calls
+      .map(call => call[0] as { event_type: string; step_name?: string; data?: unknown })
+      .find(event => event.event_type === 'node_completed' && event.step_name === 'c');
+    expect(completed?.data).toMatchObject({ session_record: { checkpoint: 'turn3' } });
   });
 
   it('continues a checkpointed head in place for only one of two running consumers', async () => {

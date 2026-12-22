@@ -1,8 +1,11 @@
-import type { RunDoorbell } from '../services/run-attention-watch';
 import type { IIsolationStore, IsolationEnvironmentRow } from '@archon/isolation';
 import type { Codebase, CreateCodebaseInput, UpdateCodebaseInput } from '../schemas/codebase';
 import type { User, IdentityPlatform } from '../schemas/user';
-import type { Conversation, UpdateConversationInput } from '../schemas/conversation';
+import type {
+  Conversation,
+  ConversationCheckout,
+  UpdateConversationInput,
+} from '../schemas/conversation';
 import type { MessageRow } from '../schemas/message';
 import type { IWorkflowEngine } from '@archon/workflows/engine-port';
 import type { WorkflowOperations } from '../operations/workflow-operations';
@@ -18,7 +21,16 @@ export interface IWorkflowHostStore {
     listCodebases(): Promise<readonly Codebase[]>;
     /** Rows for name, storage and remote-ownership scans; an unreadable row must not fail the scan. */
     listCodebaseClaims(): Promise<readonly Codebase[]>;
-    createCodebase(data: CreateCodebaseInput): Promise<Codebase>;
+    /**
+     * `place` puts the project's checkout at its `default_cwd`. It runs at most once, under the
+     * registration lock, after the registration is found available and before the row is
+     * written; a throw refuses the registration. The store does not undo it when the write then
+     * fails: the caller removes the checkout with `removeUnregisteredCheckout`.
+     */
+    createCodebase(
+      data: CreateCodebaseInput,
+      options?: { place?: () => Promise<void> }
+    ): Promise<Codebase>;
     /**
      * Under the registration lock, check ownership and move an unregistered checkout aside.
      * `remove` receives the moved path and runs after the lock is released, also when the
@@ -46,6 +58,12 @@ export interface IWorkflowHostStore {
   conversations: {
     getConversationById(id: string): Promise<Conversation | null>;
     updateConversation(id: string, updates: UpdateConversationInput): Promise<void>;
+    /** Bind a checkout only while the conversation is on `project`; false when it is not. */
+    bindConversationCheckout(
+      id: string,
+      project: string,
+      checkout: ConversationCheckout
+    ): Promise<boolean>;
   };
   messages: {
     addMessage(
@@ -58,6 +76,11 @@ export interface IWorkflowHostStore {
   };
   isolation: IIsolationStore & {
     listByCodebase(codebaseId: string): Promise<readonly IsolationEnvironmentRow[]>;
+    /** The active environment on `branch` in the codebase, whichever workflow type created it. */
+    findActiveByBranchName(
+      codebaseId: string,
+      branch: string
+    ): Promise<IsolationEnvironmentRow | null>;
     findLatestByCodebaseAndWorkingPath(
       codebaseId: string,
       workingPath: string,
@@ -66,11 +89,41 @@ export interface IWorkflowHostStore {
   };
 }
 
+/**
+ * The host records as a reader holds them: per namespace, the methods that only read, so a
+ * holder (the server's routes and its Web hosting, and CLI commands) cannot call a write. Each
+ * method is here because its implementation writes nothing, not because of its name
+ * (`findOrCreateUserByPlatformIdentity` writes). The store's half is `WorkflowStoreReader`.
+ */
+export interface WorkflowHostRecordsReader {
+  codebases: Pick<
+    IWorkflowHostStore['codebases'],
+    | 'getCodebase'
+    | 'findCodebaseByDefaultCwd'
+    | 'findCodebaseByPathPrefix'
+    | 'findCodebaseByRepoUrl'
+    | 'listCodebases'
+    | 'listCodebaseClaims'
+    | 'getCodebaseCommands'
+  >;
+  users: Pick<IWorkflowHostStore['users'], 'getUserById' | 'findUserByPlatformIdentity'>;
+  conversations: Pick<IWorkflowHostStore['conversations'], 'getConversationById'>;
+  isolation: Pick<
+    IWorkflowHostStore['isolation'],
+    | 'getById'
+    | 'listActive'
+    | 'listByCodebase'
+    | 'findLatestByCodebaseAndWorkingPath'
+    | 'findActiveByWorkflow'
+    | 'findActiveByBranchName'
+    | 'readCheckoutHolder'
+  >;
+}
+
 /** One workflow host: the engine, operations, queries and termination share `deps.store`. */
 export interface WorkflowHost {
   deps: Omit<WorkflowDeps, 'loadConfig'> & { loadConfig: (cwd: string) => Promise<MergedConfig> };
   records: IWorkflowHostStore;
   engine: IWorkflowEngine;
   operations: WorkflowOperations;
-  doorbell?: RunDoorbell;
 }

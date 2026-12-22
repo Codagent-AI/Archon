@@ -7,14 +7,15 @@ import { mkdtemp } from 'fs/promises';
 import { trackTempRoots } from '@archon/paths/test-utils';
 import { LEGACY_VENDOR_ALIASES } from '@archon/providers/credential-catalog';
 import { getSchemaSQL } from '../bundled-schema';
+import { ADOPT_USER_PROVIDER_KEYS_SQL } from '../credential-adoption';
 import { runEventsSql } from '../run-events-sql';
 import { metricRecordsSql } from '../workflow-metrics';
 import { queuedItemStartsSql, skippedItemStartsSql } from '../resource-starts';
 import { receiptBindingsSql } from '../start-receipt-reads';
-import { heldStartsSql, preparingBindingsSql } from '../install-hold';
+import { heldStartsQuery, preparingBindingsSql } from '../install-hold';
 import { refusedStartBindingsSql } from '../refused-starts';
 import { dashboardRunsCountsSql, dashboardRunsListSql } from '../workflow-run-lists';
-import { countedTrees, liveItemRuns, resourceStartOccupancy } from '../resource-slots';
+import { countedTrees, liveAdmissionRunsSql, liveItemRuns } from '../resource-slots';
 import { checkoutHoldersQuery } from '../isolation-env-users';
 import { dueWorkflowContinuationsSql } from '../workflow-run-waits';
 import { startHoldersSql } from '../isolation-env-users';
@@ -247,6 +248,9 @@ describe('provider-key vendor-id migration (#1955)', () => {
             expect(start).toBeGreaterThan(-1);
             expect(end).toBeGreaterThan(start);
             raw.exec(sql.slice(start, end));
+            // The bundled schema adopts the renamed rows as named credentials later in the
+            // same file; credential-adoption.test.ts covers that SQL.
+            raw.exec(ADOPT_USER_PROVIDER_KEYS_SQL);
           }
         };
         await apply();
@@ -424,10 +428,7 @@ describe('run indexes for admission, the checkout rule and the wake pass', () =>
       liveItemRuns: await captured(query => liveItemRuns(query)),
       liveItemRunsOnItem: await captured(query => liveItemRuns(query, 'item0')),
       countedTrees: await captured(query => countedTrees(query)),
-      occupancy: await captured(
-        query => resourceStartOccupancy(query, 'res', 1),
-        sql => sql.includes('foreign_membership')
-      ),
+      admissionLiveRuns: liveAdmissionRunsSql(),
       wake: dueWorkflowContinuationsSql(),
       startHolders: startHoldersSql(),
     };
@@ -706,12 +707,12 @@ describe('start ledger indexes', () => {
       expect(plan(sql)).not.toMatch(/^SCAN b\b/m);
     }
     // The held starts ask for two statuses, so their rows are merged and sorted; the seek is
-    // what leaves the scan, and this index is the one that serves it.
-    expect(plan(heldStartsSql)).toContain(
-      'USING INDEX idx_start_binding_status_updated (preparation_status=?)'
-    );
-    expect(plan(heldStartsSql)).toContain('USE TEMP B-TREE FOR ORDER BY');
-    expect(plan(heldStartsSql)).not.toMatch(/^SCAN b\b/m);
+    // what leaves the scan, and this index is the one that serves it. Its statuses are bound,
+    // and the plan does not depend on their values.
+    const held = plan(heldStartsQuery().sql);
+    expect(held).toContain('USING INDEX idx_start_binding_status_updated (preparation_status=?)');
+    expect(held).toContain('USE TEMP B-TREE FOR ORDER BY');
+    expect(held).not.toMatch(/^SCAN b\b/m);
   });
 
   test('return every ledger read in the order its statement promises', async () => {
@@ -749,10 +750,11 @@ describe('start ledger indexes', () => {
            VALUES ('r1', ?, 'host', ?, ?, ?, ?, ?)`,
           [binding, status, status === 'preparing' ? 'owner' : null, refusal, created, updated]
         );
-      const read = (sql: string): string[] =>
-        (raw.query(sql).all() as { binding_id: string }[]).map(row => row.binding_id);
+      const read = (sql: string, params: string[] = []): string[] =>
+        (raw.query(sql).all(...params) as { binding_id: string }[]).map(row => row.binding_id);
+      const held = heldStartsQuery();
       expect(read(preparingBindingsSql)).toEqual(['c', 'a', 'b']);
-      expect(read(heldStartsSql)).toEqual(['h4', 'h2', 'h3', 'h1']);
+      expect(read(held.sql, held.params)).toEqual(['h4', 'h2', 'h3', 'h1']);
       expect(read(refusedStartBindingsSql)).toEqual(['x3', 'x1', 'x2']);
     } finally {
       raw.close();

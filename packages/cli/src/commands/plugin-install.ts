@@ -49,7 +49,7 @@ export async function installPlugin(
   mode: InstallMode,
   env: PluginEnvironment,
   expectedCommit?: string
-): Promise<void> {
+): Promise<PluginReceipt['manifest']['kind']> {
   const { receipts, broken } = await scanReceipts(env.pluginsDir);
   const previous = receipts.find(receipt => receipt.id === ref.id);
   const brokenSelf = broken.find(entry => entry.id === ref.id);
@@ -83,6 +83,7 @@ export async function installPlugin(
     await installPack(ref, source, receipts, packReceipt, env);
   }
   reportReceiptRepair(upgrade, brokenSelf, env.pluginsDir);
+  return source.kind;
 }
 
 function reportReceiptRepair(

@@ -18,6 +18,7 @@ import {
   itemLinkSchema,
   type ItemLink,
 } from '@archon/workflows/schemas/item-link';
+import type { ProjectRef } from '@archon/workflows/project-ref';
 import { itemKeySchema } from '@archon/workflows/schemas/workflow-run';
 import type { IWorkflowStore } from '@archon/workflows/store';
 import { z } from 'zod';
@@ -29,7 +30,7 @@ import {
   itemTargetSchema,
   projectAmbiguousRefusalSchema,
   projectTargetRefusalKinds,
-  resolveItemProject,
+  resolveTargetProject,
   unknownProjectRefusalSchema,
   type RunTargetDeps,
 } from './run-target';
@@ -107,7 +108,7 @@ const linkRecord = operation(operatorDeclarations.linkRecord, {
   },
   run: async (deps, input, actor, via) => {
     const { store } = deps.links;
-    const project = await resolveItemProject(deps.runTargets.codebases, input.project);
+    const project = await resolveTargetProject(deps.runTargets.codebases, input.project);
     if (!project.ok) return linkRecordRefusals.refuse(project.refusal);
     try {
       const result = await store.recordItemLink({
@@ -142,17 +143,17 @@ const linkWithdraw = operation(operatorDeclarations.linkWithdraw, {
   },
   run: async (deps, input, actor, via) => {
     const { store } = deps.links;
-    let projectKey: string | undefined;
+    let scope: ProjectRef | undefined;
     if (input.project !== undefined) {
-      const project = await resolveItemProject(deps.runTargets.codebases, input.project);
+      const project = await resolveTargetProject(deps.runTargets.codebases, input.project);
       if (!project.ok) return linkWithdrawRefusals.refuse(project.refusal);
-      projectKey = project.project.key;
+      scope = project.project;
     }
     let link: ItemLink;
     try {
       link = await store.withdrawItemLink({
         linkId: input.link,
-        ...(projectKey === undefined ? {} : { projectKey }),
+        ...(scope === undefined ? {} : { projectKey: scope.key }),
         ...(await itemAct(store, actor, via)),
       });
     } catch (error) {
@@ -162,7 +163,10 @@ const linkWithdraw = operation(operatorDeclarations.linkWithdraw, {
           message: `No link '${input.link}'. An item's read lists its links with their ids (on the CLI: \`archon workflow runs --item <key> --json\` in its project; over HTTP: \`GET /api/items\`).`,
         });
       if (error instanceof ItemLinkOutsideProjectError)
-        return linkWithdrawRefusals.refuse({ code: 'outside_project', message: error.message });
+        return linkWithdrawRefusals.refuse({
+          code: 'outside_project',
+          message: `Link '${input.link}' is from an item outside project ${scope?.name ?? error.projectKey}; it was not ended.`,
+        });
       if (error instanceof ItemLinkEndedError)
         return linkWithdrawRefusals.refuse({ code: 'already_ended', message: error.message });
       throw error;

@@ -23,7 +23,7 @@ const forges = [
     route: () => routeGitHub('https://github.com', 'acme', 'api'),
   },
 ];
-type ProjectCheckout = { name: string; default_cwd: string };
+type ProjectCheckout = { name: string; default_cwd: string; storage_key: string | null };
 const trackRoot = trackTempRoots();
 afterEach(() => {
   findCodebase.mockReset();
@@ -81,6 +81,7 @@ for (const forge of forges) {
           id: 'a5fc48f1-0c23-4e61-b5f6-eb3b0c6682fd',
           name: 'local-api',
           default_cwd: path,
+          storage_key: null,
           repository_url: `https://${forge.host}/acme/api`,
           kind: 'repo',
           commands: {},
@@ -95,7 +96,7 @@ for (const forge of forges) {
           expect(result.repoPath).toBe(path);
           expect(result.codebase).toBe(existing);
         } else {
-          await expect(forge.route()).rejects.toThrow('/update-project');
+          await expect(forge.route()).rejects.toThrow('projectMove');
         }
         expect(existing.default_cwd).toBe(path);
         expect(updateCodebase).not.toHaveBeenCalled();
@@ -144,6 +145,7 @@ for (const forge of forges) {
           id: 'a5fc48f1-0c23-4e61-b5f6-eb3b0c6682fd',
           name: 'acme/api',
           default_cwd: stale,
+          storage_key: null,
           repository_url: `https://${forge.host}/acme/api`,
           commands: {},
           kind: 'repo',
@@ -154,7 +156,7 @@ for (const forge of forges) {
         });
         findCodebase.mockResolvedValue(existing);
         if (state === 'foreign' || state === 'nonrepository') {
-          await expect(forge.route()).rejects.toThrow('/update-project');
+          await expect(forge.route()).rejects.toThrow('projectMove');
           expect(existing.default_cwd).toBe(stale);
           expect(updateCodebase).not.toHaveBeenCalled();
         } else {
@@ -182,6 +184,7 @@ for (const forge of forges) {
           id: 'a5fc48f1-0c23-4e61-b5f6-eb3b0c6682fd',
           name: 'acme/api',
           default_cwd: path,
+          storage_key: null,
           repository_url: `https://${forge.host}/acme/api`,
           commands: {},
           kind: 'repo',
@@ -224,6 +227,7 @@ test('GitHub retries preparation after token failure leaves an empty managed sou
       id: 'a5fc48f1-0c23-4e61-b5f6-eb3b0c6682fd',
       name: 'acme/api',
       default_cwd: path,
+      storage_key: null,
       repository_url: 'https://github.com/acme/api',
       commands: {},
       kind: 'repo',
@@ -286,7 +290,11 @@ test.each(readiness)(
     try {
       // A custom name at the webhook repository's source; an allocated name at its own source.
       for (const [name, repo] of Object.entries({ 'local-api': 'api', 'acme/api-2': 'api-2' })) {
-        const codebase = { name, default_cwd: getProjectSourcePath('acme', repo) };
+        const codebase = {
+          name,
+          default_cwd: getProjectSourcePath('acme', repo),
+          storage_key: null,
+        };
         clone.mockClear();
         for (let attempt = 1; attempt <= 2; attempt++) {
           await mkdir(codebase.default_cwd, { recursive: true });
@@ -318,7 +326,7 @@ test.each(readiness)(
     });
     const sync = spyOn(git, 'syncRepository').mockResolvedValue({ ok: true, value: undefined });
     try {
-      await prepare({ name: 'acme/api', default_cwd: subdirectory }, true);
+      await prepare({ name: 'acme/api', default_cwd: subdirectory, storage_key: null }, true);
       expect(clone).not.toHaveBeenCalled();
       expect(sync).toHaveBeenCalledWith(subdirectory, 'main');
     } finally {
@@ -345,6 +353,7 @@ test.each(readiness)(
         id: 'a5fc48f1-0c23-4e61-b5f6-eb3b0c6682fd',
         name: 'acme/api-2',
         default_cwd: getProjectSourcePath('acme', 'api-2'),
+        storage_key: null,
         repository_url: 'https://forge.example/acme/api',
         commands: {},
         kind: 'repo',

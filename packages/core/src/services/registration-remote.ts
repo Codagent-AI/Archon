@@ -2,14 +2,16 @@ import { existsSync, type Stats } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 import { execFileAsync, getDefaultRemote, isWorktreePath, toRepoPath } from '@archon/git';
-import { createLogger, getProjectSourcePath, parseOwnerRepo } from '@archon/paths';
+import { createLogger, getManagedSourcePath } from '@archon/paths';
 import { loadRepoConfig } from '../config/config-loader';
 import { quoteCommandArg } from '../utils/command-args';
+import { isSameDefaultCwd, moveProjectRemedy } from '../utils/codebase-path';
 import type { Codebase } from '../schemas/codebase';
 import {
   remoteIdentity,
   resolveRegistrationUrl,
   storageRoot,
+  type NewProject,
   type ProjectIdentity,
 } from './project-registration-identity';
 
@@ -31,12 +33,15 @@ export async function registrationRemotes(path: string): Promise<{
     );
   });
   const selected = config.worktree?.remote ?? (await getDefaultRemote(toRepoPath(path)));
+  return { selected: selected ?? null, names: await remoteNames(path) };
+}
+
+async function remoteNames(path: string): Promise<string[]> {
   const { stdout } = await execFileAsync('git', ['-C', path, 'remote']);
-  const names = stdout
+  return stdout
     .split(/\r?\n/)
     .map(name => name.trim())
     .filter(Boolean);
-  return { selected: selected ?? null, names };
 }
 
 export async function effectiveRegistrationUrl(
@@ -47,11 +52,13 @@ export async function effectiveRegistrationUrl(
   return stdout.trim() ? resolveRegistrationUrl(stdout.trim(), path) : null;
 }
 
-async function expandRegistrationUrl(
+/** `remoteUrl` as git reaches it from the checkout at `path`, after its `insteadOf` rewrites. */
+export async function expandRegistrationUrl(
   path: string,
   remoteUrl: string,
-  names: readonly string[]
+  names?: readonly string[]
 ): Promise<string> {
+  names ??= await remoteNames(path);
   // A command-local remote preserves rewrite spelling without letting Git
   // interpret a relative URL as an existing remote's name.
   let expansionRemote = 'archon-ownership';
@@ -68,6 +75,9 @@ async function expandRegistrationUrl(
   ]);
   return stdout.trim();
 }
+
+/** The repair a refusal over a saved checkout offers when it does not know the project. */
+const RESTORE_OR_MOVE = `Restore its original checkout, or set its path explicitly: ${moveProjectRemedy()}.`;
 
 /**
  * A saved checkout belongs to a repository when any of its remotes points there.
@@ -88,33 +98,60 @@ export async function assertCheckoutRemote(
       const { stdout } = await execFileAsync('git', ['-C', path, 'rev-parse', '--show-prefix']);
       if (stdout.trim()) throw new Error(`${path} is not the root of a Git checkout.`);
     }
-    const expected = await remoteIdentity(remoteUrl, path);
-    const { stdout } = await execFileAsync('git', ['-C', path, 'remote']);
-    const names = stdout.split(/\r?\n/).map(name => name.trim());
-    const observed = new Set<string>();
-    for (const name of names) {
-      if (!name) continue;
-      const url = (
-        await execFileAsync('git', ['-C', path, 'remote', 'get-url', name])
-      ).stdout.trim();
-      if (!url) continue;
-      const identity = await remoteIdentity(resolveRegistrationUrl(url, path), path);
-      if (identity === expected) return;
-      observed.add(identity);
-    }
-    if (observed.size) {
-      // Registrations save either requested or already-expanded URLs, so direct
-      // matches take precedence over applying another rewrite.
-      const expanded = await expandRegistrationUrl(path, remoteUrl, names);
-      if (expanded && observed.has(await remoteIdentity(expanded, path))) return;
-    }
-    throw new Error('No checkout remote matches the registered repository.');
+    if (!(await checkoutHasRemote(path, remoteUrl)))
+      throw new Error('No checkout remote matches the registered repository.');
   } catch (error) {
     throw new ProjectRegistrationError(
-      `Cannot verify checkout ownership at ${path}. ` +
-        'Restore its original checkout or use /update-project to set its path explicitly.',
+      `Cannot verify checkout ownership at ${path}. ${RESTORE_OR_MOVE}`,
       { cause: error }
     );
+  }
+}
+
+/**
+ * Whether any remote of the checkout at `path` points at `remoteUrl`, compared by
+ * `remoteIdentity` (the rule {@link assertCheckoutRemote} holds) under the forge's
+ * `remoteAliases`, when given. Throws when Git cannot read the checkout's remotes.
+ */
+export async function checkoutHasRemote(
+  path: string,
+  remoteUrl: string,
+  remoteAliases?: Readonly<Record<string, string>>
+): Promise<boolean> {
+  const expected = await remoteIdentity(remoteUrl, path, remoteAliases);
+  const names = await remoteNames(path);
+  const observed = new Set<string>();
+  for (const name of names) {
+    const url = (await execFileAsync('git', ['-C', path, 'remote', 'get-url', name])).stdout.trim();
+    if (!url) continue;
+    const identity = await remoteIdentity(resolveRegistrationUrl(url, path), path, remoteAliases);
+    if (identity === expected) return true;
+    observed.add(identity);
+  }
+  if (observed.size === 0) return false;
+  // Registrations save either requested or already-expanded URLs, so direct
+  // matches take precedence over applying another rewrite.
+  const expanded = await expandRegistrationUrl(path, remoteUrl, names);
+  return expanded !== '' && observed.has(await remoteIdentity(expanded, path, remoteAliases));
+}
+
+/**
+ * Why `repo` is not the repository of a binding's launch checkout at `cwd`, or undefined when
+ * one of its remotes points there, also through an address its forge declares as an alias
+ * (`remoteAliases`): any remote counts, so a fork clone whose bindings pin its upstream keeps
+ * matching.
+ */
+export async function foreignRepo(
+  cwd: string,
+  repo: { host: string; path: string },
+  remoteAliases?: Readonly<Record<string, string>>
+): Promise<string | undefined> {
+  const named = `${repo.host}/${repo.path}`;
+  try {
+    if (await checkoutHasRemote(cwd, `https://${named}`, remoteAliases)) return undefined;
+    return `no remote of launch.cwd '${cwd}' points at ${named}`;
+  } catch (error) {
+    return `the remotes of launch.cwd '${cwd}' cannot be read: ${(error as Error).message}`;
   }
 }
 
@@ -132,18 +169,29 @@ export async function assertSavedCheckoutRemote(
 ): Promise<void> {
   const isManagedSource = managedSource !== null && resolve(path) === resolve(managedSource);
   const checkout = isManagedSource ? resolve(path) : path;
-  let target: Stats | null;
+  let state: SavedCheckoutState;
   try {
-    target = await inspectPath(checkout);
+    state = await savedCheckoutState(checkout, managedSource);
   } catch (error) {
     throw new ProjectRegistrationError(
-      `Cannot verify checkout ownership at ${path}. Restore its original checkout or use /update-project to set its path explicitly.`,
+      `Cannot verify checkout ownership at ${path}. ${RESTORE_OR_MOVE}`,
       { cause: error }
     );
   }
-  if (!target) return;
-  if (isManagedSource && (await readdir(checkout)).length === 0) return;
-  await assertCheckoutRemote(checkout, remoteUrl, isManagedSource);
+  if (state === 'present') await assertCheckoutRemote(checkout, remoteUrl, isManagedSource);
+}
+
+/** `empty` is the managed source/ project setup creates before the first clone. */
+export type SavedCheckoutState = 'missing' | 'empty' | 'present';
+
+/** What stands at a project's saved checkout path. Throws when the path cannot be inspected. */
+export async function savedCheckoutState(
+  path: string,
+  managedSource: string | null
+): Promise<SavedCheckoutState> {
+  if (!(await inspectPath(path))) return 'missing';
+  const managed = managedSource !== null && resolve(path) === resolve(managedSource);
+  return managed && (await readdir(path)).length === 0 ? 'empty' : 'present';
 }
 
 /**
@@ -174,12 +222,10 @@ async function inspectPath(path: string): Promise<Stats | null> {
  * differs from the saved one.
  */
 export async function resolveSavedCheckout(
-  project: Pick<Codebase, 'name' | 'default_cwd'>,
-  remoteUrl: string,
-  recovery = 'Restore its original checkout or use /update-project to set its path explicitly.'
+  project: Pick<Codebase, 'kind' | 'name' | 'default_cwd' | 'storage_key'>,
+  remoteUrl: string
 ): Promise<string> {
-  const identity = parseOwnerRepo(project.name);
-  const managedSource = identity && getProjectSourcePath(identity.owner, identity.repo);
+  const managedSource = getManagedSourcePath(project);
   const saved = project.default_cwd;
   if (managedSource !== null && resolve(saved) === resolve(managedSource)) {
     await assertSavedCheckoutRemote(saved, remoteUrl, managedSource);
@@ -194,14 +240,15 @@ export async function resolveSavedCheckout(
   }
   if (!managedSource) {
     throw new ProjectRegistrationError(
-      `Cannot safely repair checkout for project "${project.name}" at ${saved}. ${recovery}`
+      `Cannot safely repair checkout for project "${project.name}" at ${saved}. ` +
+        `Restore its original checkout, or set its path explicitly: ${moveProjectRemedy(project.name)}.`
     );
   }
   await assertSavedCheckoutRemote(managedSource, remoteUrl, managedSource);
   return managedSource;
 }
 
-async function readableRemoteIdentity(project: ProjectIdentity): Promise<string | null> {
+async function readableRemoteIdentity(project: NewProject): Promise<string | null> {
   if (project.kind === 'folder') return null;
   try {
     // Older chat registrations omitted repository_url even for remote-backed repos. Git
@@ -223,7 +270,7 @@ async function readableRemoteIdentity(project: ProjectIdentity): Promise<string 
         project: project.name,
         path: project.default_cwd,
         reason: (error instanceof Error ? error.message : String(error)).split('\n', 1)[0],
-        fix: 'Restore the checkout or repair it with /update-project.',
+        fix: `Restore the checkout, or move the project: ${moveProjectRemedy(project.name)}.`,
       },
       'registration.lookup_legacy_unavailable'
     );
@@ -235,7 +282,7 @@ type RemoteOwnerCandidate = ProjectIdentity & Pick<Codebase, 'id' | 'created_at'
 
 /** Remote identities already read for registered projects; see {@link readRemoteIdentities}. */
 export type RemoteIdentities = ReadonlyMap<string, string | null>;
-export type RemoteIdentityReader = (project: ProjectIdentity) => Promise<string | null>;
+export type RemoteIdentityReader = (project: NewProject) => Promise<string | null>;
 
 /** Every stored field an identity derives from, so a row changed after its read is read again. */
 function identityKey(project: RemoteOwnerCandidate): string {
@@ -281,9 +328,10 @@ export async function readRemoteIdentities(
 export async function findRemoteOwner<T extends RemoteOwnerCandidate>(
   registered: readonly T[],
   remoteUrl: string,
-  cwd = process.cwd()
+  cwd = process.cwd(),
+  known?: RemoteIdentities
 ): Promise<T | null> {
-  return remoteIdentityOwner(registered, await remoteIdentity(remoteUrl, cwd));
+  return remoteIdentityOwner(registered, await remoteIdentity(remoteUrl, cwd), known);
 }
 
 async function remoteIdentityOwner<T extends RemoteOwnerCandidate>(
@@ -309,8 +357,8 @@ async function remoteIdentityOwner<T extends RemoteOwnerCandidate>(
  * is {@link isCheckoutMissing} for the owner's checkout. A missing owner may be on a volume
  * that is not mounted, a linked worktree an older version stored, or another project that
  * shares one of this checkout's remotes (a fork's upstream), so its refusal names every
- * repair. The two commands are slash commands on the SQL store; restoring the checkout is
- * the repair the file store has.
+ * repair. Moving and removing a project need the SQL store; restoring the checkout is the
+ * repair the file store has.
  */
 export function remoteOwnedError(
   owner: Codebase,
@@ -323,12 +371,11 @@ export function remoteOwnedError(
       // Each command stands on its own line so it pastes without sentence punctuation.
       `Project "${owner.name}" is registered at ${owner.default_cwd}, which cannot be found.\n` +
         'If it is on a volume that is not mounted, mount it and retry.\n' +
-        'If this checkout is that project moved, run:\n' +
-        `  /update-project ${name} ${quoteCommandArg(registeredPath)}\n` +
+        `If this checkout is that project moved, move it here with ${moveProjectRemedy(owner.name, registeredPath)}.\n` +
         'If it is a different project (for example the upstream of a fork), remove the ' +
         'registration and register again:\n' +
         `  /remove-project ${name}\n` +
-        'A CLI install that uses the file store has neither command: restore a checkout of ' +
+        'A CLI install that uses the file store can do neither: restore a checkout of ' +
         `that project at ${owner.default_cwd} instead.`
     );
   }
@@ -337,17 +384,39 @@ export function remoteOwnedError(
       `a different clone of the same remote than ${registeredPath}. Two clones of one remote ` +
       'cannot be separate projects: use worktrees for parallel checkouts (`git worktree add` ' +
       `from ${owner.default_cwd}, or run workflows with --branch). If this checkout ` +
-      `replaces the registered one, run /update-project ${name} ` +
-      quoteCommandArg(registeredPath)
+      `replaces the registered one, move the project to it with ${moveProjectRemedy(owner.name, registeredPath)}.`
   );
 }
 
 export async function assertProjectRegistrationAvailable(
-  project: ProjectIdentity,
+  project: NewProject,
   registered: readonly RemoteOwnerCandidate[],
   known?: RemoteIdentities,
   read?: RemoteIdentityReader
 ): Promise<void> {
+  // Two rows at one checkout split a project. Checked first so a caller that raced another
+  // registration of the same checkout gets this refusal, which registration turns into the
+  // existing project, and never the remote or storage refusal meant for a different project.
+  // A clone's path comes from its name, so a row there that holds another remote is a
+  // different project that took the name, which the storage refusal below answers.
+  const sameCheckout = registered.find(existing =>
+    isSameDefaultCwd(existing.default_cwd, project.default_cwd)
+  );
+  if (
+    sameCheckout &&
+    (!project.repository_url ||
+      (await remoteIdentityOwner(
+        [sameCheckout],
+        await remoteIdentity(project.repository_url, project.default_cwd),
+        known,
+        read
+      )))
+  ) {
+    throw new ProjectRegistrationError(
+      `The checkout ${sameCheckout.default_cwd} is already registered as project ` +
+        `"${sameCheckout.name}". Use that project; it does not need registering again.`
+    );
+  }
   const identity =
     project.kind === 'folder'
       ? null
@@ -364,14 +433,17 @@ export async function assertProjectRegistrationAvailable(
     }
   }
   const name = project.name.toLowerCase();
-  const root = storageRoot(project).toLowerCase();
+  const root = storageRoot({ ...project, storage_key: null }).toLowerCase();
   const conflict = registered.find(
-    existing => existing.name.toLowerCase() === name || storageRoot(existing).toLowerCase() === root
+    existing =>
+      existing === sameCheckout ||
+      existing.name.toLowerCase() === name ||
+      storageRoot(existing).toLowerCase() === root
   );
   if (conflict) {
     throw new ProjectRegistrationError(
       `Project storage for "${project.name}" is already owned by "${conflict.name}" at ${conflict.default_cwd}. ` +
-        'Registration was refused; retry to allocate a free name.'
+        'That is a different project, and this one is not registered. Register it again to get a free name.'
     );
   }
 }

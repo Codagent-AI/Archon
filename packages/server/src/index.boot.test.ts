@@ -19,8 +19,7 @@ import {
 } from '@archon/core/platforms/registry';
 import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test';
 import type { IGitHubAppAuthProvider, GitHubAuth, TokenProject } from '@archon/core';
-import { GIT_CREDENTIAL_PORT_ENV } from '@archon/paths/github-token-env';
-import { GIT_CREDENTIAL_ENV_KEY } from '@archon/workflows/run-git-credential-binding';
+import { GIT_CREDENTIAL_ENV_KEY, GIT_CREDENTIAL_PORT_ENV } from '@archon/paths/github-token-env';
 import type { EventEmitter } from 'events';
 import type { IWorkflowPlatform } from '@archon/workflows/deps';
 import { getWorkflowEventEmitter } from '@archon/workflows/event-emitter';
@@ -28,7 +27,7 @@ import { ConversationLockManager } from '@archon/core/utils/conversation-lock';
 import { clearConfigCache, loadConfig, toSafeConfig } from '@archon/core/config/config-loader';
 import { InvalidConfigError } from '@archon/core/config';
 import { loadGitHubAppConfig } from '@archon/core/github-auth/config';
-import { defaultTriggerHost } from '@archon/core/workflows/trigger-host';
+import { installTriggerHost } from '@archon/core/workflows/trigger-host';
 import {
   GIT_CREDENTIAL_HASH_METADATA_KEY,
   formatGitCredential,
@@ -96,7 +95,7 @@ mock.module('./chat-host/runtime', () => ({
 }));
 
 mock.module('@archon/paths/strip-cwd-env-boot', () => ({
-  cwdEnvStrip: { cwd: '', files: [], keys: [] },
+  cwdEnvStrip: { cwd: '', files: [], keys: [], installKeys: [], telemetryKeys: [] },
 }));
 // Only the loads are stubbed, so the boot reads no env file (the checkout's root `.env` holds
 // a developer's real credentials); the rest reads paths and files and stays real.
@@ -163,7 +162,7 @@ const telemetryEvents: { event: 'started' | 'active'; props: { multiUser?: boole
 
 mock.module('@archon/paths', () => ({
   BUNDLED_IS_BINARY: false,
-  getArchonEnvPath: (): string => '/tmp/.archon/.env',
+  getArchonEnvPath: (): string => join(pluginsDir, '.env'),
   getPluginsPath: (): string => pluginsDir,
   getArchonConfigPath: (): string => join(pluginsDir, 'config.yaml'),
   getArchonWorkspacesPath: (): string => join(pluginsDir, 'workspaces'),
@@ -223,6 +222,7 @@ mock.module('@archon/core/config/store-selection', () => ({
   loadStoreSelection: async (): Promise<'database'> => 'database',
   loadStoreKindSetting: async (): Promise<'database'> => 'database',
   loadOpenedStoreKind: async (): Promise<'sqlite'> => 'sqlite',
+  otherStoreHistory: async () => undefined,
 }));
 
 /** A usable App key, so the real App credential decision accepts the fixtures. */
@@ -354,17 +354,22 @@ mock.module('./routes/webhooks', () => ({
   registerWebhookSourceRoutes: (): void => undefined,
 }));
 mock.module('@archon/core/workflows/source-plugins', () => ({
-  loadWebhookSourcePlugins: async (): Promise<undefined> => undefined,
-  loadWebhookSourceEntries: async (): Promise<undefined> => undefined,
-  createItemWaitObserver: (): undefined => undefined,
+  createWebhookSourceHost: () => ({
+    events: { refresh: async () => ({ sources: [], files: [], faults: [] }) },
+  }),
+  createItemWaitObserver: () => ({
+    observing: [],
+    pass: async () => [],
+    rung: async () => false,
+  }),
 }));
 const servedTriggerHosts: string[] = [];
 mock.module('./services/resource-start-hosting', () => ({
-  createServerResourceStartHost: (hostId: string) => {
-    servedTriggerHosts.push(hostId);
+  createServerResourceStartHost: (hostIds: string[]) => {
+    servedTriggerHosts.push(...hostIds);
     return {
-      requestDrain: async () => ({ hostId }),
-      drain: async () => ({ hostIds: [hostId], failures: [] }),
+      requestDrain: async () => ({ hostIds, failures: [] }),
+      drain: async () => ({ hostIds, failures: [] }),
     };
   },
 }));
@@ -374,8 +379,16 @@ mock.module('./services/attention-router', () => ({
     async stop(): Promise<void> {}
   },
 }));
-mock.module('./services/web-push', () => ({ WebPushDestination: class {} }));
-const workflowHost = {} as import('@archon/core/workflows/host-store').WorkflowHost;
+mock.module('./services/web-push', () => ({
+  WebPushDestination: class {},
+  subscribeWebPush: async () => {
+    throw new Error('No subscription expected during boot');
+  },
+}));
+// Its store holds no queued start: boot reads it only to choose the install's trigger host.
+const workflowHost = {
+  deps: { store: { listQueuedStartsOffHosts: async () => [] } },
+} as unknown as import('@archon/core/workflows/host-store').WorkflowHost;
 mock.module('@archon/core/workflows/sql-host', () => ({
   createSqlWorkflowHost: () => workflowHost,
   createSqlWorkflowOperations: () => {
@@ -386,6 +399,11 @@ mock.module('@archon/core/workflows/sql-host', () => ({
 // The deps the server builds once at boot and hands every surface; no operation runs here.
 mock.module('./services/operator-deps', () => ({
   serverOperatorDeps: () => ({}),
+}));
+// The API routes are mocked, so nothing registers or dispatches through the table's routes.
+mock.module('./services/operator-routes', () => ({
+  operatorRoutes: () => ({}),
+  webOnlyOperatorRoutes: () => ({}),
 }));
 
 const mockStartContinuationScheduler = mock(
@@ -398,9 +416,6 @@ mock.module('./services/workflow-resume-service', () => ({
   },
   startWorkflowContinuationScheduler: mockStartContinuationScheduler,
   stopWorkflowContinuationScheduler: (): void => undefined,
-  workflowResumeTargetForRun: async (): Promise<never> => {
-    throw new Error('No resume expected during boot');
-  },
   serverContinueRun: () => async (): Promise<never> => {
     throw new Error('No resume expected during boot');
   },
@@ -415,6 +430,9 @@ mock.module('./auth', () => ({
   assertWebAuthAtBoot: mockAssertWebAuthAtBoot,
   getSignupMode: (): 'disabled' => 'disabled',
   isArchonOwnedAuthPath: (): boolean => false,
+  getMcpOAuth: () => ({ kind: 'off', reason: 'no_web_login' }),
+  verifyMcpAccessToken: async () => null,
+  webPersonOf: async () => null,
 }));
 // The git credential source reads one run and its codebase through the workflow store.
 const credentialRun = {
@@ -446,6 +464,7 @@ mock.module('@archon/core/workflows/store-adapter', () => ({
             kind: 'repo',
             name: 'acme/factory',
             default_cwd: '/nonexistent/acme/factory',
+            storage_key: null,
             repository_url: 'https://github.com/acme/factory',
           }
         : null,
@@ -480,6 +499,8 @@ const envKeys = [
   'WEB_UI_DEV',
   'DATABASE_URL',
   'BETTER_AUTH_SECRET',
+  'BETTER_AUTH_URL',
+  'ARCHON_PUBLIC_URL',
   'ARCHON_WEB_AUTH_HEADER',
   'TOKEN_ENCRYPTION_KEY',
 ] as const;
@@ -734,6 +755,36 @@ describe('server ARCHON_BASE_PATH', () => {
   });
 });
 
+describe('server public URL', () => {
+  test.each([
+    [
+      'an http ARCHON_PUBLIC_URL off loopback',
+      'ARCHON_PUBLIC_URL',
+      'http://192.168.1.10:3090',
+      'ARCHON_PUBLIC_URL must be an https URL',
+    ],
+    [
+      'the removed BETTER_AUTH_URL',
+      'BETTER_AUTH_URL',
+      'https://archon.example.test',
+      'set ARCHON_PUBLIC_URL',
+    ],
+  ])('%s stops startup before listening', async (_case, key, value, message) => {
+    process.env[key] = value;
+    const serveSpy = stubServe(43210);
+    try {
+      const { startServer } = await import('./index');
+      await expect(startServer({ port: 12345, skipPlatformAdapters: true })).rejects.toThrow(
+        message
+      );
+      expect(serveSpy).not.toHaveBeenCalled();
+    } finally {
+      serveSpy.mockRestore();
+      delete process.env[key];
+    }
+  });
+});
+
 /**
  * Token hygiene of server boot: the `server boot` path of `token-hygiene.test.ts`, kept here
  * because `startServer` runs on this file's stubs for the rest of startup. Each case boots with
@@ -956,26 +1007,6 @@ describe('server platform composition', () => {
       delete process.env.GITHUB_APP_ID;
       delete process.env.GITHUB_APP_PRIVATE_KEY;
       delete process.env.WEBHOOK_SECRET;
-    }
-  });
-
-  test.each([
-    { name: 'HOST unset binds loopback', host: undefined, expected: '127.0.0.1' },
-    { name: 'HOST wins over the default', host: '0.0.0.0', expected: '0.0.0.0' },
-    { name: 'HOST wins when set to a name', host: 'localhost', expected: 'localhost' },
-  ])('bind address: $name', async ({ host, expected }) => {
-    if (host === undefined) delete process.env.HOST;
-    else process.env.HOST = host;
-    const serveSpy = spyOn(Bun, 'serve').mockImplementation((() => ({
-      port: 12345,
-    })) as unknown as typeof Bun.serve);
-    try {
-      const { startServer } = await import('./index');
-      await startServer({ port: 12345 });
-      expect(serveSpy.mock.calls.at(-1)?.[0]).toMatchObject({ hostname: expected });
-    } finally {
-      serveSpy.mockRestore();
-      process.env.HOST = '127.0.0.1';
     }
   });
 
@@ -1337,7 +1368,8 @@ describe('server chat plugins from the global config', () => {
 
 describe('server trigger host', () => {
   test.each([
-    { when: 'unset', pinned: undefined, served: hostname(), from: "this machine's host name" },
+    // A scratch home names no trigger host, so the file takes the host name.
+    { when: 'unset', pinned: undefined, served: hostname(), from: 'trigger-host.json' },
     { when: 'set', pinned: ' pinned-host ', served: 'pinned-host', from: 'ARCHON_TRIGGER_HOST' },
   ])('serves $served when ARCHON_TRIGGER_HOST is $when', async ({ pinned, served, from }) => {
     const saved = process.env.ARCHON_TRIGGER_HOST;
@@ -1352,9 +1384,14 @@ describe('server trigger host', () => {
       const { startServer } = await import('./index');
       await startServer({ port: 12345, skipPlatformAdapters: true });
       // The same host `pack bindings` writes for when --host is left out.
-      expect(servedTriggerHosts).toEqual([defaultTriggerHost().hostId]);
+      expect(servedTriggerHosts).toEqual([
+        (await installTriggerHost(workflowHost.deps.store)).hostId,
+      ]);
       expect(servedTriggerHosts).toEqual([served]);
-      expect(infoSpy).toHaveBeenCalledWith({ hostId: served, from }, 'resource_start_host_enabled');
+      expect(infoSpy).toHaveBeenCalledWith(
+        { hostId: served, adoptedHostIds: [], fileHostIds: [], from },
+        'resource_start_host_enabled'
+      );
     } finally {
       infoSpy.mockRestore();
       serveSpy.mockRestore();
@@ -1425,4 +1462,25 @@ test('a chat host stop error preserves diagnostics and still stops the web adapt
     exitSpy.mockRestore();
     logSpy.mockRestore();
   }
+});
+
+describe('server bind address', () => {
+  test('with HOST unset and no web login, the server listens on loopback and says so', async () => {
+    delete process.env.HOST;
+    const serveSpy = stubServe();
+    const infoSpy = spyOn(logger, 'info');
+    try {
+      const { startServer } = await import('./index');
+      await startServer({ port: 12345, skipPlatformAdapters: true });
+      expect(serveSpy.mock.calls[0]?.[0]).toMatchObject({ hostname: '127.0.0.1' });
+      expect(infoSpy).toHaveBeenCalledWith(
+        { port: 12345, hostname: '127.0.0.1', reachableFrom: 'this-machine', reason: 'default' },
+        'server_listening'
+      );
+    } finally {
+      infoSpy.mockRestore();
+      serveSpy.mockRestore();
+      process.env.HOST = '127.0.0.1';
+    }
+  });
 });

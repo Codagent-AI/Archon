@@ -35,7 +35,7 @@ export type AttentionWatchLevel = z.infer<typeof attentionWatchLevelSchema>;
  *   operator ends; a run that failed, completed with a
  *   failed outcome, or lost its owner; due continuations no waker resumes; and a stream
  *   that lost coverage or ended.
- * - `nothing`: everything else, including the close of an item (`resolved`, `unmatched`),
+ * - `nothing`: everything else, a run its executor is stopping among them, and the close of an item (`resolved`, `unmatched`),
  *   which leaves nothing to do.
  *
  * The level decides what is shown. Every level shows the `answer` and `look` lines and
@@ -58,7 +58,7 @@ export function attentionWatchReader(
     switch (line.type) {
       case 'attention':
         switch (line.item.kind) {
-          case 'attention':
+          case 'ask':
             shown.add(line.item.ref);
             return { needs: 'answer' };
           case 'unreadable':
@@ -69,13 +69,19 @@ export function attentionWatchReader(
           case 'refused_start':
           case 'preparation_lost':
           case 'unreadable_start':
+          case 'undrained_start':
+          case 'drain_failed':
           case 'usage_limited_start':
           case 'no_waker':
           case 'unread_trigger_files':
+          case 'event_sources':
+          case 'container_leaked':
           case 'usage_limit':
           case 'stalled':
             shown.add(line.item.ref);
             return { needs: 'look' };
+          case 'stopping':
+            return { needs: 'nothing' };
         }
         return line.item satisfies never;
       case 'resolved':

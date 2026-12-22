@@ -38,6 +38,7 @@
  * the composed fan-out suspension proof (`suspension.ts`).
  */
 import type {
+  AuthoredNode,
   WorkflowDefinition,
   WorkflowLoadError,
   DagNode,
@@ -45,7 +46,7 @@ import type {
   WorkflowRequirement,
   ResolvedWorkflow,
   ComposeFanOutNode,
-  LoopGroupNode,
+  AuthoredLoopGroupNode,
 } from './schemas';
 import { validateTypedOutputOrder } from './loader/typed-output-order';
 import { findWorkflowLoadError } from './schemas/workflow';
@@ -121,8 +122,9 @@ interface NodeListExpansion {
  * depth, id collision, invalid flattened structure, command-file cross-ref) is dropped
  * from the output and an error is recorded — other workflows still expand.
  *
- * `commandContents` maps command names to resolved content or a resource diagnostic.
- * A legacy command with no candidate resolves to null. Discovery pre-resolves every command with
+ * `commandContents` maps command NAME → file content, null when no candidate resolves, or a
+ * path-bearing error when a higher-precedence scope cannot be inspected or a matched file
+ * cannot be read. Discovery pre-resolves every command of every workflow with
  * execution-equivalent precedence and never falls through after either error. The
  * flattened graph check also reads each remaining command node's body from it, so a
  * reference in a command file is checked like the same text inline. A caller that
@@ -316,7 +318,7 @@ function missingTargetError(
  */
 function expandNodeList(
   expansion: IncludeExpansion,
-  nodes: (DagNode | IncludeDirective)[],
+  nodes: readonly AuthoredNode[],
   workflowName: string,
   stack: string[],
   declarationScope = '',
@@ -483,7 +485,7 @@ function expandIncludeDirective(
 function expandLoopGroupBody(
   expansion: IncludeExpansion,
   list: NodeListExpansion,
-  node: LoopGroupNode,
+  node: AuthoredLoopGroupNode,
   workflowName: string,
   stack: string[],
   declarationScope: string,

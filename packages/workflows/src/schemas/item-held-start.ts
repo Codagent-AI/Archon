@@ -3,7 +3,8 @@
  * read lists it, and as the read of many items lists the held starts that name an item.
  */
 import { z } from 'zod';
-import type { HeldStart } from '../resource-start-store';
+import type { HeldStart, PreparingStart } from '../resource-start-store';
+import type { WorkflowItem } from './workflow-run';
 
 /** A held `trigger` start on one item, as the item read lists it. */
 export type HeldItemStart = Pick<
@@ -74,8 +75,8 @@ export function unplacedHeldStarts(
 /**
  * A start on the item from a trigger's binding that a process is preparing (`preparing`),
  * owned by `ownerId` since `claimedAt`. Nothing else prepares it until that process finishes.
- * If that process stopped, `archon trigger recover-preparation <receiptId> <bindingId>
- * --owner <ownerId> --yes` returns it to pending; attention lists it as `preparation_lost`
+ * If that process stopped, `archon trigger recover-preparation --receipt <receiptId> --binding
+ * <bindingId> --owner <ownerId> --yes` returns it to pending; attention lists it as `preparation_lost`
  * only when this process can prove the preparer gone.
  */
 export const itemPreparingStartSchema = z.object({
@@ -87,3 +88,36 @@ export const itemPreparingStartSchema = z.object({
   claimedAt: z.string(),
 });
 export type ItemPreparingStart = z.infer<typeof itemPreparingStartSchema>;
+
+/** The held starts placed on `item`, as its read lists them. */
+export function heldStartsOn(
+  held: readonly ItemNamingHeldStart[],
+  item: Pick<WorkflowItem, 'projectKey' | 'key'>
+): ItemHeldStart[] {
+  return held
+    .filter(start => start.projectKey === item.projectKey && start.itemKey === item.key)
+    .map(({ receiptId, bindingId, hostId, workflow, receivedAt }) => ({
+      receiptId,
+      bindingId,
+      hostId,
+      workflow,
+      receivedAt,
+    }));
+}
+
+/** The starts on `item` a process is preparing, as its read lists them. */
+export function preparingStartsOn(
+  preparing: readonly PreparingStart[],
+  item: Pick<WorkflowItem, 'id'>
+): ItemPreparingStart[] {
+  return preparing
+    .filter(start => start.item?.id === item.id)
+    .map(({ receiptId, bindingId, hostId, workflow, ownerId, claimedAt }) => ({
+      receiptId,
+      bindingId,
+      hostId,
+      workflow,
+      ownerId,
+      claimedAt,
+    }));
+}

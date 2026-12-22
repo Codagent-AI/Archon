@@ -9,6 +9,7 @@ import {
   isInsideArchonHome,
   isPathInside,
   getArchonHome,
+  type ProjectStorageIdentity,
 } from '@archon/paths';
 import * as codebaseDb from '@archon/core/db/codebases';
 import * as workflowDb from '@archon/core/db/workflows';
@@ -32,7 +33,7 @@ import { listArtifactsResponseSchema } from './schemas/workflow.schemas';
  */
 function resolveRunArtifactDir(
   run: { output_root?: string | null },
-  codebase: { kind?: string | null; name: string; default_cwd: string } | null,
+  codebase: ProjectStorageIdentity | null,
   runId: string
 ): string | null {
   const root = resolveRunStorageRoot(run, codebase);

@@ -80,6 +80,20 @@ export function unreadableStartRef(requestId: string): string {
   return `${UNREADABLE_START_REF_PREFIX}${requestId}`;
 }
 
+const UNDRAINED_START_REF_PREFIX = 'undrained-start:';
+
+/** The ref of a queued request on a host this install does not drain; nothing reads it back. */
+export function undrainedStartRef(requestId: string): string {
+  return `${UNDRAINED_START_REF_PREFIX}${requestId}`;
+}
+
+const DRAIN_FAILED_REF_PREFIX = 'drain-failed:';
+
+/** The ref of a host's failed drain; nothing reads it back. */
+export function drainFailedRef(hostId: string): string {
+  return `${DRAIN_FAILED_REF_PREFIX}${hostId}`;
+}
+
 const USAGE_LIMITED_START_REF_PREFIX = 'usage-limited-start:';
 
 /** The ref of a queued start a provider's usage limit holds; nothing reads it back. */
@@ -87,11 +101,21 @@ export function usageLimitedStartRef(requestId: string): string {
   return `${USAGE_LIMITED_START_REF_PREFIX}${requestId}`;
 }
 
+const CONTAINER_LEAKED_REF_PREFIX = 'container-leaked:';
+
+/** The ref of a managed container whose removal failed, by its environment; nothing reads it back. */
+export function containerLeakedRef(envId: string): string {
+  return `${CONTAINER_LEAKED_REF_PREFIX}${envId}`;
+}
+
 /** The ref of the install's one item of due continuations no waker resumes. */
 export const NO_WAKER_REF = 'no-waker';
 
 /** The ref of the install's one item of trigger files that do not read. */
 export const UNREAD_TRIGGER_FILES_REF = 'unread-trigger-files';
+
+/** The ref of the install's one item of event sources and bindings that do not load. */
+export const EVENT_SOURCES_REF = 'event-sources';
 
 /** True when `ref` has the form of an item no run holds, open or closed. */
 export function isItemWithoutRunRef(ref: string): boolean {
@@ -106,7 +130,11 @@ export function isItemWithoutRunRef(ref: string): boolean {
       ref.length > UNREADABLE_START_REF_PREFIX.length) ||
     (ref.startsWith(USAGE_LIMITED_START_REF_PREFIX) &&
       ref.length > USAGE_LIMITED_START_REF_PREFIX.length) ||
+    (ref.startsWith(CONTAINER_LEAKED_REF_PREFIX) &&
+      ref.length > CONTAINER_LEAKED_REF_PREFIX.length) ||
+    (ref.startsWith(DRAIN_FAILED_REF_PREFIX) && ref.length > DRAIN_FAILED_REF_PREFIX.length) ||
     ref === NO_WAKER_REF ||
-    ref === UNREAD_TRIGGER_FILES_REF
+    ref === UNREAD_TRIGGER_FILES_REF ||
+    ref === EVENT_SOURCES_REF
   );
 }

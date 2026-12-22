@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { createLogger } from '@archon/paths/logger';
 import { FileStoreUnsupportedError } from './errors';
-import { PROVIDER_RESOURCE_PREFIX } from '../schemas/resource-name';
+import { ENGINE_RESOURCE_PREFIXES } from '../schemas/resource-name';
 import {
   preparedWorkflowLaunchSchema,
   type ResourceStartDisposition,
@@ -26,7 +26,9 @@ import {
   type IResourceStartStore,
   type ResourceStartRequestInspection,
   type QueuedResourceStartInspection,
+  type OffHostQueuedStart,
   type UsageLimitedStart,
+  type HoldWithdrawal,
 } from '../resource-start-store';
 import { commit, readJson, readSnapshot, recoverBeforeRead } from './commit';
 import {
@@ -39,6 +41,15 @@ import {
   type AdmissionQuery,
   type AdmissionWrite,
 } from './admission-receipts';
+import { createHostDrainOperations } from './host-drains';
+import {
+  RUN_HOLDS_KIND,
+  newRunHold,
+  readRunHold,
+  readRunHolds,
+  runHoldOf,
+  runHoldPath,
+} from './run-holds';
 
 const log = createLogger('file-store.admission');
 
@@ -182,15 +193,36 @@ export function createFileAdmissionStore(
     };
   }
   return {
-    // The file store keeps no holds: none is ever set, and setting one is refused.
-    listHolds: async () => ({ holds: [], allows: [] }),
+    // The file store keeps only the engine's run holds (`run-holds.ts`): an operator's hold or
+    // allow is refused, and a run hold keeps no start by its chain.
+    listHolds: async () => {
+      await recoverBeforeRead(root);
+      const rows = await readRunHolds(root, await documentPaths(root, RUN_HOLDS_KIND));
+      return { holds: rows.map(runHoldOf), allows: [] };
+    },
     setHold: async () => {
       throw new FileStoreUnsupportedError('hold');
     },
+    setRunHold: (runId, reason) =>
+      commit(root, [], async () => {
+        const existing = await readRunHold(root, runId);
+        if (existing) return { result: runHoldOf(existing), changes: {} };
+        const row = newRunHold(runId, reason);
+        return { result: runHoldOf(row), changes: { documents: { [runHoldPath(runId)]: row } } };
+      }),
     allowHold: async () => {
       throw new FileStoreUnsupportedError('hold');
     },
-    withdrawHold: async () => ({ withdrawn: null }),
+    withdrawHold: (target, expected) =>
+      commit<HoldWithdrawal>(root, [], async () => {
+        const row = target.scope === 'run' ? await readRunHold(root, target.runId) : null;
+        if (!row || (expected && row.setId !== expected.setId))
+          return { result: { withdrawn: null }, changes: {} };
+        return {
+          result: { withdrawn: 'hold', hold: runHoldOf(row), allows: [] },
+          changes: { deleteDocuments: [runHoldPath(row.runId)] },
+        };
+      }),
     holdsKeeping: async () => [],
     listHeldStarts: async () => [],
     listHeldItemStarts: async () => [],
@@ -200,6 +232,17 @@ export function createFileAdmissionStore(
     listPreparingStarts: async () => [],
     // The file store keeps no items, so no refused start is any item's step.
     listRefusedStarts: async () => [],
+    refusedStartStanding: async () => null,
+    countItemStartReceipts: async () => {
+      throw new FileStoreUnsupportedError('items');
+    },
+    acceptStartReceiptIfUnmoved: async () => {
+      throw new FileStoreUnsupportedError('items');
+    },
+    // Nor start limits, so no start is refused at one for an operator to grant past.
+    acceptGrantedRetry: async () => {
+      throw new FileStoreUnsupportedError('start grant');
+    },
     // The file store keeps no run limit: `assertFileStoreConfiguration` refuses the key.
     getRunLimit: async () => null,
     // Each resource drains on its own here, so each is decided as its drain decides it
@@ -283,7 +326,7 @@ export function createFileAdmissionStore(
         const slots: ResourceSlotInspection[] = [];
         for (const resource of names.sort(compareCodeUnits))
           if (
-            !resource.startsWith(PROVIDER_RESOURCE_PREFIX) &&
+            !ENGINE_RESOURCE_PREFIXES.some(prefix => resource.startsWith(prefix)) &&
             (await tx.read(pathFor('slots', resource), z.unknown())) !== null
           )
             slots.push(await inspectSlot(tx, resource));
@@ -301,6 +344,32 @@ export function createFileAdmissionStore(
       }),
     // Every request document is parsed when it is read, so none sits unreadable in a queue.
     listUnreadableQueuedStarts: async () => [],
+    // The file store records no time a request was queued; its position orders the queue.
+    listQueuedStartsOffHosts: hostIds =>
+      query(async () => {
+        const off: (OffHostQueuedStart & { position: number })[] = [];
+        for (const path of await documentPaths(root, 'requests')) {
+          const row = await queueCandidate(path, requestSchema);
+          // An unreadable request is reported by the reads that list it, not here.
+          if (!('data' in row) || row.data.status !== 'queued') continue;
+          const { id, resource, hostId, blocker, position } = row.data;
+          if (hostIds.includes(hostId)) continue;
+          const blockerRunId = blocker?.kind === 'run' ? blocker.id : null;
+          off.push({
+            requestId: id,
+            resource,
+            hostId,
+            itemId: null,
+            queuedAt: null,
+            blockerRunId,
+            position,
+          });
+        }
+        return off
+          .sort((a, b) => a.position - b.position)
+          .map(({ position: _position, ...start }) => start);
+      }),
     ...createReceiptOperations(root, write, query),
+    ...createHostDrainOperations(root, write, query),
   };
 }

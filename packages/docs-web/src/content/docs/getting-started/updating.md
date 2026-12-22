@@ -16,7 +16,8 @@ and stop any running Archon server before replacing its executable or source che
 and new runs use the updated version.
 
 A release binary checks that each installed provider matches its own version.
-After a run of the installer, reinstall the providers you use if it did not ask:
+`archon update` reinstalls them on a quick-installer install. After a run of the
+installer by hand, reinstall the providers you use if it did not ask:
 
 ```bash
 archon provider add claude codex   # the providers you use
@@ -26,7 +27,8 @@ Until you do, a run that needs one fails before it starts and prints this
 command. `archon doctor` lists each provider's installed version. Source installs run providers from source and skip this step.
 
 A release binary also runs the GitHub forge plugin you installed, at the version
-you installed. Update it with
+you installed. `archon update` updates it on a quick-installer install;
+otherwise update it with
 `archon plugin update Codagent-AI/Archon/plugins/forge-github`.
 Source installs run the GitHub forge plugin from source too, so it
 always matches the checkout.
@@ -43,17 +45,19 @@ token until it is resumed ([who the credential source answers](/adapters/github-
 Resuming a run gives it a fresh credential. So let the install go quiet before
 you update, and resume what waited afterward.
 
-On a source install, `archon update` ([from source](#from-source)) holds, waits,
+On a source or quick-installer install, `archon update`
+([from source](#from-source), [quick installer](#quick-installer)) holds, waits,
 backs up, updates, checks and withdraws for you; you restart the server, and
 resume what failed (step 10). Its wake watcher restarts on the new code by
-itself. On a release binary from the Codagent fork, `archon update` does not
-work: it takes its release from Archon's own installer, which does not carry the
-fork's tags. Follow these steps by hand:
+itself. On a Docker install, or on `0.18.0+codagent.2` or older, which has no
+`archon update`, follow these steps by hand. Those releases also have no
+`archon home backup`; [Upgrading to 0.20](/upgrading/0-20/#update-steps) says
+what to run in its place.
 
 1. Hold new work. Nothing new starts; running and paused runs carry on.
 
    ```bash
-   archon hold set
+   archon hold set --install
    ```
 
 2. Wait until no run is live. A `pending` run is live too: it was dispatched
@@ -70,6 +74,8 @@ fork's tags. Follow these steps by hand:
 3. If a [wake watcher](/reference/cli/#wake-timers) is installed, remove it. It
    is a second process running the old code, and it keeps continuing runs. On
    macOS removal stops it at once; elsewhere it stops itself within one poll.
+   Note its interval first: `status` prints "restarted within Ns", and
+   `status --json` reports it as `intervalSeconds`.
 
    ```bash
    archon workflow wake schedule status   # installed: true means you have one
@@ -91,16 +97,19 @@ fork's tags. Follow these steps by hand:
 
 6. Update each workflow pack you use and re-apply its bindings, as
    [update a pack and its bindings](#update-a-pack-and-its-bindings) describes.
-   The server reads the GitHub source plugin's config only when it starts, so
-   do this before starting it.
+   A running watcher takes an added or changed event binding on its next pass,
+   and one started after this step reads it at once.
 
-7. Start the server. If you removed a wake watcher, install it again, and check
-   that its status shows a successful pass:
+7. Start the server. If you removed a wake watcher, install it again with the
+   interval you noted in step 3, and check that its status shows a successful
+   pass:
 
    ```bash
-   archon workflow wake schedule install
+   archon workflow wake schedule install --interval <seconds>
    archon workflow wake schedule status
    ```
+
+   Without `--interval` the job gets the default (5 seconds, 60 on Windows).
 
 8. Check the install. `archon doctor` names each check that failed. A failure
    for a provider nothing on this install uses does not mean the update went
@@ -115,7 +124,7 @@ fork's tags. Follow these steps by hand:
 9. Withdraw the hold. Every start that waited under it begins now.
 
    ```bash
-   archon hold withdraw
+   archon hold withdraw --install
    ```
 
 10. Resume what stopped. Paused runs continue when they are answered or when
@@ -149,16 +158,14 @@ tool:
   writing, and checked with `PRAGMA quick_check`. A copy that fails or does not
   check is reported as a failure and leaves nothing behind.
 - `files/`: the files you own: `config.yaml`, `.env`, `credential-key`,
-  `bindings/`, `triggers/`, home-scoped `workflows/`, `commands/` and
+  `bindings/`, `events/`, `triggers/`, home-scoped `workflows/`, `commands/` and
   `scripts/`, the web push keys, `store-id`, and the GitHub App private key the
   install uses: an inline `GITHUB_APP_PRIVATE_KEY`, even one set only in the
   environment, wins over `GITHUB_APP_PRIVATE_KEY_PATH` as it does at runtime,
   and either is stored under `files/external/` unless the key file lives in
-  the home. The event-sources file `ARCHON_WEBHOOK_SOURCES` names is held the
-  same way, in the home or outside it, and so is the sources file an installed
-  wake watcher loads (its `--sources`), taken from the record the watcher
-  keeps. A watcher's file the backup cannot copy is named by path in the
-  result's `notHeld`, so the backup never reports plain success without it.
+  the home. A sources file from before 0.21 that the install still names
+  (`ARCHON_WEBHOOK_SOURCES`) is not held: the result's `notHeld` names it, and
+  [`archon event move`](/upgrading/0-21/) brings it into `events/`.
   A backup holds no links: a link to a
   file is copied as the file, so the backup holds it independently, and a link
   to a directory inside a copied entry is left out.
@@ -209,9 +216,8 @@ with no server needed. Each run takes a backup through the same code as
 `archon home backup`, with the same checks and refusals, and installing on
 PostgreSQL or the file store is refused for the same reasons. The job's
 environment holds only `ARCHON_HOME/.env`, not your shell's: set the GitHub
-App private key and `ARCHON_WEBHOOK_SOURCES` there, or the scheduled backups
-do not hold those files. `install` refuses when its own environment sets them
-differently from `ARCHON_HOME/.env`. Only after the new backup checked
+App private key there, or the scheduled backups do not hold it. `install`
+refuses when its own environment sets it differently from `ARCHON_HOME/.env`. Only after the new backup checked
 does the run remove backups, and only the oldest ones this schedule took of
 this home beyond `--keep`, counting the new one. It never removes a backup you
 or `archon update` took, one another home or schedule took, or anything it
@@ -222,8 +228,9 @@ count or interval, remove it and install again.
 
 ## Restore the install
 
-`archon home restore` puts a backup back: the database and the files you own,
-each with the permissions it had, and secret files readable by you alone. Pick the backup from the list, then
+`archon home restore` puts a backup back: the database, readable by you alone
+(owner-only, `0600`), and the files you own, each with the permissions it had,
+and secret files readable by you alone. Pick the backup from the list, then
 restore it:
 
 ```bash
@@ -233,20 +240,23 @@ archon home restore --backup ~/archon-backups/archon-backup-<time>
 
 Restore replaces the store, so nothing may be using it. Stop `archon serve`
 and remove the wake job (`archon workflow wake schedule remove`) first, then
-wait 10 seconds: a stopped server or `--watch` waker counts as gone two waker
-passes after its last one. Restore refuses, and changes nothing in the home,
+wait until two wake passes have gone by: a stopped server or `--watch` waker
+on this host counts as gone two wake passes after its last one, and the
+refusal names that time. Restore refuses, and changes nothing in the home,
 while:
 
 - a server runs for the home;
 - a waker may still open the store: the installed wake job, a one-shot
   `archon workflow wake --once` that has run (delete its record, which the
   refusal names, once no cron or person runs it), or a `--watch` or server
-  that may still pass. Its refusal names the time from which a stopped one
-  counts as gone;
+  that may still pass. For one on this host, the refusal names the time from
+  which a stopped one counts as gone. A record from another host, or from an
+  older Archon that did not record its host, never expires: once no such
+  waker runs for the home, delete the record the refusal names;
 - the install hold is set: an `archon update`, another restore or you hold
   the install, and restore cannot tell whether that process still runs. If
-  none does, run `archon hold withdraw`;
-- any run is live or waiting on a hold in its own process. Wait for it to end;
+  none does, run `archon hold withdraw --install`;
+- the store records any run as live or waiting on a hold. Wait for it to end;
   if its process is gone, settle it with `archon workflow abandon --run <id>`.
   Restore never marks a run;
 - any process has the database open that no record above names, such as a
@@ -273,7 +283,7 @@ moves the home's database and every entry a backup copies into
 entry the backup does not hold, such as a `workflows/` directory added after
 it was taken, is moved aside too, so the home's files are the backup's. To go
 back, move the entries from `replaced/` into the home. The replaced database
-still records the install hold restore set: run `archon hold withdraw` if you put
+still records the install hold restore set: run `archon hold withdraw --install` if you put
 it back. Delete `restores/` once you no longer need it. If restore stops in the
 middle of the swap, run it again: what was already replaced is in the first
 `replaced/` directory.
@@ -284,7 +294,7 @@ After a restore:
   ran it is gone. Restore lists these runs; settle each with
   `archon workflow abandon --run <id>`.
 - A backup `archon update` took records the install hold the update set.
-  Restore reports it and leaves it set; run `archon hold withdraw` when you are
+  Restore reports it and leaves it set; run `archon hold withdraw --install` when you are
   ready for runs to start.
 - A file the backup holds from outside the home, such as a GitHub App key
   file, goes back to its original path only when nothing is there. An inline
@@ -302,7 +312,8 @@ way:
   since the backup was taken, run `archon pack bindings --apply` again.
 - **Worktrees, clones, workspaces and logs**: runs recreate them when they
   need them.
-- **The wake job**: install it again with `archon workflow wake schedule install`.
+- **The wake job**: install it again with `archon workflow wake schedule install`, adding
+  `--interval <seconds>` when the old job had another interval than the default.
 
 Then check the install with `archon doctor` and `archon trigger check`.
 
@@ -374,8 +385,8 @@ above).
    - replaces its own files whose content changed;
    - removes its own files of bindings the pack dropped, unschedules their
      timers and reschedules a timer whose interval changed;
-   - names each dropped event binding and where it sits in the GitHub source
-     plugin's config, which you delete yourself;
+   - names each dropped event binding that is still registered, with the
+     `archon event remove` command that removes it;
    - refuses, and writes nothing, when a file at a path the pack writes
      belongs to another pack or repository, or has no `pack` field.
 
@@ -393,17 +404,14 @@ above).
    [apply a pack's bindings](/reference/cli/#apply-a-packs-bindings) for every
    rule.
 
-4. Bring the event bindings in step. Archon never writes the GitHub source
-   plugin's config, the file `ARCHON_WEBHOOK_SOURCES` names. The apply lists
-   each event binding's file under `Event bindings`; each holds a `binding`
-   object, which is what goes in the `bindings` array of the plugin's `config`.
-   Whenever the apply adds or replaces an event binding's file in `--out`, copy
-   that file's `binding` object into the config, in place of the entry with the
-   same `bindingId`. Copy `binding`, not the whole file: the plugin refuses keys
-   it does not know. Delete each entry the apply names as dropped. The server
-   reads the config only when it starts, so a change reaches it at the next
-   start (step 7 above). A wake watcher that a `wake schedule` job runs starts
-   again on its own when the file changes.
+4. Bring the event bindings in step. The apply does not change the install's
+   [event files](/guides/workflow-triggers/#change-event-sources-and-bindings).
+   It lists each event binding's file under `Event bindings`: run
+   `archon event add <file>` for each one it adds or replaces, which keeps the
+   label and labellers you set, and `archon event remove <binding-id>` for each
+   one it names as dropped. A source that receives webhooks needs `observe` for
+   the bindings [a read serves](/guides/workflow-triggers/#what-a-delivery-starts).
+   A running server or wake watcher uses the change on its next pass.
 
 5. Check the bindings. `archon trigger check` checks every file in the triggers
    directory and every installed timer against the workflow it starts, and
@@ -419,32 +427,28 @@ the config again.
 
 ## Quick installer
 
-On the Codagent fork's release binary, rerun the installer from the fork's release
-page instead: `archon update` fetches Archon's own installer, which does not carry
-the fork's tags.
-
-On an install whose release comes from Archon itself, run `archon update`. It does what a source install's update does: holds new
+Run `archon update`. It takes releases from the Codagent fork and does what a source install's update does: holds new
 starts, waits for live runs to end, backs up a SQLite install
 ([what it holds](#back-up-the-install)), checks the
 install on the new code, waits for the wake job to pass again on it, and withdraws
 the hold, only if it set the hold and every step passed. In place of the git
 fast-forward it:
 
-- reads the latest release, or the one `--ref` names;
+- reads the fork's latest release, or the one `--ref` names;
 - downloads the archon asset for this machine, checks it against the release's
   `checksums.txt` as the installer does, and runs its `version`, all before it
   holds anything: a failure here changes nothing;
 - replaces the executable, keeping the old one beside it as `archon.previous`
   (`archon.previous.exe` on Windows);
 - reinstalls the providers you had installed and updates the GitHub forge and
-  other `coleam00/Archon` plugins to the new release, on the new binary.
+  other `Codagent-AI/Archon` plugins to the new release, on the new binary.
 
 Read the plan first:
 
 ```bash
 archon update --dry-run
 archon update
-archon update --ref v0.20.0   # a named release instead of the latest
+archon update --ref v0.20.2+codagent.1   # a named release instead of the latest
 archon version
 ```
 
@@ -508,7 +512,7 @@ archon update
   `archon workflow wake schedule status` says whether it has.
 - A step that fails before the withdrawal leaves the hold set and names what to do
   next. If the checkout did not move, fix the failure, withdraw the hold with
-  `archon hold withdraw` and run `archon update` again. If it already moved, run
+  `archon hold withdraw --install` and run `archon update` again. If it already moved, run
   what the report lists as left (the dependency install and the checks that did
   not pass) and withdraw the hold only once each passes. Restart a running
   `archon serve`, and any archon process you started yourself, afterward; the

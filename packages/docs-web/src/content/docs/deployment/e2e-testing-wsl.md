@@ -38,7 +38,7 @@ The Windows host IP for this system is `172.18.64.1`.
 ### 2. Start dev servers on Windows (bound to all interfaces)
 
 ```bash
-# Backend (Hono on port 3090) - binds to 127.0.0.1 by default; HOST=0.0.0.0 exposes it to Windows
+# Backend (Hono on port 3090) - binds 127.0.0.1 unless HOST is set
 HOST=0.0.0.0 bun run dev:server &
 
 # Frontend (Vite on port 5173) - needs --host flag
