@@ -1,11 +1,8 @@
 import { expect, test } from 'bun:test';
 import { HOLD_OPERATION_TEXT } from './hold-operation-text';
+import { operationTextStore } from '../test-support/operation-text-store';
 
-const store = {
-  getWorkflowRun: async () => null,
-  listQueuedStartsOffHosts: async () => [],
-  getProjectByKey: async () => null,
-};
+const store = operationTextStore();
 const hold = {
   id: 'install',
   target: { scope: 'install' as const },
@@ -25,7 +22,20 @@ test('a withdrawal says drained only of the hosts whose drain ran, and names the
       stillHeld: [],
       waitingHosts: ['ran', 'failed', 'other'],
       drainedHosts: ['ran'],
-      failures: [{ hostId: 'failed', error: 'the executor did not start' }],
+      refusedStarts: [
+        {
+          receiptId: 'r-1',
+          bindingId: 'timer',
+          hostId: 'failed',
+          workflow: 'hello',
+          itemKey: null,
+          reason: 'launch_preparation_failed',
+          reasonText: 'gone.',
+          retryable: true,
+          lines: ['the start of hello was refused: gone.', 'start it again: retry r-1'],
+        },
+      ],
+      failures: [{ hostId: 'failed', error: 'the executor did not start.' }],
       undrainedHosts: ['other'],
     },
     store
@@ -35,7 +45,14 @@ test('a withdrawal says drained only of the hosts whose drain ran, and names the
   expect(lines[1]).toBe('It was set by operator, not by you.');
   expect(lines).toContain('Drained host(s) ran.');
   expect(lines.filter(line => line.includes('Drained'))).toHaveLength(1);
-  expect(text).toContain('archon trigger drain --host failed');
+  expect(text).toContain('archon trigger drain --host failed\n');
+  // A refused start says what starts it again; the drain is the failed host's alone.
+  expect(text).toContain(
+    'The hold is withdrawn, but the start of hello was refused: gone.\n  start it again: retry r-1\n'
+  );
+  expect(text.match(/trigger drain --host failed/g)).toHaveLength(1);
+  // An error that ends its own sentence gets no second full stop.
+  expect(text).not.toContain('..');
   expect(text).toContain('the executor did not start');
   // An undrained host is another machine's.
   expect(lines.find(line => line.includes('other'))).toContain('which this install does not drain');

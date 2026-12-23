@@ -2127,7 +2127,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -2230,7 +2230,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -2333,7 +2333,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -2512,7 +2512,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -2615,7 +2615,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -2718,7 +2718,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -2859,7 +2859,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -2962,7 +2962,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -3067,7 +3067,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -3161,7 +3161,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -3266,7 +3266,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -3369,7 +3369,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -3389,7 +3389,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Withdraw an untouched queued start request, so it no longer holds the queue behind it, and remove the source its launch captured */
+    /** Withdraw a start that has not run: one not yet prepared, such as one a hold keeps, or one waiting in its queue, whose captured source is removed */
     post: {
       parameters: {
         query?: never;
@@ -3412,7 +3412,7 @@ export interface paths {
             'application/json': components['schemas']['TriggerWithdrawResult'];
           };
         };
-        /** @description The request does not name one queued request */
+        /** @description The request does not name one start */
         400: {
           headers: {
             [name: string]: unknown;
@@ -3421,7 +3421,7 @@ export interface paths {
             'application/json': components['schemas']['TriggerWithdrawRefusalError'];
           };
         };
-        /** @description Only the operator side or an admin may withdraw a queued start */
+        /** @description Only the operator side or an admin may withdraw a start */
         403: {
           headers: {
             [name: string]: unknown;
@@ -3430,7 +3430,16 @@ export interface paths {
             'application/json': components['schemas']['TriggerWithdrawRefusalError'];
           };
         };
-        /** @description No untouched queued request has this id */
+        /** @description No start receipt and no start request has this id, or the receipt has no such binding */
+        404: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['TriggerWithdrawRefusalError'];
+          };
+        };
+        /** @description The start was admitted, skipped, refused or already withdrawn, is being prepared, or does not read */
         409: {
           headers: {
             [name: string]: unknown;
@@ -3463,7 +3472,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -3557,7 +3566,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -3725,7 +3734,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -3828,7 +3837,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -3931,7 +3940,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -4034,7 +4043,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -4137,7 +4146,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -4240,7 +4249,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -4343,7 +4352,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -4446,7 +4455,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -4533,7 +4542,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -4629,7 +4638,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -4725,7 +4734,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -4819,7 +4828,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -4913,7 +4922,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -5016,7 +5025,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -5110,7 +5119,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -5204,7 +5213,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -5298,7 +5307,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -5392,7 +5401,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -5486,7 +5495,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -5589,7 +5598,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -5759,7 +5768,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -5862,7 +5871,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -5941,7 +5950,7 @@ export interface paths {
             'application/json': components['schemas']['Error'];
           };
         };
-        /** @description The branch could not be created on the project's remote: the project has no registered checkout or no remote, or the push failed; nothing was recorded; or a server error */
+        /** @description The branch could not be created on the project's remote: the project has no usable registered checkout or no remote, or the push failed; nothing was recorded; or a server error */
         500: {
           headers: {
             [name: string]: unknown;
@@ -5958,7 +5967,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -6052,7 +6061,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -6155,7 +6164,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -6314,7 +6323,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -6417,7 +6426,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -6520,7 +6529,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -6659,7 +6668,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -6744,7 +6753,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -6849,7 +6858,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -6945,7 +6954,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -7026,7 +7035,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -7133,7 +7142,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -7227,7 +7236,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -7321,7 +7330,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -7424,7 +7433,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -7527,7 +7536,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -7630,7 +7639,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -7778,7 +7787,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -7971,7 +7980,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -8041,7 +8050,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -8137,7 +8146,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -8207,7 +8216,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -8303,7 +8312,7 @@ export interface paths {
             [name: string]: unknown;
           };
           content: {
-            'application/json': components['schemas']['Error'];
+            'application/json': components['schemas']['UserLookupFailure'];
           };
         };
       };
@@ -12124,6 +12133,12 @@ export interface components {
       /** @enum {string} */
       restart: 'record' | 'binding';
       resumable: boolean;
+      openRestart?: {
+        /** @enum {string} */
+        status: 'admitted' | 'queued' | 'pending';
+        runId: string | null;
+        receiptId: string;
+      };
     };
     /** @description A start that was refused, with why and the fix, that no step on its item has answered since. A later run on the item, or a later start of the same binding, closes it; `triggerRetry` starts it again when it is retryable. A start that names no item is shown once per binding, as its newest refusal, until a later start of that binding. */
     AttentionQueueRefusedStartItem: {
@@ -13384,6 +13399,7 @@ export interface components {
                         };
                   }
                 | unknown;
+              withdrawn: boolean;
             }[];
             unread?: string;
           }[];
@@ -13417,6 +13433,37 @@ export interface components {
                 kind: 'not_continuable';
                 resumeCommand: string;
               };
+        };
+    UserLookupFailure: {
+      error: string;
+      outcomes?: components['schemas']['UserLookupBatchOutcome'][];
+    };
+    UserLookupBatchOutcome:
+      | {
+          runId: string;
+          /** @enum {string} */
+          outcome: 'applied';
+          result: {
+            runId: string;
+          } & {
+            [key: string]: unknown;
+          };
+        }
+      | {
+          runId: string;
+          /** @enum {string} */
+          outcome: 'refused';
+          refusal: {
+            code: string;
+            message: string;
+          } & {
+            [key: string]: unknown;
+          };
+        }
+      | {
+          runId: string;
+          /** @enum {string} */
+          outcome: 'not_attempted';
         };
     AttentionAnswerInput: {
       ref: string;
@@ -13548,6 +13595,7 @@ export interface components {
                     };
               }
             | unknown;
+          withdrawn: boolean;
         }[];
         unread?: string;
       }[];
@@ -13812,7 +13860,7 @@ export interface components {
         name: string;
         /** @enum {string} */
         kind: 'repo' | 'folder';
-        key: string;
+        key: string | null;
         path: string;
         baseBranch: string | null;
         problem?: {
@@ -14111,6 +14159,7 @@ export interface components {
                         };
                   }
                 | unknown;
+              withdrawn: boolean;
             }[];
             unread?: string;
           };
@@ -14242,6 +14291,7 @@ export interface components {
                               };
                         }
                       | unknown;
+                    withdrawn: boolean;
                   }[];
                   unread?: string;
                 }[];
@@ -14436,6 +14486,12 @@ export interface components {
           /** @enum {string} */
           source: 'left';
           problem: string;
+        }
+      | {
+          receiptId: string;
+          bindingId: string;
+          /** @enum {string} */
+          source: 'not_captured';
         };
     TriggerWithdrawRefusalError: {
       error: string;
@@ -14444,8 +14500,30 @@ export interface components {
     TriggerWithdrawRefusal:
       | {
           /** @enum {string} */
+          code: 'unknown_start';
+          message: string;
+        }
+      | {
+          /** @enum {string} */
           code: 'not_queued';
           message: string;
+        }
+      | {
+          /** @enum {string} */
+          code: 'preparing';
+          message: string;
+        }
+      | {
+          /** @enum {string} */
+          code: 'binding_required';
+          message: string;
+          bindings: string[];
+        }
+      | {
+          /** @enum {string} */
+          code: 'start_unreadable';
+          message: string;
+          receiptId: string;
         }
       | {
           /** @enum {string} */
@@ -14458,8 +14536,10 @@ export interface components {
           message: string;
         };
     TriggerWithdrawInput: {
-      /** @description The queued request, as `trigger inspect` names it */
+      /** @description The start to withdraw: the receipt a start returns, or the queued request `trigger inspect` names */
       request: string;
+      /** @description The binding whose start to withdraw; needed only when a receipt has several that can be */
+      binding?: string;
     };
     TriggerRecoverPreparationResult: {
       receiptId: string;
@@ -14537,6 +14617,8 @@ export interface components {
             repository: string;
             binding: string;
             version?: string;
+            digest?: string;
+            applied?: boolean;
           } | null;
           observed: boolean | null;
           everySeconds: number | null;
@@ -14564,6 +14646,8 @@ export interface components {
             repository: string;
             binding: string;
             version?: string;
+            digest?: string;
+            applied?: boolean;
           } | null;
           command: string;
         }[];
@@ -15605,6 +15689,8 @@ export interface components {
         runId: string;
         workflowName: string;
         receiptId: string;
+        /** @enum {string} */
+        status: 'admitted' | 'queued' | 'pending';
         newRunId: string | null;
         start: {
           receiptId: string;
@@ -15719,9 +15805,11 @@ export interface components {
                       };
                 }
               | unknown;
+            withdrawn: boolean;
           }[];
           unread?: string;
         };
+        alreadyRequested: boolean;
       }[];
     };
     RunRestartRefusalError: {
@@ -16020,6 +16108,7 @@ export interface components {
                     };
               }
             | unknown;
+          withdrawn: boolean;
         }[];
         unread?: string;
       };
@@ -16968,6 +17057,7 @@ export interface components {
                     };
               }
             | unknown;
+          withdrawn: boolean;
         }[];
         unread?: string;
       };
@@ -18209,6 +18299,67 @@ export interface components {
       limit: number;
       previous: number | null;
       drainedHosts: string[];
+      refusedStarts: {
+        receiptId: string;
+        bindingId: string;
+        hostId: string | null;
+        workflow: string | null;
+        itemKey: string | null;
+        reason: string;
+        limit?: {
+          name: string;
+          starts: number;
+          granted: number;
+          used: number;
+          bindingId: string;
+          workflow: string;
+          receiptId?: string;
+        };
+        fileSetting?: {
+          setting: string;
+          path: string;
+          /** @enum {string} */
+          origin: 'supplied' | 'project' | 'workflow_default' | 'pack_default';
+        };
+        checkoutHeld?: {
+          runId: string;
+          /** @enum {string} */
+          waitingFor?: 'preparation' | 'capacity' | 'asks' | 'waits';
+          itemKey?: string;
+          requestId?: string;
+        };
+        binding?: {
+          file: string;
+          reason: string;
+          fix: string;
+        };
+        route?:
+          | {
+              /** @enum {string} */
+              kind: 'redeliver';
+              deliveryId: string;
+            }
+          | {
+              /** @enum {string} */
+              kind: 'resend';
+              messageId: string;
+            }
+          | {
+              /** @enum {string} */
+              kind: 'readd_label';
+              label: string;
+            }
+          | {
+              /** @enum {string} */
+              kind: 'wake';
+            };
+        problem?: string;
+        inputs?: string[];
+        reasonText: string;
+        restartOf?: string;
+        retryable: boolean;
+        lines: string[];
+      }[];
       failures: {
         hostId?: string;
         error: string;
@@ -19137,6 +19288,67 @@ export interface components {
       )[];
       waitingHosts: string[];
       drainedHosts: string[];
+      refusedStarts: {
+        receiptId: string;
+        bindingId: string;
+        hostId: string | null;
+        workflow: string | null;
+        itemKey: string | null;
+        reason: string;
+        limit?: {
+          name: string;
+          starts: number;
+          granted: number;
+          used: number;
+          bindingId: string;
+          workflow: string;
+          receiptId?: string;
+        };
+        fileSetting?: {
+          setting: string;
+          path: string;
+          /** @enum {string} */
+          origin: 'supplied' | 'project' | 'workflow_default' | 'pack_default';
+        };
+        checkoutHeld?: {
+          runId: string;
+          /** @enum {string} */
+          waitingFor?: 'preparation' | 'capacity' | 'asks' | 'waits';
+          itemKey?: string;
+          requestId?: string;
+        };
+        binding?: {
+          file: string;
+          reason: string;
+          fix: string;
+        };
+        route?:
+          | {
+              /** @enum {string} */
+              kind: 'redeliver';
+              deliveryId: string;
+            }
+          | {
+              /** @enum {string} */
+              kind: 'resend';
+              messageId: string;
+            }
+          | {
+              /** @enum {string} */
+              kind: 'readd_label';
+              label: string;
+            }
+          | {
+              /** @enum {string} */
+              kind: 'wake';
+            };
+        problem?: string;
+        inputs?: string[];
+        reasonText: string;
+        restartOf?: string;
+        retryable: boolean;
+        lines: string[];
+      }[];
       failures: {
         hostId?: string;
         error: string;
@@ -19372,6 +19584,67 @@ export interface components {
           )[];
           waitingHosts: string[];
           drainedHosts: string[];
+          refusedStarts: {
+            receiptId: string;
+            bindingId: string;
+            hostId: string | null;
+            workflow: string | null;
+            itemKey: string | null;
+            reason: string;
+            limit?: {
+              name: string;
+              starts: number;
+              granted: number;
+              used: number;
+              bindingId: string;
+              workflow: string;
+              receiptId?: string;
+            };
+            fileSetting?: {
+              setting: string;
+              path: string;
+              /** @enum {string} */
+              origin: 'supplied' | 'project' | 'workflow_default' | 'pack_default';
+            };
+            checkoutHeld?: {
+              runId: string;
+              /** @enum {string} */
+              waitingFor?: 'preparation' | 'capacity' | 'asks' | 'waits';
+              itemKey?: string;
+              requestId?: string;
+            };
+            binding?: {
+              file: string;
+              reason: string;
+              fix: string;
+            };
+            route?:
+              | {
+                  /** @enum {string} */
+                  kind: 'redeliver';
+                  deliveryId: string;
+                }
+              | {
+                  /** @enum {string} */
+                  kind: 'resend';
+                  messageId: string;
+                }
+              | {
+                  /** @enum {string} */
+                  kind: 'readd_label';
+                  label: string;
+                }
+              | {
+                  /** @enum {string} */
+                  kind: 'wake';
+                };
+            problem?: string;
+            inputs?: string[];
+            reasonText: string;
+            restartOf?: string;
+            retryable: boolean;
+            lines: string[];
+          }[];
           failures: {
             hostId?: string;
             error: string;
@@ -19558,6 +19831,67 @@ export interface components {
           )[];
           waitingHosts: string[];
           drainedHosts: string[];
+          refusedStarts: {
+            receiptId: string;
+            bindingId: string;
+            hostId: string | null;
+            workflow: string | null;
+            itemKey: string | null;
+            reason: string;
+            limit?: {
+              name: string;
+              starts: number;
+              granted: number;
+              used: number;
+              bindingId: string;
+              workflow: string;
+              receiptId?: string;
+            };
+            fileSetting?: {
+              setting: string;
+              path: string;
+              /** @enum {string} */
+              origin: 'supplied' | 'project' | 'workflow_default' | 'pack_default';
+            };
+            checkoutHeld?: {
+              runId: string;
+              /** @enum {string} */
+              waitingFor?: 'preparation' | 'capacity' | 'asks' | 'waits';
+              itemKey?: string;
+              requestId?: string;
+            };
+            binding?: {
+              file: string;
+              reason: string;
+              fix: string;
+            };
+            route?:
+              | {
+                  /** @enum {string} */
+                  kind: 'redeliver';
+                  deliveryId: string;
+                }
+              | {
+                  /** @enum {string} */
+                  kind: 'resend';
+                  messageId: string;
+                }
+              | {
+                  /** @enum {string} */
+                  kind: 'readd_label';
+                  label: string;
+                }
+              | {
+                  /** @enum {string} */
+                  kind: 'wake';
+                };
+            problem?: string;
+            inputs?: string[];
+            reasonText: string;
+            restartOf?: string;
+            retryable: boolean;
+            lines: string[];
+          }[];
           failures: {
             hostId?: string;
             error: string;
@@ -20237,6 +20571,12 @@ export interface components {
           /** @enum {string|null} */
           owner: 'reachable' | 'unreachable' | 'unknown' | null;
         } | null;
+      }[];
+      withdrawn: {
+        receiptId: string;
+        bindingId: string;
+        workflow: string | null;
+        receivedAt: string;
       }[];
       holds: {
         id: string;
@@ -21159,6 +21499,12 @@ export interface components {
           /** @enum {string|null} */
           owner: 'reachable' | 'unreachable' | 'unknown' | null;
         } | null;
+      }[];
+      withdrawn: {
+        receiptId: string;
+        bindingId: string;
+        workflow: string | null;
+        receivedAt: string;
       }[];
       holds: {
         id: string;

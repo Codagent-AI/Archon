@@ -4,13 +4,14 @@
  * same by the rule registration compares remotes with (`remoteIdentity`).
  */
 import { projectKeyForCodebase } from '@archon/paths';
-import { shellWord } from '@archon/workflows/shell-word';
+import { shellWord } from '@archon/paths/shell-word';
 import type { Codebase } from '../schemas/codebase';
 import {
   CheckoutCodebaseAmbiguousError,
   registeredProjectForPath,
 } from '../services/codebase-checkout-resolver';
 import { remoteIdentity } from '../services/project-registration-identity';
+import { installRemoteAliases } from '../services/remote-aliases';
 import type { WorkflowHostRecordsReader } from './host-store';
 import { bindingFix, getTriggersPath, type OrderBinding, readOrderBindings } from './trigger-files';
 
@@ -43,11 +44,14 @@ export async function findOrderBinding(
     refusal: { code, message },
   });
   const named = `${repo.host}/${repo.path}`;
-  const wanted = await remoteIdentity(`https://${named}`);
+  const remoteAliases = await installRemoteAliases(`https://${named}`);
+  const wanted = await remoteIdentity(`https://${named}`, remoteAliases);
   const { bindings, unread } = await readOrderBindings(getTriggersPath());
   const matching: OrderBinding[] = [];
   for (const binding of bindings)
-    if ((await remoteIdentity(`https://${binding.config.pack.repository}`)) === wanted)
+    if (
+      (await remoteIdentity(`https://${binding.config.pack.repository}`, remoteAliases)) === wanted
+    )
       matching.push(binding);
   const [binding, ...others] = matching;
   if (others.length > 0)

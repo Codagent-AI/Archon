@@ -8,80 +8,60 @@
  * registers the `archon:script` module, then the script is imported as the program. Archon's
  * own startup (env loading, command routing) does not run. A compiled binary loads no
  * `.env` of its own. `-` reads the script from stdin, as `bun -` does.
+ *
+ * The script is imported, so Bun loads it as it loads any module (ES module or CommonJS, by
+ * its own rules). Imports resolve from the project's `node_modules`, package.json `imports` and
+ * tsconfig `paths` as under `bun` (the CLI build autoloads package.json and tsconfig.json),
+ * but a compiled Bun cannot auto-install a package that is not installed: that works only on
+ * source and container runs, which spawn `bun`.
+ *
+ * The script is made the main module by setting `Bun.main`: Bun then answers `import.meta.main`
+ * itself, in every spelling, and no source text is rewritten.
  */
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-
-async function readStdin(): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk as Uint8Array));
-  return Buffer.concat(chunks).toString('utf8');
-}
+import { EMBEDDED_BUN_SCRIPT_FLAG } from '@archon/paths/embedded-script-flag';
 
 /**
- * A script from stdin runs from a temporary file, but resolves its imports as `bun -` does:
- * from the working directory, not from the file's own folder.
+ * A script from stdin is an in-memory module named `[stdin]` in the working directory, as
+ * under `bun -`: `import.meta.path`, `.dir` and `.url` match, and its imports resolve from the
+ * working directory. Nothing is written to disk, so nothing can be left behind when the
+ * process is killed.
+ *
+ * Bun runs the body of an in-memory module only if it has ES module syntax; plain statements
+ * are silently skipped. The appended empty export makes every script one, which runs it. The
+ * one thing that differs from `bun -` is that a stdin script with no import or export cannot
+ * use `module` or `exports`.
  */
-function resolveFromCwd(file: string, cwd: string): void {
+function stdinModule(code: string): string {
+  const path = join(process.cwd(), '[stdin]');
   Bun.plugin({
-    name: 'archon-inline-script-imports',
+    name: 'archon-stdin-script',
     setup(build) {
-      build.onResolve({ filter: /.*/ }, args => {
-        if (args.importer !== file) return undefined;
-        try {
-          return { path: Bun.resolveSync(args.path, cwd) };
-        } catch {
-          return undefined;
-        }
-      });
+      // `bun -` parses stdin with the `tsx` loader.
+      build.module(path, () => ({ contents: `${code}\nexport {};\n`, loader: 'tsx' }));
     },
   });
-}
-
-const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-/**
- * The script is imported, not the process's main module, so `import.meta.main` would be false
- * in it. Under `bun run` it is true, and scripts guard their entry point with it. The loader
- * reports the script's real path, which is the one this matches.
- */
-function runAsMainModule(file: string): void {
-  Bun.plugin({
-    name: 'archon-script-main-module',
-    setup(build) {
-      build.onLoad({ filter: new RegExp(`^${escapeRegExp(file)}$`) }, async args => ({
-        contents: (await Bun.file(args.path).text()).replace(/\bimport\.meta\.main\b/g, 'true'),
-      }));
-    },
-  });
+  return path;
 }
 
 /** Runs the script and returns when its module has finished; the caller's process then drains. */
 export async function runEmbeddedScript(args: readonly string[]): Promise<void> {
   const [preload, source] = args;
   if (!preload || !source) {
-    console.error('usage: archon --internal-run-bun-script <preload file> <script file | ->');
+    console.error(`usage: archon ${EMBEDDED_BUN_SCRIPT_FLAG} <preload file> <script file | ->`);
     process.exit(2);
   }
-  try {
-    let script = resolve(source);
-    if (source === '-') {
-      const tempDir = mkdtempSync(join(tmpdir(), 'archon-script-'));
-      // Removed when the process ends, however it ends: a script may call `process.exit` itself.
-      process.on('exit', () => rmSync(tempDir, { recursive: true, force: true }));
-      script = join(tempDir, 'inline.ts');
-      writeFileSync(script, await readStdin(), { mode: 0o600 });
-      // The loader reports an importer by its real path, which differs from tmpdir's on macOS.
-      resolveFromCwd(realpathSync(script), process.cwd());
-    }
-    runAsMainModule(realpathSync(script));
-    process.argv = [process.argv[0] ?? process.execPath, script];
-    await import(pathToFileURL(preload).href);
-    await import(pathToFileURL(script).href);
-  } catch (error) {
-    console.error(error);
-    process.exit(1);
-  }
+  const fromStdin = source === '-';
+  // `bun run` reports a script by its real path. Stdin is read through `Bun.stdin`, not
+  // `process.stdin`: the script then gets a `process.stdin` that has yet to end, as under `bun -`.
+  const script = fromStdin ? stdinModule(await Bun.stdin.text()) : realpathSync(resolve(source));
+  // Typed read-only, but Bun's setter changes which module `import.meta.main` names.
+  Object.assign(Bun, { main: script });
+  process.argv = [process.argv[0], fromStdin ? '-' : script];
+  // An error is left to Bun, which offers it to the script's own `uncaughtException` handler
+  // before it prints it and exits 1.
+  await import(pathToFileURL(preload).href);
+  await import(fromStdin ? script : pathToFileURL(script).href);
 }

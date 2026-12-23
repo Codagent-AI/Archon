@@ -1,5 +1,6 @@
 import {
   mockGetWorkflowRun,
+  mockGetUserById,
   mockObserveRunOwner,
   mockListAttentionQueueRows,
   mockListWorkflowEvents,
@@ -8,7 +9,7 @@ import {
   mockGetItemRuns,
   mockListItemsInWindow,
   mockListEventsForRuns,
-  mockListCodebases,
+  mockListCodebaseClaims,
   mockGetItemAsk,
   mockGetItem,
   mockListOpenItemAsks,
@@ -262,7 +263,10 @@ describe('the attention queue over HTTP', () => {
       }
 
     const widgets = { id: 'widgets-id', name: 'widgets', default_cwd: '/r/w', storage_key: null };
-    mockListCodebases.mockImplementationOnce(async () => [widgets, { ...widgets, id: 'twin-id' }]);
+    mockListCodebaseClaims.mockImplementationOnce(async () => [
+      widgets,
+      { ...widgets, id: 'twin-id' },
+    ]);
     const ambiguous = await app.request('/api/runs/attention?project=widgets');
     expect(ambiguous.status).toBe(400);
     expect(await ambiguous.json()).toMatchObject({
@@ -275,7 +279,7 @@ describe('the attention queue over HTTP', () => {
       },
     });
 
-    mockListCodebases.mockImplementationOnce(async () => {
+    mockListCodebaseClaims.mockImplementationOnce(async () => {
       throw new Error('database is locked');
     });
     const failed = await app.request('/api/runs/attention?project=nowhere');
@@ -360,7 +364,7 @@ test('batch list and counts preserve degraded reports even when scope or labels 
     runId,
   }));
   mockListAttentionQueueRows.mockImplementation(async () => [degraded[0]!, run, degraded[1]!]);
-  mockListCodebases.mockImplementation(async () => [
+  mockListCodebaseClaims.mockImplementation(async () => [
     { id: 'other-id', name: 'other', default_cwd: '/r/other', storage_key: null },
   ]);
   try {
@@ -401,10 +405,10 @@ describe('reading an item over HTTP', () => {
   };
   const item = { id: 'item-row', projectKey: 'acme/widgets', key: 'issues/7' };
   beforeEach(() => {
-    mockListCodebases.mockImplementation(async () => [widgets]);
+    mockListCodebaseClaims.mockImplementation(async () => [widgets]);
   });
   afterEach(() => {
-    mockListCodebases.mockImplementation(async () => [
+    mockListCodebaseClaims.mockImplementation(async () => [
       { name: 'project', default_cwd: '/tmp/project', storage_key: null },
     ]);
   });
@@ -524,7 +528,10 @@ describe('reading an item over HTTP', () => {
       expect(await response.json()).toEqual({ error: refusal.message, refusal });
     }
 
-    mockListCodebases.mockImplementationOnce(async () => [widgets, { ...widgets, id: 'twin-id' }]);
+    mockListCodebaseClaims.mockImplementationOnce(async () => [
+      widgets,
+      { ...widgets, id: 'twin-id' },
+    ]);
     const ambiguous = await app.request(
       `/api/items/window?project=${encodeURIComponent(widgets.name)}`
     );
@@ -564,7 +571,7 @@ describe('reading an item over HTTP', () => {
   });
 
   test('a database failure while resolving the project is an opaque 500, not a refusal', async () => {
-    mockListCodebases.mockImplementationOnce(async () => {
+    mockListCodebaseClaims.mockImplementationOnce(async () => {
       throw new Error('connection refused at 10.0.0.5:5432');
     });
     const { app } = makeApp();
@@ -776,6 +783,28 @@ describe('asks answered and withdrawn by ref over HTTP', () => {
       expect(await refusals()).toEqual({});
       setSessionUserId('member');
       expect((await refusals())['ask:a1']).toContain('admin can answer it.');
+    } finally {
+      setSessionUserId(undefined);
+      mockListOpenItemAsks.mockImplementation(async () => []);
+      mockListAttentionQueueRows.mockReset();
+    }
+  });
+
+  test('the attention list returns 503 and logs the original role lookup failure', async () => {
+    const cause = new Error('synthetic role lookup failed');
+    withAsk(open);
+    mockListOpenItemAsks.mockImplementation(async () => [open]);
+    mockListAttentionQueueRows.mockImplementation(async () => []);
+    mockGetUserById.mockRejectedValueOnce(cause);
+    setSessionUserId('member');
+    try {
+      const response = await makeApp().app.request('/api/runs/attention');
+      expect(response.status).toBe(503);
+      expect(await response.text()).not.toContain(cause.message);
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        { err: cause },
+        'list_runs_needing_attention_failed'
+      );
     } finally {
       setSessionUserId(undefined);
       mockListOpenItemAsks.mockImplementation(async () => []);

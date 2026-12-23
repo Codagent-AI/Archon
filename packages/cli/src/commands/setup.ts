@@ -17,10 +17,10 @@ import { FORK_INSTALL_URL } from '@archon/paths/distribution';
  * (see #1302 / #1303 three-path model). Writing there would be incoherent
  * (values would be silently deleted on the next run).
  *
- * Writes are merge-only by default: existing non-empty values are preserved,
- * user-added custom keys survive, and a timestamped backup is written before
- * every rewrite. A confirmed GitHub authentication replacement affects only its auth keys.
- * `--force` skips the merge (proposed wins) but still backs up.
+ * Writes merge by default: an answer replaces a different saved value once the
+ * operator agrees (`settleSavedAnswers`), everything else saved survives, and a
+ * timestamped backup is written before every rewrite. `--force` skips the merge
+ * and replaces the file, but still backs up.
  */
 import {
   intro,
@@ -51,13 +51,16 @@ import {
   getLog,
   type SetupConfig,
   type SetupOptions,
+  type SetupTarget,
 } from './setup-shared';
 import { reconcilePiCredential } from './setup-pi-credential';
+import { settleSavedAnswers } from './setup-saved-answers';
 import {
   checkExistingConfig,
   type ExistingConfig,
   formatExistingConfigSummary,
   generateEnvContent,
+  readEnvFile,
   resolveScopedEnvPath,
   writeScopedEnv,
 } from './setup-env';
@@ -67,7 +70,7 @@ import {
   collectGitHubConfig,
   reconcileGitHubAuth,
 } from './setup-github';
-import { collectBotDisplayName, collectPlatforms, collectSlackConfig } from './setup-platforms';
+import { collectPlatforms, collectSlackConfig } from './setup-platforms';
 import { setupLaunchCommand, spawnTerminalWithSetup } from './setup-spawn';
 import {
   createPlatformSelection,
@@ -169,28 +172,33 @@ async function runSetup(options: SetupOptions): Promise<void> {
   const scope = options.scope ?? 'home';
   const force = options.force ?? false;
   const targetEnvPath = resolveScopedEnvPath(scope, options.repoPath);
-  const target = { scope, force, repoPath: options.repoPath, targetEnvPath };
 
   reportLegacyRepoEnv(options.repoPath);
   refuseUnloadableProjectEnv(options.repoPath);
   const existing = checkExistingConfig(targetEnvPath);
+  const target: SetupTarget = {
+    scope,
+    force,
+    repoPath: options.repoPath,
+    targetEnvPath,
+    saved: force ? {} : readEnvFile(targetEnvPath),
+    inheritedEnv: options.inheritedEnv ?? process.env,
+  };
   const mode = await selectSetupMode(existing, force);
   const s = spinner();
   const ai = await collectAIConfig(options);
-  const inheritedEnv = options.inheritedEnv ?? process.env;
   // Right after the Pi answers, so a conflict is settled before the platform questions
-  // and cancelling here doesn't throw away the platform and bot-name answers.
-  const replaceKeys = await reconcilePiCredential(ai, target, inheritedEnv);
+  // and cancelling here doesn't throw away the platform answers.
+  const agreedKeys = await reconcilePiCredential(ai, target, target.inheritedEnv);
   let config: SetupConfig;
   if (mode === 'add') {
-    config = await collectAdditionalConfig(ai, existing, scope, force, s);
+    config = await collectAdditionalConfig(ai, existing, target, s);
   } else {
     const platforms = await collectPlatforms();
-    config = { ai, platforms, botDisplayName: 'Archon' };
-    await collectPlatformCredentials(config, platforms, scope);
-    config.botDisplayName = await collectBotDisplayName();
+    config = { ai, platforms };
+    await collectPlatformCredentials(config, platforms, target);
   }
-  const writeResult = await writeConfiguration(config, target, inheritedEnv, replaceKeys, s);
+  const writeResult = await writeConfiguration(config, target, agreedKeys, s);
 
   await writeInstallDefaults(config.ai);
   await writePiModelPreference(config.ai);
@@ -261,13 +269,13 @@ function refuseUnloadableProjectEnv(repoPath: string): void {
   }
 }
 
-type SetupMode = 'fresh' | 'add' | 'update';
+type SetupMode = 'add' | 'update';
 
 async function selectSetupMode(
   existing: ExistingConfig | null,
   force: boolean
 ): Promise<SetupMode> {
-  if (!existing) return 'fresh';
+  if (!existing) return 'update';
   note(formatExistingConfigSummary(existing), 'Existing Configuration Found');
 
   const modeChoice = await select({
@@ -278,10 +286,15 @@ async function selectSetupMode(
         label: 'Add providers or platforms',
         hint: force
           ? 'Re-enter existing platform credentials and configure additions before replacing the file'
-          : 'Keep existing credentials, configure selected providers and new platforms',
+          : 'Keep existing credentials, and ask before replacing one you enter again',
       },
-      { value: 'update', label: 'Update config', hint: 'Modify existing settings' },
-      { value: 'fresh', label: 'Start fresh', hint: 'Replace all configuration' },
+      {
+        value: 'update',
+        label: 'Update config',
+        hint: force
+          ? 'Replace the whole file with what you enter; a backup is saved'
+          : 'Enter settings again; everything you do not re-enter is kept',
+      },
     ],
   });
 
@@ -293,8 +306,7 @@ async function selectSetupMode(
 async function collectAdditionalConfig(
   ai: SetupConfig['ai'],
   existing: ExistingConfig | null,
-  scope: 'home' | 'project',
-  force: boolean,
+  target: SetupTarget,
   s: ReturnType<typeof spinner>
 ): Promise<SetupConfig> {
   s.start('Loading existing configuration...');
@@ -309,19 +321,18 @@ async function collectAdditionalConfig(
     platforms: createPlatformSelection(
       platform => (existing?.platforms[platform] ?? false) || newPlatforms[platform]
     ),
-    botDisplayName: 'Archon',
   };
 
-  if (force) {
+  if (target.force) {
     log.info('--force replaces the env file. Re-enter credentials for all configured platforms.');
   }
 
   await collectPlatformCredentials(
     config,
     createPlatformSelection(
-      platform => config.platforms[platform] && (force || !existing?.platforms[platform])
+      platform => config.platforms[platform] && (target.force || !existing?.platforms[platform])
     ),
-    scope
+    target
   );
   return config;
 }
@@ -329,14 +340,14 @@ async function collectAdditionalConfig(
 async function collectPlatformCredentials(
   config: SetupConfig,
   platforms: SetupConfig['platforms'],
-  scope: 'home' | 'project'
+  target: SetupTarget
 ): Promise<void> {
   const collectors = {
     github: async () => {
-      config.github = await collectGitHubConfig(scope);
+      config.github = await collectGitHubConfig(target);
     },
     slack: async () => {
-      config.slack = await collectSlackConfig();
+      config.slack = await collectSlackConfig(target);
     },
   } satisfies Record<keyof SetupConfig['platforms'], () => Promise<void>>;
 
@@ -346,38 +357,30 @@ async function collectPlatformCredentials(
 }
 
 /**
- * Settle GitHub auth against the saved env files, then write the scoped env file. Saved
- * values for `replaceKeys` are dropped first so the user's Pi choice takes effect.
+ * Settle GitHub auth and then every other answer against the saved env files, and write the
+ * scoped env file. The auth check and the write take the same decision, so the file checked
+ * is the file written. `agreedKeys` are saved keys the operator already agreed to drop.
  */
 async function writeConfiguration(
   config: SetupConfig,
-  target: Parameters<typeof reconcileGitHubAuth>[1],
-  inheritedEnv: NodeJS.ProcessEnv,
-  replaceKeys: readonly string[],
+  target: SetupTarget,
+  agreedKeys: readonly string[],
   s: ReturnType<typeof spinner>
 ): Promise<ReturnType<typeof writeScopedEnv>> {
   const { scope, force, repoPath, targetEnvPath } = target;
   const githubAuth = await reconcileGitHubAuth(config, target);
+  const decision = await settleSavedAnswers(config, target, [
+    ...agreedKeys,
+    ...githubAuth.replaceKeys,
+  ]);
 
   s.start('Writing configuration...');
 
   let writeResult: ReturnType<typeof writeScopedEnv>;
   try {
     const envContent = generateEnvContent(config);
-    assertEffectiveGitHubAuth(config, envContent, {
-      scope,
-      force,
-      targetEnvPath,
-      inheritedEnv,
-      ...githubAuth,
-    });
-    writeResult = writeScopedEnv(envContent, {
-      scope,
-      repoPath,
-      force,
-      replaceGitHubAuth: githubAuth.replaceGitHubAuth,
-      replaceKeys,
-    });
+    assertEffectiveGitHubAuth(config, envContent, target, githubAuth.otherGitHubEnv, decision);
+    writeResult = writeScopedEnv(envContent, { scope, repoPath, force, decision });
   } catch (error) {
     s.stop('Failed to write configuration');
     const err = error as NodeJS.ErrnoException;
@@ -415,7 +418,7 @@ async function writePiModelPreference(ai: SetupConfig['ai']): Promise<void> {
 function reportEnvWrite(writeResult: ReturnType<typeof writeScopedEnv>): void {
   if (writeResult.preservedKeys.length > 0) {
     log.info(
-      `Preserved ${writeResult.preservedKeys.length} existing value(s) (use --force to overwrite): ${writeResult.preservedKeys.join(', ')}`
+      `Kept ${writeResult.preservedKeys.length} saved value(s): ${writeResult.preservedKeys.join(', ')}`
     );
   }
   if (writeResult.backupPath) {
@@ -425,15 +428,8 @@ function reportEnvWrite(writeResult: ReturnType<typeof writeScopedEnv>): void {
 
 function configuredProviderNames(ai: SetupConfig['ai']): string[] {
   const aiConfigured: string[] = [];
-  if (ai.claude) {
-    const authMethod =
-      ai.claudeAuthType === 'global'
-        ? 'global auth'
-        : ai.claudeAuthType === 'apiKey'
-          ? 'API key'
-          : 'OAuth token';
-    aiConfigured.push(`Claude (${authMethod})`);
-  }
+  // No auth method: the operator may have kept a saved credential of another kind.
+  if (ai.claude) aiConfigured.push('Claude');
   if (ai.codex && ai.codexTokens) {
     aiConfigured.push('Codex');
   }
