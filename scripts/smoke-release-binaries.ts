@@ -170,8 +170,9 @@ const smokes: { name: string; run: () => void | Promise<void> }[] = [
       expectText(output, 'Distribution: codagent', 'Binary reports the wrong distribution');
       const json = capture([cli, 'version', '--json']);
       if (json.exitCode !== 0) throw new Error('version --json failed');
-      const line = json.output.split('\n').find(candidate => candidate.startsWith('{'));
-      const identity: unknown = JSON.parse(line ?? 'null');
+      // The document spans lines, and `output` appends stderr to it.
+      const document = /^\{[\s\S]*^\}/m.exec(json.output)?.[0];
+      const identity: unknown = JSON.parse(document ?? 'null');
       if (
         typeof identity !== 'object' ||
         identity === null ||
