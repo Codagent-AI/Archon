@@ -19,7 +19,6 @@ import {
   persistScopeKey,
   runMayPersistSessions,
 } from '../schemas';
-import { resolvedBodyNodes } from '../graph-plan';
 import type { PersistedNodeOutput } from '../store';
 import { getLog } from './log';
 import { exportCheckpointKey, exportableSources, exportedSessionKey } from './resume-lineage';
@@ -167,7 +166,7 @@ function runMayContinueItemSessions(nodes: readonly DagNode[]): boolean {
     node =>
       node.kind === 'compose_fan_out' ||
       isNodeContextSame(node.context) ||
-      (isLoopGroupNode(node) && runMayContinueItemSessions(resolvedBodyNodes(node.loop_group)))
+      (isLoopGroupNode(node) && runMayContinueItemSessions(node.loop_group.nodes))
   );
 }
 
@@ -184,7 +183,7 @@ function collectForkableSessionNodes(nodes: readonly DagNode[]): Set<string> {
         forkable.add(node.context.resume);
         forkable.add(node.id);
       }
-      if (isLoopGroupNode(node)) collect(resolvedBodyNodes(node.loop_group));
+      if (isLoopGroupNode(node)) collect(node.loop_group.nodes);
     }
   };
   collect(nodes);

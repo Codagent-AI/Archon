@@ -1,13 +1,18 @@
 import { expect, test } from 'bun:test';
 import { HOLD_OPERATION_TEXT } from './hold-operation-text';
 
-const store = { getWorkflowRun: async () => null };
+const store = {
+  getWorkflowRun: async () => null,
+  listQueuedStartsOffHosts: async () => [],
+  getProjectByKey: async () => null,
+};
 const hold = {
   id: 'install',
   target: { scope: 'install' as const },
   setBy: 'operator',
   setAt: '2026-12-14T00:00:00.000Z',
   reason: null,
+  setId: 'set-1',
 };
 
 test('a withdrawal says drained only of the hosts whose drain ran, and names the retry for one that failed', async () => {
@@ -15,6 +20,7 @@ test('a withdrawal says drained only of the hosts whose drain ran, and names the
     {
       withdrawn: 'hold',
       hold,
+      setByOther: true,
       allows: [],
       stillHeld: [],
       waitingHosts: ['ran', 'failed', 'other'],
@@ -26,10 +32,43 @@ test('a withdrawal says drained only of the hosts whose drain ran, and names the
   );
   const lines = text.split('\n');
   expect(lines[0]).toStartWith('Withdrew ');
+  expect(lines[1]).toBe('It was set by operator, not by you.');
   expect(lines).toContain('Drained host(s) ran.');
   expect(lines.filter(line => line.includes('Drained'))).toHaveLength(1);
   expect(text).toContain('archon trigger drain --host failed');
   expect(text).toContain('the executor did not start');
   // An undrained host is another machine's.
-  expect(lines.find(line => line.includes('other'))).toContain('no trigger file here names');
+  expect(lines.find(line => line.includes('other'))).toContain('which this install does not drain');
+});
+
+test('hold list names the project of each item hold so equal item keys read apart', async () => {
+  const holds = ['alpha', 'beta'].map((projectKey, index) => ({
+    id: `hold-${String(index)}`,
+    target: {
+      scope: 'item' as const,
+      item: { id: `item-${String(index)}`, projectKey, key: 'WO-1', title: null },
+      // Only the second project is still registered, under a new name.
+      project: index === 0 ? null : { id: 'cb-beta', name: 'renamed' },
+    },
+    setBy: 'operator',
+    setAt: '2026-12-14T00:00:00.000Z',
+    reason: null,
+    setId: null,
+  }));
+
+  const text = await HOLD_OPERATION_TEXT['holdList'].text({ holds, allows: [] }, store);
+
+  expect(text).toContain('the hold on item WO-1 in project alpha');
+  expect(text).toContain('the hold on item WO-1 in project renamed');
+
+  const renamed = holds.at(1);
+  if (!renamed) throw new Error('No hold');
+  expect(
+    await HOLD_OPERATION_TEXT['holdSet'].text({ hold: renamed, alreadySet: false }, store)
+  ).toContain('archon hold withdraw --project cb-beta --item WO-1');
+});
+
+test('hold list names each set id, which hold withdraw --set-id takes', async () => {
+  const text = await HOLD_OPERATION_TEXT['holdList'].text({ holds: [hold], allows: [] }, store);
+  expect(text).toEndWith(', set set-1');
 });

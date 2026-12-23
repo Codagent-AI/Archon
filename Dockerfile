@@ -144,6 +144,11 @@ ENV HOME=/home/appuser
 # and names the image update instead. Only a label: the home is chosen by ARCHON_DOCKER.
 ENV ARCHON_INSTALL_KIND=docker
 
+# Without login the server defaults to loopback; a container must listen on its own interface
+# to be reached through a published port or a proxy container. The compose port mapping
+# decides what the host exposes.
+ENV HOST=0.0.0.0
+
 # Create non-root user for running Claude Code
 # Claude Code refuses to run with --dangerously-skip-permissions as root for security
 # /app is still empty here (only WORKDIR created it) — non-recursive chown suffices.
@@ -205,10 +210,6 @@ RUN gosu appuser git config --global --fixed-value --replace-all safe.directory 
 COPY docker-entrypoint.sh /usr/local/bin/
 RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh \
     && chmod +x /usr/local/bin/docker-entrypoint.sh
-
-# Bind all interfaces inside the container so the published port reaches it.
-# Without HOST the server listens on loopback only, which Docker cannot forward to.
-ENV HOST=0.0.0.0
 
 # Default port (matches .env.example PORT=3000)
 EXPOSE 3000

@@ -23,27 +23,29 @@ export function registerComposedSessionInputTests(
       from: string,
       depends_on: string[] = []
     ) => ({ id, include: target, with: { implementor: from }, depends_on });
-    const group = (id: string, nodes: unknown[], depends_on: string[] = []) => ({
-      id,
-      depends_on,
-      loop_group: { max_iterations: 2, until_bash: 'test "$LOOP_PREV_OUTPUT" = continue', nodes },
-    });
+    // Each round starts a process and nested rounds multiply, so only the groups that prove
+    // which session a later iteration continues run twice.
+    const group = (
+      id: string,
+      nodes: unknown[],
+      depends_on: string[] = [],
+      until_bash = 'true'
+    ) => ({ id, depends_on, loop_group: { max_iterations: 2, until_bash, nodes } });
+    const twoRounds = (id: string, nodes: unknown[], depends_on: string[] = []) =>
+      group(id, nodes, depends_on, 'test "$LOOP_PREV_OUTPUT" = continue');
     const leaf = wf('leaf', [fix('fix')], { inputs });
     const forward = wf('forward', [staticInclude('leaf', 'leaf', inherited)], { inputs });
     const nested = wf('nested', [group('inner', [staticInclude('deep', 'forward', inherited)])], {
       inputs,
     });
-    const two = wf('two', [group('middle', [staticInclude('inner', 'nested', inherited)])], {
-      inputs,
-    });
-    const ownLoop = wf('own', [group('own-loop', [fix('fix')])], { inputs });
+    const ownLoop = wf('own', [twoRounds('own-loop', [fix('fix')])], { inputs });
     const local = { id: 'local', prompt: 'local' };
     const common = [audit];
     const composed = wf('composed', [
       ...common,
       staticInclude('review', 'forward', 'audit', ['audit']),
       staticInclude('draft', 'leaf', 'audit', ['review']),
-      group(
+      twoRounds(
         'outer',
         [
           local,
@@ -52,14 +54,13 @@ export function registerComposedSessionInputTests(
         ],
         ['draft']
       ),
-      group('outer-two', [staticInclude('two', 'two', 'audit')], ['outer']),
-      staticInclude('own', 'own', 'audit', ['outer-two']),
+      staticInclude('own', 'own', 'audit', ['outer']),
     ]);
     const twin = wf('inline', [
       ...common,
       fix('review__leaf__fix', 'audit', ['audit']),
       fix('draft__fix', 'audit', ['review__leaf__fix']),
-      group(
+      twoRounds(
         'outer',
         [
           local,
@@ -68,15 +69,10 @@ export function registerComposedSessionInputTests(
         ],
         ['draft__fix']
       ),
-      group(
-        'outer-two',
-        [group('two__middle', [group('inner__inner', [fix('deep__leaf__fix', 'audit')])])],
-        ['outer']
-      ),
-      group('own__own-loop', [fix('fix', 'audit')], ['outer-two']),
+      twoRounds('own__own-loop', [fix('fix', 'audit')], ['outer']),
     ]);
     const { workflows, errors } = expandWorkflowIncludes(
-      mapOf(composed, twin, forward, leaf, nested, two, ownLoop)
+      mapOf(composed, twin, forward, leaf, nested, ownLoop)
     );
     expect(errors).toEqual([]);
     const first = [...workflows.get('composed')!.nodes];
@@ -115,24 +111,20 @@ export function registerComposedSessionInputTests(
     const expectedAncestry = ancestry(uninterrupted);
     expect(expectedCalls.length).toBeGreaterThan(10);
 
-    turn = 0;
-    mockSendQueryDag.mockClear();
-    const full = await fixture.runAddressableWorkflow(first);
-    expect(full.failWorkflowRun).not.toHaveBeenCalled();
-    expect(calls()).toEqual(expectedCalls);
-    expect(ancestry(full)).toEqual(expectedAncestry);
-
+    // The interrupted run and its resume together go through the whole composed workflow.
     turn = 0;
     interrupt = true;
     mockSendQueryDag.mockClear();
     const interrupted = await fixture.runAddressableWorkflow(first);
     expect(interrupted.failWorkflowRun).toHaveBeenCalled();
+    expect(calls().slice(0, 2)).toEqual(expectedCalls.slice(0, 2));
     const completed = ancestry(interrupted);
     expect(completed.map(row => row[0])).toEqual(['audit', 'review__leaf__fix']);
     const recorded = interrupted.upsertWorkflowRunNodeSession.mock.calls.map(([row]) => ({
       ...row,
-      model: null,
+      // Fork-only column; the upsert leaves it out for a run that never continued in place.
       session_path: row.session_path ? [...row.session_path] : null,
+      model: null,
       created_at: '2026-11-01T00:00:00Z',
       updated_at: '2026-11-01T00:00:00Z',
     }));

@@ -4,7 +4,10 @@ import {
   emitWorkflowNotice,
 } from '../workflow-notice';
 import { resourceStartFixtures } from '../resource-start-conformance';
-import { SourceReceiptDigestConflictError } from '../resource-start-store';
+import {
+  SourceReceiptDigestConflictError,
+  type DamagedStartReceipt,
+} from '../resource-start-store';
 import {
   RUN_ENDED_SOURCE_ACTOR,
   type ResourceStartBindingIntent,
@@ -411,6 +414,65 @@ export function describeStartReceiptConformance(getHarness: () => WorkflowStoreH
       ).toMatchObject([{ receiptId: named.receipt.id }]);
       expect(await store.listPendingStartBindings({ hostId: 'host', receiptIds: [] })).toEqual([]);
     });
+    test('an unreadable pending binding is reported beside the others and does not count toward the limit', async () => {
+      // Bindings created in the same instant order by id, so the damaged one reads first.
+      const older = acceptance();
+      const newer = { ...acceptance(), receipt: { ...acceptance().receipt, deliveryId: 'newer' } };
+      newer.bindings[0] = { ...binding, bindingId: 'next' };
+      await store.acceptStartReceipt(older);
+      await store.acceptStartReceipt(newer);
+      await harness.damageStartBinding(older.receipt.id, binding.bindingId);
+
+      const listed = await store.listPendingStartBindings({ hostId: 'host', limit: 1 });
+      const damaged = listed.filter((entry): entry is DamagedStartReceipt => 'document' in entry);
+      expect(damaged).toHaveLength(1);
+      expect(damaged[0]?.error).toBeInstanceOf(Error);
+      expect(damaged[0]).toMatchObject({ receiptId: older.receipt.id, bindingId: 'binding' });
+      expect(listed.filter(entry => !('document' in entry))).toMatchObject([
+        {
+          receiptId: newer.receipt.id,
+          bindingId: 'next',
+          status: 'pending',
+          intent: { bindingId: 'next' },
+        },
+      ]);
+    });
+    test('a binding that does not read is reported beside its readable sibling, which still prepares', async () => {
+      const input: SourceReceiptAcceptance = {
+        receipt: acceptance().receipt,
+        outcome: 'matched',
+        bindings: [binding, { ...binding, bindingId: 'sibling', hostId: 'other-host' }],
+      };
+      await store.acceptStartReceipt(input);
+      const id = input.receipt.id;
+      const before = await store.getStartReceipt(id);
+      await harness.damageStartBinding(id, 'sibling');
+
+      const read = await store.getStartReceipt(id);
+      expect(read?.bindings).toEqual(
+        before?.bindings.filter(entry => entry.bindingId !== 'sibling')
+      );
+      expect(read?.damagedBindings).toEqual([
+        { bindingId: 'sibling', error: expect.stringContaining(`'sibling' of receipt '${id}'`) },
+      ]);
+      expect(await store.listPendingStartBindings({ hostId: 'host' })).toMatchObject([
+        { receiptId: id, bindingId: 'binding', status: 'pending' },
+      ]);
+      const other = await store.listPendingStartBindings({ hostId: 'other-host' });
+      expect(other).toMatchObject([{ receiptId: id, bindingId: 'sibling' }]);
+      expect(other[0]).toHaveProperty('document');
+
+      const identity = { receiptId: id, bindingId: 'binding', ownerId: 'owner' };
+      expect(await store.claimStartBindingPreparation(identity)).toBe(true);
+      expect(
+        await store.completeStartBindingPreparation({ ...identity, launch: launch() })
+      ).toMatchObject({ status: 'admitted' });
+      // Writing the readable binding kept the damaged one as it was stored.
+      expect(await store.getStartReceipt(id)).toMatchObject({
+        bindings: [{ bindingId: 'binding', status: 'complete' }],
+        damagedBindings: [{ bindingId: 'sibling' }],
+      });
+    });
     test('preparation failure and reset require the exact current owner', async () => {
       const store = harness.store,
         input = acceptance();
@@ -424,23 +486,20 @@ export function describeStartReceiptConformance(getHarness: () => WorkflowStoreH
       expect(await store.resetStartBindingPreparation({ ...identity, ownerId: 'stale' })).toBe(
         false
       );
-      expect(
-        await store.failStartBindingPreparation({ ...identity, retryable: true, error: 'retry' })
-      ).toBe(true);
+      expect(await store.resetStartBindingPreparation(identity)).toBe(true);
       expect(await store.listPendingStartBindings({ hostId: 'host' })).toMatchObject([
-        { status: 'failed', error: 'retry' },
+        { status: 'pending' },
       ]);
       expect(await store.claimStartBindingPreparation({ ...identity, ownerId: 'next' })).toBe(true);
       expect(await store.resetStartBindingPreparation(identity)).toBe(false);
       expect(await store.resetStartBindingPreparation({ ...identity, ownerId: 'next' })).toBe(true);
       expect(await store.claimStartBindingPreparation(identity)).toBe(true);
       expect(
-        await store.failStartBindingPreparation({
-          ...identity,
-          retryable: false,
-          error: 'rejected',
-        })
-      ).toBe(true);
+        await store.failStartBindingPreparation({ ...identity, ownerId: 'stale', error: 'stale' })
+      ).toBe(false);
+      expect(await store.failStartBindingPreparation({ ...identity, error: 'rejected' })).toBe(
+        true
+      );
       expect(await store.listPendingStartBindings({ hostId: 'host' })).toEqual([]);
     });
     test("a binding's intent is replaced only by its preparing owner, and read back with its event inputs", async () => {
@@ -522,7 +581,34 @@ export function describeStartReceiptConformance(getHarness: () => WorkflowStoreH
         { status: 'complete', disposition: { status: 'queued', requestId: prepared.run.id } },
       ]);
     });
-    test("a retry's receipt names the receipt it retries, and a rejected preparation's typed refusal reads back", async () => {
+    test('a queued start whose binding does not read leaves the queue for preparation, which reports it', async () => {
+      const queue = async (deliveryId: string) => {
+        const { receipt } = acceptance();
+        const input = {
+          receipt: { ...receipt, deliveryId },
+          outcome: 'matched' as const,
+          bindings: [{ ...binding, capacity: 1 }] as [typeof binding],
+        };
+        await store.acceptStartReceipt(input);
+        const identity = { receiptId: receipt.id, bindingId: binding.bindingId };
+        const owner = { ...identity, ownerId: 'o' };
+        expect(await store.claimStartBindingPreparation(owner)).toBe(true);
+        const prepared = launch();
+        await store.completeStartBindingPreparation({ ...owner, launch: prepared });
+        return { ...identity, requestId: prepared.run.id };
+      };
+      await queue('holder');
+      const queued = await queue('queued');
+      await harness.damageStartBinding(queued.receiptId, queued.bindingId);
+      expect((await store.returnQueuedStartToPreparation(queued))?.run.id).toBe(queued.requestId);
+      expect(await store.returnQueuedStartToPreparation(queued)).toBeNull();
+      expect(await store.listQueuedResourceStartsForHost('host')).toEqual([]);
+      const { receiptId, bindingId } = queued;
+      expect(await store.listPendingStartBindings({ hostId: 'host' })).toMatchObject([
+        { receiptId, bindingId, document: expect.any(String) },
+      ]);
+    });
+    test("a retry's receipt names the receipt it retries, the refusal names its retry, and a rejected preparation's typed refusal reads back", async () => {
       const refused = acceptance();
       await store.acceptStartReceipt(refused);
       const identity = {
@@ -539,7 +625,6 @@ export function describeStartReceiptConformance(getHarness: () => WorkflowStoreH
       expect(
         await store.failStartBindingPreparation({
           ...identity,
-          retryable: false,
           error: 'launch_preparation_failed',
           refusal: 'file_setting_missing',
           fileSetting,
@@ -555,6 +640,31 @@ export function describeStartReceiptConformance(getHarness: () => WorkflowStoreH
       await store.acceptStartReceipt(retry);
       expect((await store.getStartReceipt(retry.receipt.id))?.retries).toBe(refused.receipt.id);
       expect((await store.getStartReceipt(refused.receipt.id))?.retries).toBeNull();
+      // The refused binding is offered through its retry, which nothing has retried yet.
+      expect((await store.getStartReceipt(refused.receipt.id))?.bindings).toMatchObject([
+        { bindingId: binding.bindingId, retriedBy: retry.receipt.id },
+      ]);
+      expect((await store.getStartReceipt(retry.receipt.id))?.bindings).toMatchObject([
+        { bindingId: binding.bindingId, retriedBy: null },
+      ]);
+    });
+    test("a fire's file is stored with its receipt, and a replay from another file keeps the first", async () => {
+      const source = (file: string) => ({ file, fix: `fix ${file}` });
+      const fired = acceptance();
+      fired.receipt.firedSource = source('/a.json');
+      await store.acceptStartReceipt(fired);
+      const replay = acceptance();
+      replay.receipt.firedSource = source('/b.json');
+      expect(await store.acceptStartReceipt(replay)).toEqual({
+        receiptId: fired.receipt.id,
+        replay: true,
+      });
+      const other = { ...acceptance(), receipt: { ...acceptance().receipt, deliveryId: null } };
+      await store.acceptStartReceipt(other);
+      expect((await store.getStartReceipt(fired.receipt.id))?.firedSource).toEqual(
+        source('/a.json')
+      );
+      expect((await store.getStartReceipt(other.receipt.id))?.firedSource).toBeNull();
     });
     test('a forge refusal is stored with the failure and read back on the receipt', async () => {
       const store = harness.store,
@@ -587,7 +697,6 @@ export function describeStartReceiptConformance(getHarness: () => WorkflowStoreH
         expect(
           await store.failStartBindingPreparation({
             ...identity,
-            retryable: false,
             error: 'launch_preparation_failed',
             ...(refusal ? { forgeRefusal: refusal } : {}),
           })

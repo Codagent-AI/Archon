@@ -58,6 +58,7 @@ describe('GET /api/runs/:runId/artifacts', () => {
       name: 'workspace',
       kind: 'repo',
       default_cwd: '/home/u/workspace',
+      storage_key: null,
     });
     const { app } = makeApp();
     const metadata = spyOn(fsPromises, 'stat').mockRejectedValueOnce(
@@ -119,6 +120,7 @@ describe('GET /api/runs/:runId/artifacts', () => {
       name: 'workspace',
       kind: 'repo',
       default_cwd: '/home/u/workspace',
+      storage_key: null,
     }));
     const { app } = makeApp();
     const response = await app.request(`/api/runs/${runId}/artifacts`);
@@ -142,6 +144,7 @@ describe('GET /api/runs/:runId/artifacts', () => {
       name: 'My Ops Folder',
       kind: 'folder',
       default_cwd: '/srv/ops',
+      storage_key: null,
     }));
     const { app } = makeApp();
     const response = await app.request(`/api/runs/${runId}/artifacts`);
@@ -170,6 +173,7 @@ describe('GET /api/runs/:runId/artifacts', () => {
       name: 'workspace',
       kind: 'repo',
       default_cwd: '/home/u/workspace',
+      storage_key: null,
     }));
     const { app } = makeApp();
     const response = await app.request(`/api/runs/${runId}/artifacts`);
@@ -201,6 +205,7 @@ describe('GET /api/runs/:runId/artifacts', () => {
       name: 'acme/renamed-since',
       kind: 'repo',
       default_cwd: '/repos/renamed',
+      storage_key: null,
     }));
     const { app } = makeApp();
     const response = await app.request(`/api/runs/${runId}/artifacts`);
@@ -223,6 +228,7 @@ describe('GET /api/runs/:runId/artifacts', () => {
       name: 'workspace',
       kind: 'repo',
       default_cwd: '/home/u/workspace',
+      storage_key: null,
     }));
     const { app } = makeApp();
     const response = await app.request(`http://localhost:3090/api/artifacts/${runId}/${name}`);
@@ -282,6 +288,7 @@ describe('GET /api/runs/:runId/artifacts', () => {
         name: 'workspace',
         kind: 'repo',
         default_cwd: '/home/u/workspace',
+        storage_key: null,
       }));
       const { app } = makeApp();
       const response = await app.request(`http://localhost:3090/api/artifacts/${id}/${path}`);
@@ -458,6 +465,7 @@ describe('GET /api/runs/:runId/artifacts', () => {
       name: 'workspace',
       kind: 'repo',
       default_cwd: '/home/u/workspace',
+      storage_key: null,
     }));
     const { app } = makeApp();
     return app.request(`${base}/api/artifacts/${runId}/page.html`, { headers });
@@ -511,6 +519,7 @@ describe('GET /api/runs/:runId/artifacts', () => {
       name: 'workspace',
       kind: 'repo',
       default_cwd: '/home/u/workspace',
+      storage_key: null,
     }));
     const { app } = makeApp();
     const response = await app.request(`http://localhost:3090/api/artifacts/${runId}/${name}`);
@@ -539,6 +548,7 @@ describe('GET /api/runs/:runId/artifacts', () => {
       name: 'workspace',
       kind: 'repo',
       default_cwd: '/home/u/workspace',
+      storage_key: null,
     }));
     const { app } = makeApp();
     const response = await app.request(`/api/artifacts/${runId}/${name}`);
@@ -572,6 +582,7 @@ describe('GET /api/runs/:runId/artifacts', () => {
       name: 'workspace',
       kind: 'repo',
       default_cwd: '/home/u/workspace',
+      storage_key: null,
     }));
 
     const { app } = makeApp();
@@ -631,6 +642,7 @@ describe('GET /api/runs/:runId/artifacts', () => {
         name,
         kind: 'repo',
         default_cwd: '/home/u/checkout',
+        storage_key: null,
       }));
       const { app } = makeApp();
       const response = await app.request('/api/runs/run-bad-name/artifacts');
@@ -683,6 +695,7 @@ describe('GET /api/artifacts/:runId/* storage-key resolution', () => {
       name: 'workspace',
       kind: 'repo',
       default_cwd: '/home/u/workspace',
+      storage_key: null,
     }));
     const { app } = makeApp();
     const read = spyOn(fsPromises, 'readFile').mockRejectedValueOnce(
@@ -782,6 +795,7 @@ describe('GET /api/artifacts/:runId/* storage-key resolution', () => {
       name: 'My Ops Folder',
       kind: 'folder',
       default_cwd: '/srv/ops',
+      storage_key: null,
     }));
     const { app } = makeApp();
     const response = await app.request(`/api/artifacts/${runId}/plan.md`);
@@ -804,6 +818,7 @@ describe('GET /api/artifacts/:runId/* storage-key resolution', () => {
       name: 'workspace',
       kind: 'repo',
       default_cwd: '/home/u/workspace',
+      storage_key: null,
     }));
     const { app } = makeApp();
     const response = await app.request(`/api/artifacts/${runId}/plan.txt`);
@@ -833,6 +848,7 @@ describe('GET /api/artifacts/:runId/* storage-key resolution', () => {
       name: 'workspace',
       kind: 'repo',
       default_cwd: '/home/u/workspace',
+      storage_key: null,
     }));
 
     const { app } = makeApp();
@@ -869,6 +885,7 @@ describe('GET /api/artifacts/:runId/* storage-key resolution', () => {
       name: 'acme/widgets',
       kind: 'repo',
       default_cwd: '/repos/widgets',
+      storage_key: null,
     }));
     const { app } = makeApp();
     const response = await app.request('/api/artifacts/run-serve-ok/plan.md');
@@ -897,6 +914,7 @@ describe('GET /api/artifacts/:runId/* storage-key resolution', () => {
       name: 'workspace',
       kind: 'repo',
       default_cwd: '/home/u/workspace',
+      storage_key: null,
     }));
     const { app } = makeApp();
     const escape = encodeURIComponent(`..\\${runId}-old\\plan.md`);
@@ -929,6 +947,7 @@ describe('GET /api/artifacts/:runId/* storage-key resolution', () => {
       name: 'workspace',
       kind: 'repo',
       default_cwd: '/home/u/workspace',
+      storage_key: null,
     }));
     const { app } = makeApp();
     const response = await app.request(`/api/artifacts/${pointer.run_id}/${pointer.path}`);
@@ -959,6 +978,7 @@ describe('GET /api/artifacts/:runId/* storage-key resolution', () => {
         name: 'workspace',
         kind: 'repo',
         default_cwd: '/home/u/workspace',
+        storage_key: null,
       }));
 
       const { app } = makeApp();
@@ -990,6 +1010,7 @@ describe('GET /api/artifacts/:runId/* storage-key resolution', () => {
         name: 'workspace',
         kind: 'repo',
         default_cwd: '/home/u/workspace',
+        storage_key: null,
       }));
 
       const { app } = makeApp();
@@ -1020,6 +1041,7 @@ describe('GET /api/artifacts/:runId/* storage-key resolution', () => {
         name: 'workspace',
         kind: 'repo',
         default_cwd: '/home/u/workspace',
+        storage_key: null,
       }));
 
       const { app } = makeApp();

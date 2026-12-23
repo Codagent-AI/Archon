@@ -58,7 +58,8 @@ import {
 rootLogger.level = 'trace';
 
 const { startPlatformAdapters } = await import('./platform-adapters');
-const { createProjectForgeReader, projectCredentialEnv } = await import('./services/project-forge');
+const { createProjectForgeReader } = await import('./services/project-forge');
+const { projectCredentialEnv } = await import('@archon/adapters/project-forge-access');
 const { createGitCredentialHandler } = await import(
   '@archon/core/github-auth/git-credential-source'
 );
@@ -67,7 +68,6 @@ const { GitHubAdapter } = await import('@archon/adapters');
 const { handleGithubOperation } = await import('@archon/adapters/forge/github/operations');
 const { ConversationLockManager, createGitHubAppAuthProvider, initializeWorkflowGitHubAppAuth } =
   await import('@archon/core');
-const { buildIsolationHints } = await import('@archon/adapters/forge/github/webhook-intake');
 const { registerGitHubAppAuthProvider } = await import('@archon/core/workflows/store-adapter');
 const clone = await import('@archon/core/handlers/clone');
 const { installCredentialHelper, installCredentialHelperScript } = await import(
@@ -108,16 +108,6 @@ const fake = {
 function fakeGitHub(request: Request): Response {
   const url = new URL(request.url);
   const path = url.pathname;
-  if (path === '/api/graphql') {
-    if (fake.api === 'refuse') {
-      return Response.json({ message: 'Resource not accessible by integration' }, { status: 403 });
-    }
-    return Response.json({
-      data: {
-        repository: { pullRequest: { closingIssuesReferences: { nodes: [{ number: 7 }] } } },
-      },
-    });
-  }
   if (path.startsWith('/api/v3/')) {
     const api = path.slice('/api/v3'.length);
     if (/^\/repos\/[^/]+\/[^/]+\/installation$/.test(api)) return Response.json({ id: 1 });
@@ -440,6 +430,7 @@ function cloneStore(): Parameters<typeof clone.cloneRepository>[0] {
       name: input.name,
       repository_url: input.repository_url ?? null,
       default_cwd: input.default_cwd,
+      storage_key: null,
       default_branch: input.default_branch ?? null,
       ai_assistant_type: 'claude',
       commands: {},
@@ -509,6 +500,7 @@ function widgetCodebase() {
     name: 'acme/widget',
     repository_url: `${webUrl}/acme/widget.git`,
     default_cwd: join(process.env.ARCHON_HOME ?? '', 'widget'),
+    storage_key: null,
   };
 }
 
@@ -681,7 +673,7 @@ const PATHS: TokenPath[] = [
               'acme',
               'widget',
               'main',
-              { name: 'acme/widget', default_cwd: target },
+              { name: 'acme/widget', default_cwd: target, storage_key: null },
               false
             );
             if (mode === 'ok') await ready;
@@ -791,29 +783,6 @@ const PATHS: TokenPath[] = [
           must(!response.ok, 'the operation to fail');
         },
       },
-      ...Object.fromEntries(
-        (['ok', 'refuse'] as const).map(mode => [
-          `GraphQL linked issues ${mode === 'ok' ? 'read' : 'refused'}`,
-          {
-            forms: ALL_FORMS,
-            run: async (token: string, form: GitHubTokenForm, captured: CapturedOutput) => {
-              supply(form, token);
-              fake.api = mode;
-              // The webhook's lookup, through the adapter's own client for the repository.
-              const hints = await buildIsolationHints(
-                adapter(form, token)['callApi'],
-                { owner: 'acme', repo: 'widget', number: 1 },
-                true
-              );
-              captured.record(JSON.stringify(hints));
-              must(
-                (hints.linkedIssues?.[0] === 7) === (mode === 'ok'),
-                mode === 'ok' ? 'the linked issue' : 'no linked issues'
-              );
-            },
-          },
-        ])
-      ),
     },
   },
   {

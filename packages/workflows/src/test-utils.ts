@@ -3,6 +3,7 @@
  * Use these instead of inline fixture objects — schema changes update one file.
  */
 import { workflowDefinitionSchema } from './schemas/workflow';
+import type { DagNode } from './schemas/dag-node';
 import type {
   DeclaredWorkflowConfig,
   ResolvedWorkflow,
@@ -20,16 +21,6 @@ import type { IncludeCommandContent } from './compiled-command';
 import { includeCommandContent } from './workflow-discovery/command-scan';
 import type { RunModelStart } from './dag/capability-preflight';
 import type { ResolvedAiProfile } from './model-validation';
-
-/** Expands fixture workflows with the engine's include expander. */
-export function expandTestWorkflowIncludes(
-  definitions: Parameters<typeof expandWorkflowIncludes>[0],
-  commandContents?: Parameters<typeof expandWorkflowIncludes>[1],
-  loadErrors?: Parameters<typeof expandWorkflowIncludes>[2],
-  namedScripts?: Parameters<typeof expandWorkflowIncludes>[3]
-): ReturnType<typeof expandWorkflowIncludes> {
-  return expandWorkflowIncludes(definitions, commandContents, loadErrors, namedScripts);
-}
 
 const DEFAULT_NODE = { id: 'default', command: 'test-command' };
 
@@ -57,6 +48,21 @@ export function makeTestResolvedWorkflow(overrides: TestWorkflowOverrides): Reso
 }
 
 /**
+ * One node as execution reads it, from its authored fields. It is resolved inside a loop
+ * body, which is checked for includes but not planned, so it may depend on a node that is
+ * not given.
+ */
+export function makeTestResolvedNode(authored: unknown): DagNode {
+  const loop_group = { max_iterations: 1, until_bash: 'true', nodes: [authored] };
+  const [group] = makeTestResolvedWorkflow({
+    name: 'fixture',
+    nodes: [{ id: 'group', loop_group }],
+  }).nodes;
+  if (group?.kind !== 'loop_group') throw new Error('Expected the enclosing group');
+  return group.loop_group.nodes[0];
+}
+
+/**
  * Wrap a WorkflowDefinition as a WorkflowWithSource entry for test mocks.
  *
  * Runs the real expander, so the entry has the shape discovery actually produces: the
@@ -71,7 +77,7 @@ export function makeTestWorkflowWithSource(
   parseWarnings?: readonly string[]
 ): WorkflowWithSource {
   const raw = makeTestWorkflow(overrides);
-  const { workflows, errors } = expandTestWorkflowIncludes(new Map([[raw.name, raw]]));
+  const { workflows, errors } = expandWorkflowIncludes(new Map([[raw.name, raw]]));
   const workflow = workflows.get(raw.name);
   if (workflow === undefined) {
     throw new Error(`makeTestWorkflowWithSource: expansion failed: ${JSON.stringify(errors)}`);
@@ -101,7 +107,7 @@ export function makeTestComposedWorkflow(
   defs: readonly WorkflowDefinition[],
   name: string
 ): ResolvedWorkflow {
-  const { workflows, errors } = expandTestWorkflowIncludes(new Map(defs.map(d => [d.name, d])));
+  const { workflows, errors } = expandWorkflowIncludes(new Map(defs.map(d => [d.name, d])));
   if (errors.length > 0) {
     throw new Error(`makeTestComposedWorkflow: expansion failed: ${JSON.stringify(errors)}`);
   }
@@ -318,6 +324,7 @@ export function runStart(
       providerOrigin: 'workflow',
       model: undefined,
       preset: undefined,
+      presetRef: undefined,
       tier: undefined,
       effort: undefined,
     },
@@ -333,3 +340,9 @@ export {
   printedAnswers,
   type PausedRunFixture,
 } from './pause-answer-fixtures';
+
+/** The holds an install with no run hold reports, for a fake of a store that releases a run's files. */
+export const NO_RUN_HOLDS: Pick<IWorkflowStore, 'listHolds' | 'getRunAncestry'> = {
+  listHolds: async () => ({ holds: [], allows: [] }),
+  getRunAncestry: async () => [],
+};

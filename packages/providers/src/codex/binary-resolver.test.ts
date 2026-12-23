@@ -8,8 +8,8 @@ import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-import { describe, test, expect, mock, beforeEach, afterAll, spyOn } from 'bun:test';
-import { removeTempTree } from '@archon/paths/test-utils';
+import { describe, test, expect, mock, beforeEach, afterAll, afterEach, spyOn } from 'bun:test';
+import { trackTempRoots } from '@archon/paths/test-utils';
 import { createMockLogger } from '../test/mocks/logger';
 import { ClassifiedProviderError } from '../shared/failure';
 
@@ -54,6 +54,8 @@ async function rejectionMessage(promise: Promise<unknown>): Promise<string> {
 describe('resolveCodexBinaryPath (binary mode)', () => {
   const originalEnv = process.env.CODEX_BIN_PATH;
   const originalHome = process.env.ARCHON_HOME;
+  const originalPath = process.env.PATH;
+  const trackTempRoot = trackTempRoots();
   let pathKindSpy: ReturnType<typeof spyOn> | undefined;
 
   beforeEach(() => {
@@ -62,6 +64,12 @@ describe('resolveCodexBinaryPath (binary mode)', () => {
     process.env.ARCHON_INSTALL_HOME = '';
     pathKindSpy?.mockRestore();
     pathKindSpy = undefined;
+  });
+
+  afterEach(() => {
+    // Unset stays distinct from set: assigning undefined would store the string "undefined".
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
   });
 
   afterAll(() => {
@@ -129,7 +137,7 @@ describe('resolveCodexBinaryPath (binary mode)', () => {
   const autodetected = [
     `${homedir()}/.npm-global/bin/codex`,
     '/usr/local/bin/codex',
-    // The standalone installer's link.
+    // Codex's standalone installer links the binary here.
     join(homedir(), '.local', 'bin', 'codex'),
     // Only probed on darwin-arm64.
     ...(process.platform === 'darwin' && process.arch === 'arm64'
@@ -142,31 +150,6 @@ describe('resolveCodexBinaryPath (binary mode)', () => {
     );
     expect(await resolver.resolveCodexBinaryWithSource()).toEqual({ path, source: 'autodetect' });
   });
-
-  test.skipIf(process.platform === 'win32')(
-    'finds codex on PATH when no install path has it',
-    async () => {
-      const dir = mkdtempSync(join(tmpdir(), 'codex-path-'));
-      const expected = join(dir, 'codex');
-      writeFileSync(expected, '#!/bin/sh\n');
-      chmodSync(expected, 0o755);
-      const originalPath = process.env.PATH;
-      process.env.PATH = dir;
-      pathKindSpy = spyOn(resolver, 'pathKind').mockImplementation((path: string) =>
-        path === expected ? 'file' : 'missing'
-      );
-
-      try {
-        expect(await resolver.resolveCodexBinaryWithSource()).toEqual({
-          path: expected,
-          source: 'path',
-        });
-      } finally {
-        process.env.PATH = originalPath;
-        await removeTempTree(dir);
-      }
-    }
-  );
 
   test('the vendor directory wins over autodetect', async () => {
     pathKindSpy = spyOn(resolver, 'pathKind').mockImplementation((path: string) =>
@@ -207,4 +190,106 @@ describe('resolveCodexBinaryPath (binary mode)', () => {
 
     await expect(resolver.resolveCodexBinaryPath()).rejects.toThrow('Codex CLI binary not found');
   });
+
+  // An operator who installed Codex with an npm prefix the probes do not list, or put a
+  // release binary on PATH themselves, has it on PATH only. These tests put a real file on
+  // a temp PATH and make every fixed path miss, whatever this machine has installed there.
+  /** A temp PATH directory holding an executable `codex`; PATH holds nothing else. */
+  function codexOnPath(): string {
+    const dir = trackTempRoot(mkdtempSync(join(tmpdir(), 'archon-codex-path-')));
+    const binary = join(dir, CODEX_BINARY_NAME);
+    writeFileSync(binary, '#!/bin/sh\n');
+    chmodSync(binary, 0o755);
+    process.env.PATH = dir;
+    return binary;
+  }
+
+  /** pathKind reporting a file for exactly `files`, so the machine's own installs never match. */
+  function onlyFiles(...files: string[]): void {
+    pathKindSpy = spyOn(resolver, 'pathKind').mockImplementation((path: string) =>
+      files.includes(path) ? 'file' : 'missing'
+    );
+  }
+
+  test('finds codex on PATH when nothing is pinned and no fixed path has it', async () => {
+    const binary = codexOnPath();
+    onlyFiles(binary);
+
+    expect(await resolver.resolveCodexBinaryWithSource()).toEqual({
+      path: binary,
+      source: 'path',
+    });
+  });
+
+  test('an autodetect path wins over PATH', async () => {
+    const binary = codexOnPath();
+    onlyFiles(binary, FIRST_AUTODETECT_PATH);
+
+    expect(await resolver.resolveCodexBinaryWithSource()).toEqual({
+      path: FIRST_AUTODETECT_PATH,
+      source: 'autodetect',
+    });
+  });
+
+  // The POSIX probes; Windows probes the npm folders instead.
+  test.skipIf(process.platform === 'win32')(
+    'an existing fixed install path wins over ~/.local/bin/codex',
+    async () => {
+      const localBin = join(homedir(), '.local', 'bin', 'codex');
+      const fixed = '/usr/local/bin/codex';
+      onlyFiles(localBin, fixed);
+
+      expect(await resolver.resolveCodexBinaryWithSource()).toEqual({
+        path: fixed,
+        source: 'autodetect',
+      });
+    }
+  );
+
+  test('the vendor binary wins over PATH', async () => {
+    const binary = codexOnPath();
+    onlyFiles(binary, VENDOR_BINARY_PATH);
+
+    expect(await resolver.resolveCodexBinaryWithSource()).toEqual({
+      path: VENDOR_BINARY_PATH,
+      source: 'vendor',
+    });
+  });
+
+  test('a valid CODEX_BIN_PATH pin wins over PATH', async () => {
+    const binary = codexOnPath();
+    const pinned = '/pinned/env/codex';
+    process.env.CODEX_BIN_PATH = pinned;
+    onlyFiles(binary, pinned);
+
+    expect(await resolver.resolveCodexBinaryWithSource()).toEqual({
+      path: pinned,
+      source: 'env',
+    });
+  });
+
+  test('a valid config pin wins over PATH', async () => {
+    const binary = codexOnPath();
+    const pinned = '/pinned/config/codex';
+    onlyFiles(binary, pinned);
+
+    expect(await resolver.resolveCodexBinaryWithSource(pinned)).toEqual({
+      path: pinned,
+      source: 'config',
+    });
+  });
+
+  test.each(['missing', 'directory'] as const)(
+    'a PATH hit that pathKind classifies as %s is not used',
+    async kind => {
+      const binary = codexOnPath();
+      pathKindSpy = spyOn(resolver, 'pathKind').mockImplementation((path: string) =>
+        path === binary ? kind : 'missing'
+      );
+
+      await expect(resolver.resolveCodexBinaryWithSource()).rejects.toBeInstanceOf(
+        ClassifiedProviderError
+      );
+    }
+  );
 });

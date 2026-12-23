@@ -108,7 +108,9 @@ export function makeStore(overrides: Partial<IWorkflowStore> = {}): IWorkflowSto
       throw new Error('Unsupported state documents');
     },
     pruneStateRevisions: async () => ({ count: 0 }),
+    countPrunableStateRevisions: async () => ({ count: 0 }),
     findChildRuns: async () => [],
+    listHolds: async () => ({ holds: [], allows: [] }),
     getRunAncestry: async () => [],
     createWorkflowRun: async () => makeRun(),
     listCheckoutPaths: async () => [],

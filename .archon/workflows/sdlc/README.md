@@ -254,15 +254,17 @@ queue reads the install's settings again.
 
 ### 8. Run each queue once by hand
 
-Every command here starts a run that writes to the tracker, so ask before each. Run
-them from the clone. Replace `42` with an issue a maintainer wrote; its body should
-state the problem, why it matters, the desired outcome, the invariants and acceptance.
+Every command here starts a run that writes to the tracker, so ask before each. A run
+starts in a registered project: if the clone is not one yet, `archon project add --path .`
+registers it, and `archon project list` shows the name to pass as `--project` (`my-repo`
+below). Replace `42` with an issue a maintainer wrote; its body should state the
+problem, why it matters, the desired outcome, the invariants and acceptance.
 
-Start each run with `--detach`, which returns at once and prints the run's id, then
-wait for it:
+Start each run with `--no-follow`, which returns once the start is admitted or queued
+and prints the run's id, then wait for it:
 
 ```bash
-archon workflow run archon-intake --input number=42 --detach
+archon workflow run --workflow archon-intake --project my-repo --input number=42 --no-follow
 archon workflow wait <run-id> --json
 ```
 
@@ -284,7 +286,7 @@ or `parked`), and `value.facts.merge.status` is the merge queue's (`waiting`, `a
 its status and its artifacts, not the stage's decision.
 
 ```bash
-archon workflow run archon-build-queue --input number=42 --item issue-42 --detach
+archon workflow run --workflow archon-build-queue --project my-repo --input number=42 --item issue-42 --no-follow
 archon workflow wait <run-id> --json
 archon state get work/42
 ```
@@ -296,11 +298,11 @@ its review from the review the earlier round published, not from the start.
 `archon-build-pick` starts a build for every waiting issue, or for the work you describe
 in words. It starts each build through the build-queue binding file (see step 10, "Let it
 run on its own"), so it needs that file's path:
-`archon workflow run archon-build-pick --input build_queue_binding=<file> "build the retry fix"`.
+`archon workflow run --workflow archon-build-pick --project my-repo --input build_queue_binding=<file> --message "build the retry fix"`.
 
 ```bash
-archon workflow run archon-merge-queue --item issue-42 --detach
-archon workflow run archon-discoveries --detach
+archon workflow run --workflow archon-merge-queue --project my-repo --item issue-42 --no-follow
+archon workflow run --workflow archon-discoveries --project my-repo --no-follow
 ```
 
 The merge stage decides the issue's pull request, the one the build queue finished: it
@@ -310,7 +312,7 @@ discoveries drain files, tracks or drops what runs noticed outside their task. A
 merge, the clone's default branch is behind the remote: `git pull` brings the merged
 work.
 
-The queues work on the repository the clone's `origin` (or its only remote) names. When
+The queues work on the repository the project checkout's `origin` (or its only remote) names. When
 `origin` is a fork, add `--input repo_host=<host> --input repo_path=<owner>/<repo>`.
 
 The stages also run alone, without the queues: `archon-ship` takes an issue or request
@@ -320,7 +322,7 @@ take one that ended not ready further, start it again in the same worktree with 
 item and your note:
 
 ```bash
-archon workflow run archon-deliver --adopt <run-id> "#42: the flaky test is out of scope; skip it"
+archon workflow run --workflow archon-deliver --project my-repo --adopt <run-id> --message "#42: the flaky test is out of scope; skip it"
 ```
 
 ### 9. Answer what the pack asks
@@ -401,7 +403,7 @@ archon pack bindings sdlc \
 
 `--repo` is `<host>/<owner>/<name>` from `git remote get-url origin`. The command
 defaults the rest on this machine and prints each value it chose: `--host` is the
-server's `ARCHON_TRIGGER_HOST`, else the machine's host name; `--run-as` is the user
+install's trigger host (`archon trigger whoami` prints it as `triggerHost`); `--run-as` is the user
 `archon trigger whoami` reports; `--cwd` is the checkout you run it in, when one of its
 remotes is `--repo`; `--out` is `~/.archon/bindings/<owner>/<name>`, outside the
 checkout. Pass a flag to choose otherwise: `--host` to keep the host an earlier binding
@@ -411,12 +413,12 @@ not. The command writes one file per binding and prints what registers each. Wit
 `--force`. A binding whose input names another binding's file needs that binding in
 `--only` too, or its file already in `--out`.
 
-With `--apply` (and no `--only`), one command also registers the pack's run-ended and
-asks-settled files, removes the files of bindings the pack dropped, and reschedules or
+With `--apply` (and no `--only`), one command also registers the pack's run-ended,
+asks-settled and fire-only files, removes the files of bindings the pack dropped, and reschedules or
 unschedules its installed timers; `--schedule` also installs the timers it added, and
 `--dry-run` prints the plan without changing anything. Run it again after every pack
-update. It cannot edit the GitHub source plugin's config, so it names a dropped event
-binding for you to delete. See
+update. It does not register event bindings: add each with `archon event add <file>`, and
+remove each dropped one it names with `archon event remove`. See
 [Apply a pack's bindings](https://archon.diy/reference/cli/#apply-a-packs-bindings).
 
 Registering a file starts runs, so ask first:
@@ -434,14 +436,16 @@ Registering a file starts runs, so ask first:
   Scheduler. If a queue is already scheduled another way, remove that schedule first.
 - **An event binding**'s file holds, under `binding`, one entry for the GitHub source
   plugin's `bindings` array on a running server with a webhook; copy that entry, not the
-  whole file. See
+  whole file. A delivery only says what to read, so the source's entry also needs
+  `"observe": { "everySeconds": 180 }`, without which the server does not start, and the
+  server needs a GitHub credential for its reads. See
   [Configure GitHub event starts](https://archon.diy/guides/workflow-triggers/#configure-github-event-starts).
   Until then, run intake by hand for each new issue. The merge stage's check
   binding needs the webhook subscribed to check runs and commit statuses; without them a
-  pull request whose checks were running is read again only once its wait is an hour old
-  and the next `merge-pick` pass starts it. An install with no webhook can
-  [observe the waits instead](https://archon.diy/guides/workflow-triggers/#without-a-webhook)
-  from `archon workflow wake --watch`.
+  pull request whose checks were running is read again only on the source's next poll. An
+  install with no webhook leaves out `webhookSecretEnv` and
+  [polls instead](https://archon.diy/guides/workflow-triggers/#without-a-webhook), with the
+  same `observe`, from `archon workflow wake --watch`.
 - **A run-ended or asks-settled binding** is a whole file: `archon trigger add <file>`
   (or `pack bindings --apply`) registers it, `archon trigger remove <binding-id>` turns
   it off, and `archon trigger check` lists the registered ones with any problem.
@@ -533,7 +537,7 @@ A guard here must protect an action the node it lives in takes.
 - verifies the effect of something this node just did: exit 0 is not proof, and a
   forge can accept a write and silently not apply it; or
 - refuses to proceed on a question it asked and could not get an answer to, where
-  guessing is irreversible. `archon complete` blocking a branch delete it could not
+  guessing is irreversible. `archon isolation complete` blocking a branch delete it could not
   prove safe is the shape.
 
 **Cut** a guard when it re-asserts an invariant something else already established.

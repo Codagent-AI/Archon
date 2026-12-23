@@ -90,7 +90,6 @@ export function describeSqlRunFailureConformance(makeHarness: () => Promise<Harn
       pausedAt: expect.any(String),
       failedIn: { runId: failed, workflow: 'inspect' },
       failed: { error: 'the provider refused the request' },
-      checkout: '/conformance',
     });
     expect(await readAttentionQueueItemByRef(deps.queue, ref)).toEqual({ kind: 'found', item });
     expect(
@@ -170,6 +169,7 @@ export function describeSqlRunFailureConformance(makeHarness: () => Promise<Harn
       reason: 'Not needed.',
       via: 'cli',
       by: { declared: 'maintainer' },
+      byProof: 'declared',
       fromRun: null,
     });
     expect(await failures(harness)).toEqual([]);
@@ -214,6 +214,7 @@ export function describeSqlRunFailureConformance(makeHarness: () => Promise<Harn
         reason: 'Not needed.',
         via: 'cli',
         by: { declared: 'maintainer' },
+        byProof: 'declared',
         fromRun: null,
       });
       const failedByRef = async () =>
@@ -278,6 +279,21 @@ export function describeSqlRunFailureConformance(makeHarness: () => Promise<Harn
       expect(await failedByRef()).toEqual({ [`run-failed:${onEnded}`]: masked });
     }
   );
+
+  withHarness('a start refused in preflight is listed with its own message', async harness => {
+    const id = await createOffItem(harness, 'inspect');
+    const refusal = "Credential preflight failed for provider 'codex': not logged in";
+    await harness.store.failWorkflowRun(id, refusal, {
+      pendingOnly: true,
+      exitReason: 'launch_failed',
+      preflightRefusal: true,
+    });
+    const [item] = await listed(harness);
+    if (item?.kind !== 'run_failed') throw new Error('Expected the refused run as run_failed');
+    expect(item.failed).toEqual({ error: refusal });
+    // The lines the console's card and `workflow attention` print.
+    expect(runFailedLines(item).join('\n')).toContain(refusal);
+  });
 
   withHarness('an abandoned launch failure on an item is its cancelled stop', async harness => {
     const { store } = harness;
@@ -370,9 +386,13 @@ export function describeSqlRunFailureConformance(makeHarness: () => Promise<Harn
         const failed = await observe(harness);
         const ref = `run-failed:${failed}`;
         await until(() => about(ref).length > 0);
-        // Quiet ticks name the shown run, so none of them reads the entry as closed.
+        // A read after an unrelated write names the shown run, so it does not read the entry
+        // as closed.
         const seen = reads.length;
-        await until(() => reads.length >= seen + 3);
+        await harness.db.query(
+          "INSERT INTO remote_agent_attention_claims (ref, by_declared, lease_ends_at) VALUES ('ask:unrelated', 'a', '2099-01-01T00:00:00.000Z')"
+        );
+        await until(() => reads.length >= seen + 1);
         expect(reads.at(-1)).toEqual({ shown: [failed], changed: [] });
         expect(about(ref)).toEqual(['attention']);
         await createOnItem(harness, 'inspect', 'pr-7', true);
@@ -393,7 +413,6 @@ export function describeSqlRunFailureConformance(makeHarness: () => Promise<Harn
       ref: `run-failed:${failed}`,
       failedIn: { runId: failed, workflow: 'nightly' },
       failed: { error: 'the provider refused the request' },
-      checkout: '/conformance',
     });
     expect(item).not.toHaveProperty('item');
     // A child's failure is its parent's to tell.

@@ -17,6 +17,12 @@ import { registerRunAttentionRoutes } from '../routes/api.run-attention';
 const app = new OpenAPIHono();
 const operations = createSqlWorkflowOperations();
 const queue = attentionQueueSource(createWorkflowStore(), createWorkflowHostStore().isolation);
-registerRunAttentionRoutes(app, { queue, operations });
+registerRunAttentionRoutes(app, {
+  queue,
+  operations,
+  answer: () => {
+    throw new Error('this fixture only lists');
+  },
+});
 const body = (await (await app.request('/api/runs/attention')).json()) as { items: unknown[] };
 console.log(JSON.stringify(body.items));

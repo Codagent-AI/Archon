@@ -1,5 +1,4 @@
 import { expect, setDefaultTimeout } from 'bun:test';
-import { Database } from 'bun:sqlite';
 import {
   existsSync,
   mkdirSync,
@@ -10,11 +9,14 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { registerLocalProject } from '@archon/core/handlers/register-local-project';
+import { OPERATOR_START_SOURCE_ACTOR } from '@archon/workflows/schemas/resource-start';
 import type { createWorkflowStore as WorkflowStoreFactory } from '@archon/core/workflows/store-adapter';
 import type { CommandOutput } from './command';
 import { type CliRoute, route, runRoute } from './cli-route';
-import { captureCommand } from './command';
+import { captureCommand, captureWorkflowCommand } from './command';
 import { settle } from './in-process-executor';
+import { archonDbPath, readArchonDb } from './archon-db';
 
 // Every spec that imports this fixture runs its CLI commands in process, several runs per
 // test. That takes a few seconds on macOS and four to six times longer on Windows, past the
@@ -132,12 +134,20 @@ ${readOnly ? 'mutates_checkout: false\n' : ''}nodes:
       ${then}
 `;
 
+/** The name the fixture registers its repository under. */
+export const PROJECT = 'handoff';
+
 export interface Fixture {
   root: string;
   repo: string;
   home: string;
   git: (...args: string[]) => string;
   cli: (cliRoute: CliRoute, args: string[]) => Promise<CommandOutput>;
+  /**
+   * `workflow run --workflow <workflow> --project <the repo> --no-follow <flags>`: records the
+   * start and hands it off; `settle` runs it.
+   */
+  run: (workflow: string, ...flags: string[]) => Promise<CommandOutput>;
   /** Run every start handed off so far, and the starts their ends hand off. */
   settle: () => Promise<void>;
   /** Act on the home as another surface does; the database closes after `act`. */
@@ -207,19 +217,30 @@ export async function makeFixture(
     ARCHON_USER_ID: 'checkout-handoff',
   };
   const cli = (cliRoute: CliRoute, args: string[]) => runRoute(env, repo, cliRoute, args);
+  // `workflow run` starts only in a registered project.
+  const added = await captureWorkflowCommand(
+    home,
+    async host => {
+      const registered = await registerLocalProject(host.records.codebases, {
+        path: repo,
+        name: PROJECT,
+      });
+      if (registered.status !== 'registered') throw new Error('project add refused');
+    },
+    env
+  );
+  if (added.status !== 0) throw new Error(added.output);
+  const run = (workflow: string, ...flags: string[]) =>
+    cli(route.run, [
+      ...['workflow', 'run', '--workflow', workflow, '--project', PROJECT, '--no-follow'],
+      ...flags,
+    ]);
   const whoami = await cli(route.trigger, ['trigger', 'whoami']);
   if (whoami.exitCode !== 0) throw new Error(whoami.stderr);
   const { runAsUserId } = JSON.parse(whoami.stdout) as { runAsUserId: string };
   const rows = <T>(sql: string): T[] => {
-    const path = join(home, 'archon.db');
-    if (!existsSync(path)) return [];
-    const database = new Database(path, { readonly: true });
-    try {
-      database.run('PRAGMA busy_timeout = 5000');
-      return database.query<T, []>(sql).all();
-    } finally {
-      database.close();
-    }
+    if (!existsSync(archonDbPath(home))) return [];
+    return readArchonDb(home, database => database.query<T, []>(sql).all());
   };
   const bindFile = (name: string, stage: string, on: Record<string, unknown>): void => {
     mkdirSync(join(home, 'triggers'), { recursive: true });
@@ -263,6 +284,7 @@ export async function makeFixture(
     home,
     git,
     cli,
+    run,
     // A start that fails is a case these tests read, so no exit code is asserted here.
     settle: async () => {
       await settle(env, repo);
@@ -311,15 +333,29 @@ export const metadata = (run: RunRow | undefined): Record<string, unknown> =>
   JSON.parse(run?.metadata ?? '{}') as Record<string, unknown>;
 
 export async function startBuild(fixture: Fixture): Promise<void> {
-  const started = await fixture.cli(route.run, ['workflow', 'run', 'build', '--item', 'issue-1']);
+  const started = await fixture.run('build', '--item', 'issue-1');
   if (started.exitCode !== 0) throw new Error(started.stderr || started.stdout);
+}
+
+export interface Receipt {
+  sourceInstanceId: string;
+  outcome: string;
+  reason: string | null;
+}
+
+/** `trigger list`'s receipts, newest first, without the ones `workflow run` wrote. */
+export async function boundReceipts(fixture: Fixture): Promise<Receipt[]> {
+  const listed = await fixture.cli(route.trigger, ['trigger', 'list']);
+  return (JSON.parse(listed.stdout) as Receipt[]).filter(
+    receipt => receipt.sourceInstanceId !== OPERATOR_START_SOURCE_ACTOR
+  );
 }
 
 /** Answer the one open ask with its recommendation; returns what the answer printed. */
 export async function answerTheAsk(fixture: Fixture): Promise<string> {
   const listed = await fixture.cli(route.attention, ['workflow', 'attention', '--all', '--json']);
   const ask = (JSON.parse(listed.stdout) as { items: { kind: string; ref: string }[] }).items.find(
-    item => item.kind === 'attention'
+    item => item.kind === 'ask'
   );
   if (ask === undefined) throw new Error(`No open ask: ${listed.stdout}`);
   const answered = await fixture.cli(route.answer, [
@@ -330,13 +366,7 @@ export async function answerTheAsk(fixture: Fixture): Promise<string> {
 }
 
 export async function startAskBuild(fixture: Fixture): Promise<RunRow> {
-  const started = await fixture.cli(route.run, [
-    'workflow',
-    'run',
-    'ask-build',
-    '--item',
-    'issue-1',
-  ]);
+  const started = await fixture.run('ask-build', '--item', 'issue-1');
   if (started.exitCode !== 0) throw new Error(started.stderr || started.stdout);
   const [asking] = await settledRuns(fixture, 1);
   if (asking === undefined) throw new Error('No asking run');
@@ -474,6 +504,7 @@ export async function answerElsewhere(fixture: Fixture): Promise<void> {
     const deps = {
       queue: attentionQueueSource(createWorkflowStore(), {
         findLatestByCodebaseAndWorkingPath: async () => null,
+        listActive: async () => [],
       }),
       operations: {
         answerWorkflow: notUsed,

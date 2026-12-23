@@ -1,9 +1,10 @@
 import type {
+  AuthoredDagNode,
   AgentNode,
   ComposeFanOutNode,
   DagNode,
   ExecNode,
-  LoopGroupNode,
+  AuthoredLoopGroupNode,
   LoopNode,
   WaitNode,
   WorkflowNode,
@@ -124,7 +125,7 @@ export const SLOT_SPEC = {
 } satisfies Record<TemplateSlotName, SlotDefinition>;
 
 export interface TemplateSlot {
-  owner: DagNode;
+  owner: AuthoredDagNode;
   name: TemplateSlotName;
   path: string;
   surface: TemplateSurface;
@@ -133,7 +134,7 @@ export interface TemplateSlot {
 }
 
 export interface TemplateBinding {
-  owner: DagNode;
+  owner: AuthoredDagNode;
   name: string;
   path: string;
   value: unknown;
@@ -172,7 +173,12 @@ interface SlotEmitter {
   directive(path: string, directive: BindingDirective): void;
 }
 
-function walk(node: DagNode, callbacks: WalkCallbacks, prefix = '', recursive = true): void {
+function walk(
+  node: AuthoredDagNode,
+  callbacks: WalkCallbacks,
+  prefix = '',
+  recursive = true
+): void {
   const emit = slotEmitter(node, callbacks, prefix);
   walkSharedSlots(node, emit);
   if (isAgentNode(node)) walkAgent(node, emit);
@@ -188,7 +194,7 @@ function walk(node: DagNode, callbacks: WalkCallbacks, prefix = '', recursive = 
   walkComposedInputs(node, emit);
 }
 
-function slotEmitter(node: DagNode, callbacks: WalkCallbacks, prefix: string): SlotEmitter {
+function slotEmitter(node: AuthoredDagNode, callbacks: WalkCallbacks, prefix: string): SlotEmitter {
   const slot: SlotEmitter['slot'] = (name, path, value, replace) => {
     callbacks.slot(
       {
@@ -241,7 +247,7 @@ function slotEmitter(node: DagNode, callbacks: WalkCallbacks, prefix: string): S
 }
 
 /** Slots every node kind can carry. */
-function walkSharedSlots(node: DagNode, emit: SlotEmitter): void {
+function walkSharedSlots(node: AuthoredDagNode, emit: SlotEmitter): void {
   if (node.when !== undefined) emit.slot('when', 'when', node.when, value => (node.when = value));
   if (node.systemPrompt !== undefined)
     emit.slot(
@@ -316,7 +322,7 @@ function walkLoop(node: LoopNode, emit: SlotEmitter): void {
     );
 }
 
-function walkLoopGroup(node: LoopGroupNode, emit: SlotEmitter): void {
+function walkLoopGroup(node: AuthoredLoopGroupNode, emit: SlotEmitter): void {
   if (node.loop_group.until_bash !== undefined)
     emit.slot(
       'loop_group.until_bash',
@@ -326,7 +332,11 @@ function walkLoopGroup(node: LoopGroupNode, emit: SlotEmitter): void {
     );
 }
 
-function walkLoopGroupBodies(node: LoopGroupNode, callbacks: WalkCallbacks, prefix: string): void {
+function walkLoopGroupBodies(
+  node: AuthoredLoopGroupNode,
+  callbacks: WalkCallbacks,
+  prefix: string
+): void {
   for (const [index, body] of node.loop_group.nodes.entries())
     if (!isIncludeDirective(body))
       walk(body, callbacks, `${prefix}loop_group.nodes.${index}.`, true);
@@ -397,7 +407,7 @@ function walkComposition(node: WorkflowNode | ComposeFanOutNode, emit: SlotEmitt
     emit.slot(fanOutName, 'fan_out.items', fanOut.items, value => (fanOut.items = value));
 }
 
-function walkComposedInputs(node: DagNode, emit: SlotEmitter): void {
+function walkComposedInputs(node: AuthoredDagNode, emit: SlotEmitter): void {
   const inputs = readComposedMeta(node)?.inputs;
   if (inputs === undefined) return;
   for (const [name, value] of Object.entries(inputs)) {
@@ -419,7 +429,7 @@ function walkComposedInputs(node: DagNode, emit: SlotEmitter): void {
 }
 
 export function visitNodeTemplateSlots(
-  node: DagNode,
+  node: AuthoredDagNode,
   visitor: (slot: TemplateSlot) => void,
   options?: {
     recursive?: boolean;

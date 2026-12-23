@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { isPathInside } from '@archon/paths';
+import { storageKeyToRecord, isPathInside } from '@archon/paths';
 import { createFileWorkflowStore } from '@archon/workflows/file-store';
 import type { IWorkflowHostStore, WorkflowHost } from '@archon/core/workflows/host-store';
 import { providerRegistry } from '@archon/providers';
@@ -47,6 +47,7 @@ export function createInMemoryWorkflowHostStore(): IWorkflowHostStore {
           id: randomUUID(),
           name: input.name,
           default_cwd: input.default_cwd,
+          storage_key: storageKeyToRecord({ ...input, storage_key: null }),
           repository_url: input.repository_url ?? null,
           default_branch: input.default_branch ?? null,
           ai_assistant_type: input.ai_assistant_type ?? null,
@@ -105,7 +106,11 @@ export function createInMemoryWorkflowHostStore(): IWorkflowHostStore {
         return structuredClone(user);
       },
     },
-    conversations: { getConversationById: unsupported, updateConversation: unsupported },
+    conversations: {
+      getConversationById: unsupported,
+      updateConversation: unsupported,
+      bindConversationCheckout: unsupported,
+    },
     messages: { addMessage: unsupported },
     isolation: {
       getById: unsupported,
@@ -116,6 +121,7 @@ export function createInMemoryWorkflowHostStore(): IWorkflowHostStore {
       updateMetadata: unsupported,
       countActiveByCodebase: unsupported,
       findActiveByWorkflow: unsupported,
+      findActiveByBranchName: unsupported,
       listByCodebase: async () => [],
       listActive: async () => [],
       findLatestByCodebaseAndWorkingPath: async () => null,

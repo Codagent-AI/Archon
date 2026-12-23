@@ -19,6 +19,7 @@ import {
 import {
   createLogger,
   captureCodebaseRegistered,
+  storageKeyToRecord,
   getProjectSourcePath,
   isPathInside,
   parseOwnerRepo,
@@ -34,7 +35,16 @@ import {
   readRemoteIdentities,
   type RemoteIdentityReader,
 } from '../services/registration-remote';
-import { getProjectLocations } from '../services/project-locations';
+import { projectLocationMove } from '../services/project-locations';
+import {
+  followInCheckout,
+  planProjectFollow,
+  projectNameHolder,
+  type ProjectFollow,
+  ProjectFollowRefusedError,
+  ProjectRemoteHeldError,
+} from '../services/project-follow';
+import { PREVIOUS_REMOTE, releasePreviousRemote } from '@archon/git/remote-urls';
 
 function validateCodebase<T extends Pick<Codebase, 'name' | 'default_cwd'>>(row: T): T {
   assertAbsoluteDefaultCwd(row.default_cwd, row.name);
@@ -62,9 +72,9 @@ function getLog(): ReturnType<typeof createLogger> {
 
 export async function createCodebase(
   data: CreateCodebaseInput,
-  readIdentity?: RemoteIdentityReader
+  options: { place?: () => Promise<void>; readIdentity?: RemoteIdentityReader } = {}
 ): Promise<Codebase> {
-  return insertCodebase(data, false, readIdentity);
+  return insertCodebase(data, false, options);
 }
 
 /** Forge registrations own managed source paths, so allocation must move that path with the name. */
@@ -75,7 +85,7 @@ export async function createManagedCodebase(data: CreateCodebaseInput): Promise<
 async function insertCodebase(
   data: CreateCodebaseInput,
   managed: boolean,
-  readIdentity?: RemoteIdentityReader
+  { place, readIdentity }: { place?: () => Promise<void>; readIdentity?: RemoteIdentityReader } = {}
 ): Promise<Codebase> {
   assertAbsoluteDefaultCwd(data.default_cwd, data.name);
   // Reading every registered project's remote identity runs git for seconds. Inside the
@@ -91,6 +101,7 @@ async function insertCodebase(
           undefined,
           readIdentity
         );
+  let placed = false;
   const result = await getDatabase().withTransaction(async query => {
     // Share the rename lock: a concurrent rename must not take the new registration's name.
     if (getDatabaseType() === 'postgresql') {
@@ -126,8 +137,14 @@ async function insertCodebase(
       knownIdentities,
       readIdentity
     );
+    // PostgreSQL reruns this callback after a deadlock or serialization failure
+    // (`retryConflicts`); the checkout must move only once.
+    if (place && !placed) {
+      await place();
+      placed = true;
+    }
     return query<Codebase>(
-      'INSERT INTO remote_agent_codebases (name, repository_url, default_cwd, default_branch, ai_assistant_type, kind) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *',
+      'INSERT INTO remote_agent_codebases (name, repository_url, default_cwd, default_branch, ai_assistant_type, kind, storage_key) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *',
       [
         project.name,
         project.repository_url ?? null,
@@ -135,6 +152,7 @@ async function insertCodebase(
         project.default_branch ?? null,
         project.ai_assistant_type ?? null,
         project.kind,
+        storageKeyToRecord({ ...project, storage_key: null }),
       ]
     );
   });
@@ -142,8 +160,8 @@ async function insertCodebase(
     throw new Error('Failed to create codebase: INSERT succeeded but no row returned');
   }
   // Anonymous count-only telemetry (activation funnel: install → registered a
-  // project). Every registration surface (HTTP clone/register, /register-project
-  // chat command) funnels through this INSERT — no name/path/URL is ever sent.
+  // project). Every registration path (the projectAdd operation, a first
+  // workflow run, webhook readiness) funnels through this INSERT — no name/path/URL is ever sent.
   captureCodebaseRegistered();
   return validateCodebase(result.rows[0]);
 }
@@ -303,30 +321,32 @@ export async function updateCodebase(
   }
 }
 
-export async function repairCodebaseRegistration(
-  id: string,
-  replacement: Pick<Codebase, 'default_cwd' | 'kind'>
-): Promise<void> {
+/**
+ * Move a project to another checkout path, keeping its ID, kind and history: the one write of
+ * `default_cwd` for an operator's move (`projectMove`). It reads the raw row, so it also re-roots
+ * a row an older version stored with a relative path. The project keeps its storage identity, and
+ * a row that has none records it here. Refused, with nothing written, when the replacement would
+ * still move its worktrees. Where the path lands and who holds it is the caller's decision
+ * (`decideLocalProject`).
+ */
+export async function moveCodebase(id: string, defaultCwd: string): Promise<void> {
   const result = await pool.query<Codebase>('SELECT * FROM remote_agent_codebases WHERE id = $1', [
     id,
   ]);
   const current = result.rows[0];
   if (!current) throw new CodebaseNotFoundError(id);
-  assertAbsoluteDefaultCwd(replacement.default_cwd, current.name);
-  const currentPaths = await getProjectLocations(current);
-  const replacementPaths = await getProjectLocations({ ...current, ...replacement });
-  const moved = currentPaths.findIndex((path, i) => path !== replacementPaths[i]);
-  if (moved !== -1 || currentPaths.length !== replacementPaths.length) {
-    throw new Error(
-      `Repairing "${current.name}" would move its Archon storage (worktrees, state, logs, artifacts). ` +
-        'Nothing was changed; use a replacement path and kind that keep the same storage location.'
-    );
-  }
+  assertAbsoluteDefaultCwd(defaultCwd, current.name);
+  // A path such as `.` names no storage to record, so its move compares unequal and is refused.
+  const storageKey = storageKeyToRecord(current);
+  const moved = await projectLocationMove({ ...current, storage_key: storageKey }, defaultCwd);
+  if (moved) throw new CodebaseStorageIdentityChangeError(current.name, defaultCwd, moved);
+  // COALESCE: a concurrent rename may have recorded the same identity since the read.
   const updated = await pool.query(
-    `UPDATE remote_agent_codebases SET default_cwd = $1, kind = $2, updated_at = ${getDialect().now()} WHERE id = $3`,
-    [replacement.default_cwd, replacement.kind, id]
+    `UPDATE remote_agent_codebases SET default_cwd = $1, storage_key = COALESCE(storage_key, $2), updated_at = ${getDialect().now()} WHERE id = $3`,
+    [defaultCwd, storageKey, id]
   );
   if ((updated.rowCount ?? 0) === 0) throw new CodebaseNotFoundError(id);
+  getLog().info({ codebaseId: id, from: current.default_cwd, to: defaultCwd }, 'db.codebase_moved');
 }
 
 export class CodebaseNameTakenError extends Error {
@@ -336,17 +356,18 @@ export class CodebaseNameTakenError extends Error {
   }
 }
 
+/** A move refused because it would move the project's managed locations. */
 export class CodebaseStorageIdentityChangeError extends Error {
   constructor(
     public codebaseName: string,
-    public requestedName: string,
-    public currentPath: string,
-    public requestedPath: string
+    defaultCwd: string,
+    location: { from: string; to: string }
   ) {
     super(
-      `Renaming "${codebaseName}" to "${requestedName}" would move its Archon storage ` +
-        `(worktrees, state, logs, artifacts) from ${currentPath} to ${requestedPath}. ` +
-        'Choose a name that keeps the same storage location.'
+      `Moving "${codebaseName}" to ${defaultCwd} would move its worktrees or Archon storage ` +
+        `from ${location.from} to ${location.to}. Nothing was changed. A repo-local ` +
+        '`worktree.path` in .archon/config.yaml keeps worktrees inside the checkout; ' +
+        "use the same worktree location in both checkouts, such as Archon's default."
     );
     this.name = 'CodebaseStorageIdentityChangeError';
   }
@@ -355,11 +376,18 @@ export class CodebaseStorageIdentityChangeError extends Error {
 // Retain the shipped rename lock key so registrations serialize with older binaries' renames too.
 const CODEBASE_IDENTITY_LOCK = JSON.stringify(['codebase-rename']);
 
+export interface RenamedCodebase {
+  project: Codebase;
+  /** The checkout's git remotes that now point at the new repository. */
+  remotes: string[];
+}
+
 /**
- * Change a codebase's display name.
- *
- * Refuse changes to managed locations rather than splitting existing state
- * and future runs across different roots.
+ * Change a project's name, and with `repository` the repository it follows after a rename or
+ * transfer on its forge: the one operator write of both. The name is a label: storage,
+ * worktrees and the project key follow the recorded storage identity, so nothing moves. A row
+ * an older version wrote has none, so the one UPDATE records where it resolves today together
+ * with the new name.
  *
  * Names are not UNIQUE in the schema, and `resolveProjectReference` refuses a
  * name two projects share rather than guess, so a name another project already
@@ -369,47 +397,94 @@ const CODEBASE_IDENTITY_LOCK = JSON.stringify(['codebase-rename']);
  * transaction, after the PostgreSQL identity lock that registrations share, so
  * a concurrent rename or registration cannot claim the name between the check
  * and the UPDATE. SQLite holds its write lock from BEGIN.
+ *
+ * `repository` is a path on the recorded remote's host. The checkout's git remotes change
+ * first, with the old address held under a remote of its own, then the UPDATE records the new
+ * one, then the held remote goes. Stopped anywhere, the checkout still matches the recorded
+ * remote, and the same call finishes it.
  */
-export async function renameCodebase(id: string, name: string): Promise<Codebase> {
-  const current = await getCodebase(id);
-  if (!current) throw new CodebaseNotFoundError(id);
-  if (current.name === name) return current;
-
-  const currentPaths = await getProjectLocations(current);
-  const requestedPaths = await getProjectLocations({ ...current, name });
-  const moved = currentPaths.findIndex((path, i) => path !== requestedPaths[i]);
-  if (moved !== -1) {
-    throw new CodebaseStorageIdentityChangeError(
-      current.name,
-      name,
-      currentPaths[moved],
-      requestedPaths[moved]
-    );
-  }
-
-  await getDatabase().withTransaction(async query => {
+export async function renameCodebase(
+  id: string,
+  name: string,
+  repository?: string
+): Promise<RenamedCodebase> {
+  // Read before the transaction, as `insertCodebase` explains.
+  const knownIdentities =
+    repository === undefined
+      ? undefined
+      : await readRemoteIdentities(
+          (await pool.query<Codebase>('SELECT * FROM remote_agent_codebases')).rows
+        );
+  const remotes = new Set<string>();
+  let release = false;
+  const previous = await getDatabase().withTransaction(async query => {
     if (getDatabaseType() === 'postgresql') {
       await query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
         CODEBASE_IDENTITY_LOCK,
       ]);
     }
-    const others = await query<Pick<Codebase, 'name'>>(
-      'SELECT name FROM remote_agent_codebases WHERE id <> $1',
-      [id]
-    );
-    const requested = name.toLowerCase();
-    if (others.rows.some(other => other.name.toLowerCase() === requested)) {
-      throw new CodebaseNameTakenError(name);
-    }
+    const { rows } = await query<Codebase>('SELECT * FROM remote_agent_codebases');
+    const row = rows.find(codebase => codebase.id === id);
+    if (!row) throw new CodebaseNotFoundError(id);
+    const current = validateCodebase(row);
+    let repositoryUrl = current.repository_url;
+    if (repository !== undefined) {
+      const follow = readyFollow(
+        await planProjectFollow(current, rows, { name, repository }, knownIdentities),
+        current,
+        { name, repository }
+      );
+      // PostgreSQL can rerun this callback. The plan is made again from the checkout as it then
+      // stands, so remotes already changed are not changed twice.
+      for (const remote of await followInCheckout(current.default_cwd, follow)) remotes.add(remote);
+      ({ repositoryUrl, release } = follow);
+    } else if (projectNameHolder(rows, current, name)) throw new CodebaseNameTakenError(name);
+    if (current.name === name && current.repository_url === repositoryUrl) return current;
+    // COALESCE: a concurrent move may have recorded the same identity since the read.
     await query(
-      `UPDATE remote_agent_codebases SET name = $1, updated_at = ${getDialect().now()} WHERE id = $2`,
-      [name, id]
+      `UPDATE remote_agent_codebases SET name = $1, repository_url = $2, storage_key = COALESCE(storage_key, $3), updated_at = ${getDialect().now()} WHERE id = $4`,
+      [name, repositoryUrl, storageKeyToRecord(current), id]
     );
+    return current;
   });
-  const renamed = await getCodebase(id);
-  if (!renamed) throw new CodebaseNotFoundError(id);
-  getLog().info({ codebaseId: id, from: current.name, to: name }, 'db.codebase_renamed');
-  return renamed;
+  if (release) await releaseFollowed(id, previous.default_cwd);
+  const project = await getCodebase(id);
+  if (!project) throw new CodebaseNotFoundError(id);
+  if (previous.name !== name || repository !== undefined)
+    getLog().info(
+      { codebaseId: id, from: previous.name, to: name, repository, remotes: [...remotes] },
+      'db.codebase_renamed'
+    );
+  return { project, remotes: [...remotes] };
+}
+
+function readyFollow(
+  follow: ProjectFollow,
+  { name: project }: Codebase,
+  { name, repository }: { name: string; repository: string }
+): Extract<ProjectFollow, { kind: 'ready' }> {
+  if (follow.kind === 'ready') return follow;
+  if (follow.kind === 'refused') throw new ProjectFollowRefusedError(follow.reason);
+  throw follow.holds === 'name'
+    ? new CodebaseNameTakenError(name)
+    : new ProjectRemoteHeldError(project, repository, follow.by.name);
+}
+
+/** The follow is recorded by now, so a remote that cannot be removed is reported, not thrown. */
+async function releaseFollowed(id: string, cwd: string): Promise<void> {
+  try {
+    await releasePreviousRemote(cwd);
+  } catch (error) {
+    getLog().warn(
+      {
+        err: error,
+        codebaseId: id,
+        path: cwd,
+        fix: `Run the same command again, or remove the git remote ${PREVIOUS_REMOTE}.`,
+      },
+      'db.codebase_follow_cleanup_failed'
+    );
+  }
 }
 
 /**

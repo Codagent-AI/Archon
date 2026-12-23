@@ -18,6 +18,7 @@ import { composeFanOutNodeSchema } from './include-node';
 import { effortLevelSchema } from './effort';
 import { tierNameSchema } from './model-binding';
 import { nodeSkipReasonSchema, skipCauseSchema, suspendReasonSchema } from './node-state';
+import { bodySessionCursorsSchema, namedSessionRecordSchema } from './run-wait';
 import { checkoutObservationSchema } from './checkout-observation';
 
 export const unavailableMeasurementSchema = z.object({
@@ -132,8 +133,22 @@ export const nodeInvocationSchema = z.object({
 });
 export type NodeInvocation = z.infer<typeof nodeInvocationSchema>;
 
+/**
+ * The credential a node's provider spent for its vendor at this start or resume: a stored
+ * credential by name, or the provider's own login (`native`). Never a value. A usage limit is
+ * recorded against it, so a switch of the default can release the limit
+ * (`provider-usage-limits.ts`).
+ */
+export const nodeCredentialSchema = z.discriminatedUnion('source', [
+  z.object({ vendor: z.string(), source: z.literal('archon'), name: z.string() }),
+  z.object({ vendor: z.string(), source: z.literal('native') }),
+]);
+export type NodeCredential = z.infer<typeof nodeCredentialSchema>;
+
 export const executionBindingSchema = z.object({
   provider: z.string().optional(),
+  /** Absent when the provider names no vendor, and on records written before it existed. */
+  credential: nodeCredentialSchema.optional(),
   model: z
     .object({
       requested: z.string().optional(),
@@ -193,6 +208,8 @@ export const executionLifecycleSchema = z.discriminatedUnion('status', [
      * it in its binding instead.
      */
     failureProvider: z.string().optional(),
+    /** The credential that provider spent, forwarded beside `failureProvider`. */
+    failureCredential: nodeCredentialSchema.optional(),
     /** Numeric exit code from the subprocess, when one was available. Absent for spawn failures, timeouts, and cancellations. */
     exitCode: z.number().optional(),
   }),
@@ -336,6 +353,17 @@ export const nodeExecutionRecordSchema = nodeExecutionMetadataSchema.extend({
    * of the transcript and the emitter.
    */
   sessionId: z.string().min(1).optional(),
+  /**
+   * For a completed `context: { resume }` turn: what its session was forked from and the
+   * branches it gave up. It names full session ids, so like `sessionId` only the durable
+   * row stores it.
+   */
+  sessionRecord: namedSessionRecordSchema.optional(),
+  /**
+   * For a completed loop group inside another group's body that can export a session: the
+   * exports it added to that body's owner cursors, possibly none. Durable row only.
+   */
+  sessionExports: bodySessionCursorsSchema.optional(),
 });
 export type NodeExecutionRecord = z.infer<typeof nodeExecutionRecordSchema>;
 

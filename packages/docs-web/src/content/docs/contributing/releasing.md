@@ -41,6 +41,12 @@ binaries, checksums, and the install script to
 [the fork's releases](https://github.com/Codagent-AI/Archon/releases).
 The fork publishes these versions as final releases.
 
+To check a release before tagging it, dispatch the workflow with the `version`
+input and `dry-run` set. It builds every published binary with
+`scripts/build-binaries.sh`, runs the release smoke tests
+(`scripts/smoke-release-binaries.ts`) on the Linux ones, and publishes nothing.
+The macOS binaries are cross-compiled on Linux and are not run.
+
 ## Verify the release
 
 In a clean macOS or Linux environment, install from the release asset:

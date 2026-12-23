@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'bun:test';
-import { expandTestWorkflowIncludes as expandWorkflowIncludes } from './test-utils';
+import { expandWorkflowIncludes } from './include-expander';
 import { wf, mapOf, nodeById, inlinePrompt } from './include-expander.fixtures';
 import { itemAsksJsonSchema } from './schemas/item-ask';
 

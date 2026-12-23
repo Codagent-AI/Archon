@@ -1,13 +1,19 @@
+import type { RunEnding } from './run-ending';
 import type { createProviderLimitDeadlineResolver } from '../executor-shared';
 import { nodeInvocationKey } from '../node-record-reader';
 import type { ContainerPauseBoundary } from './pause';
 import type { InteractionAdmission } from '../interaction-admission';
-import { newNodeInvocation, startNodeExecution } from '../node-execution';
+import { newNodeInvocation, nodeCredentialOf, startNodeExecution } from '../node-execution';
 import { observeCheckout } from '../checkout-observation';
 import { buildAiNodeEnvironment, hostCliEnvironment } from '../exec-environment';
 import { agentArchonHomeEnv } from '@archon/paths/archon-paths';
 import type { NodeExecutionResult } from '../node-record-serialization';
-import type { FanOutFrame, NodeExecutionRecord, NodeInvocation } from '../schemas/node-execution';
+import type {
+  FanOutFrame,
+  NodeCredential,
+  NodeExecutionRecord,
+  NodeInvocation,
+} from '../schemas/node-execution';
 import type { CheckoutObservation } from '../schemas/checkout-observation';
 import type { ReturnsCheckout } from '../run-result';
 import type { createRunToolCallAttention } from '../tool-call-attention';
@@ -20,6 +26,7 @@ import type {
   GraphPlan,
   NodeArtifactLoopFrame,
   NodeOutput,
+  NamedSessionRecord,
   SandboxSettings,
   SessionCursor,
   WebSearchMode,
@@ -29,11 +36,7 @@ import type {
 import type { DagResumeSnapshot, PersistedNodeOutput, PriorFailedNode } from '../store';
 import type { ReplayPlan } from './replay-plan';
 import type { RunBudgetLedger } from '../run-budget';
-import {
-  isExportedSessionKey,
-  type NamedSessionRecord,
-  type ResumeLineage,
-} from './resume-lineage';
+import { isExportedSessionKey, type ResumeLineage } from './resume-lineage';
 import type { ModelAliasPreset, ResolvedAiProfile, TierName } from '../model-validation';
 import type { ExecutionContext, ProviderCapabilities, TokenUsage } from '@archon/provider-contract';
 import type { LoopBodyScope } from './loop-scope';
@@ -63,9 +66,13 @@ export type SessionResumeIntent = 'ordinary' | 'source-fork' | 'owner-continuati
 
 /**
  * Makes a provider session durable before its node becomes authoritatively complete, with the
- * provider's marker for its last turn when the provider reports one (fork-only).
+ * provider's marker for its last turn when the provider reports one (fork-only). Resolves to
+ * the marker the node's cursor keeps.
  */
-export type SessionCheckpoint = (sessionId: string, checkpoint?: string) => Promise<void>;
+export type SessionCheckpoint = (
+  sessionId: string,
+  checkpoint?: string
+) => Promise<string | undefined>;
 
 /** Per-node result surfaced by a runLayers layer closure. `sessionProvider` tags which
  *  resolved provider created `output.sessionId` (session-producing paths only). */
@@ -151,6 +158,8 @@ export interface RunDerived {
   providerLimitDeadline: ReturnType<typeof createProviderLimitDeadlineResolver>;
   containerPause?: ContainerPauseBoundary;
   toolAttention: ReturnType<typeof createRunToolCallAttention>;
+  /** Where a node that ends the whole run says so; the walk records it once it has settled. */
+  ending: RunEnding;
   /**
    * The roots nodes READ executable source from — command files and named scripts.
    *
@@ -344,15 +353,37 @@ export function beginExecution(
     invocation = { ...invocation, checkoutStart: options.checkoutStart };
   }
   ctx.nodeInvocation = invocation;
+  const credential =
+    options.provider === undefined
+      ? undefined
+      : spentCredential(ctx, options.provider, options.model);
   const execution = startNodeExecution({
     runId: ctx.workflowRun.id,
     path: ctx.stepNamePrefix + node.id,
     node,
     invocation,
     ...options,
+    ...(credential !== undefined ? { credential } : {}),
   });
   ctx.currentExecution = execution;
   return execution;
+}
+
+/**
+ * The credential `provider` spends for the vendor `model` names, as this execution's preflight
+ * chose it (`WorkflowConfig.credentialSources`). None when the provider names no vendor.
+ */
+function spentCredential(
+  ctx: Pick<RunLayersContext, 'deps' | 'config'>,
+  provider: string,
+  model: string | undefined
+): NodeCredential | undefined {
+  const vendor = ctx.deps.providers.get(provider)?.credentials.vendorFor(model);
+  if (vendor === undefined) return undefined;
+  const source = ctx.config.credentialSources?.find(
+    entry => entry.provider === provider && entry.vendor === vendor
+  );
+  return source && nodeCredentialOf(source);
 }
 
 /** A new invocation of a node in this walk, naming the loop frames and instances it runs in. */
@@ -385,6 +416,7 @@ export function aiNodeEnvironment(
 ): Record<string, string> {
   return buildAiNodeEnvironment(
     execution,
+    ctx.artifactsDir,
     hostCliEnvironment(ctx.execContext, ctx.config.envVars ?? {}),
     // The engine's own home: project env cannot move the install a node acts on.
     agentArchonHomeEnv()
@@ -403,7 +435,7 @@ export function sessionCheckpoint(
   if (ctx.nodeSessionHandles === undefined || ctx.forkableSessionNodeIds?.has(node.id) !== true) {
     return undefined;
   }
-  return async (sessionId: string, checkpoint?: string): Promise<void> => {
+  return async (sessionId, checkpoint) => {
     const nodeId = ctx.stepNamePrefix + node.id;
     await ctx.deps.store.upsertWorkflowRunNodeSession({
       workflow_run_id: ctx.workflowRun.id,
@@ -415,6 +447,7 @@ export function sessionCheckpoint(
         ? { session_path: [{ key: nodeId, sessionId, checkpoint }] }
         : {}),
     });
+    return checkpoint;
   };
 }
 

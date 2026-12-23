@@ -26,8 +26,7 @@ async function fixture(files: Record<string, string>) {
     await fs.writeFile(fullPath, text);
   }
   const sourceRoots = { ...liveSourceRoots(cwd), globalWorkflows: join(cwd, 'global') };
-  const discover = () =>
-    discoverWorkflows(cwd, { providers: providerRegistry, loadDefaults: false, sourceRoots });
+  const discover = () => discoverWorkflows(cwd, { loadDefaults: false, sourceRoots });
   return { cwd, pack, discover };
 }
 

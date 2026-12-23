@@ -25,6 +25,7 @@ import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RUN_ARTIFACTS_ENGINE_SUBDIR } from '@archon/paths';
 import { removeTempTree, trackTempRoots } from '@archon/paths/test-utils';
+import { EngineTablesLostError } from '@archon/core/db/postgres-tables';
 import type { WorkflowEventRow } from '@archon/core/schemas/workflow-event';
 import { workflowGetCommand, workflowStatusCommand } from './workflow-query';
 import { buildNodeSummaries, formatFanOutOutcome } from './workflow-node-summaries';
@@ -235,7 +236,7 @@ describe('workflowStatusCommand', () => {
       const printed = consoleSpy.mock.calls.flat().join(' ');
       expect(printed).toContain('Tool calls need attention; work remains running.');
       expect(printed).toContain('bun test');
-      expect(printed).toContain('archon workflow end-turn live');
+      expect(printed).toContain('archon workflow end-turn --run live');
       expect(printed).toContain(
         'Engine: [implement] engine sent the stalled session a message (2 of 2)'
       );
@@ -357,6 +358,7 @@ describe('workflowStatusCommand', () => {
             id: 'cb-project-a',
             name: 'owner/project-a',
             default_cwd: canonical,
+            storage_key: null,
           }
         : null
     );
@@ -390,6 +392,7 @@ describe('workflowStatusCommand', () => {
         id: 'cb-project-a',
         name: 'owner/project-a',
         default_cwd: '/workspace/project-a',
+        storage_key: null,
         kind: 'repo',
       });
     mockListDashboardRuns.mockResolvedValueOnce(statusRuns([]));
@@ -458,6 +461,7 @@ describe('workflowStatusCommand', () => {
       id: 'cb-project-a',
       name: 'owner/project-a',
       default_cwd: '/workspace/project-a',
+      storage_key: null,
     });
     mockListDashboardRuns.mockResolvedValueOnce(
       statusRuns([
@@ -1032,6 +1036,36 @@ describe('workflowGetCommand', () => {
       .map(([chunk]: readonly unknown[]) => String(chunk))
       .join('\n');
     expect(text).not.toContain('Usage:');
+  });
+
+  it('shows a paused run asked to stop as stopping, without its question', async () => {
+    const { createScratchWorkflowStore } = await import('../test-support/workflow-store');
+    const store = await createScratchWorkflowStore(trackStoreRoot);
+    const run = await store.createWorkflowRun({ workflow_name: 'gated', user_message: '' });
+    await store.claimPendingWorkflowRun(run.id, '/tmp/usage-fixture');
+    await store.pauseWorkflowRunForWait(
+      run.id,
+      {
+        owner: 'node',
+        nodeId: 'gate',
+        kind: 'attention',
+        form: 'approval',
+        pauseId: 'gate-1',
+        waitingSince: '2026-12-07T03:00:00.000Z',
+        message: 'Ship it?',
+      },
+      { kind: 'started', stepName: 'gate' }
+    );
+    await store.requestRunStop(run.id, { at: '2026-12-07T04:00:00.000Z', by: null });
+    const host = createTestWorkflowHost();
+    host.deps.store = store;
+    consoleSpy.mockClear();
+    expect(await workflowGetCommand(host, run.id)).toBe(0);
+    const text = consoleSpy.mock.calls
+      .map(([chunk]: readonly unknown[]) => String(chunk))
+      .join('\n');
+    expect(text).toContain('paused, stopping since 2026-12-07T04:00:00.000Z');
+    expect(text).not.toMatch(/Ship it\?|Wait:|Occurrence:|workflow answer/);
   });
 
   it('reports creation age and JSON creation time after an actual store resume', async () => {
@@ -1770,6 +1804,7 @@ describe('workflowGetCommand', () => {
         kind: 'repo',
         name: 'new/widget',
         default_cwd: '/repos/widget',
+        storage_key: null,
       });
 
       await workflowGetCommand(createTestWorkflowHost(), runId, true);
@@ -2126,6 +2161,58 @@ describe('workflowGetCommand', () => {
     );
   });
 
+  it('names the credential a usage limit ran out on, and the switch, from its failure', async () => {
+    await queueRun({
+      id: 'run-limit-credential',
+      workflow_name: 'deliver',
+      status: 'paused',
+      working_path: '/tmp/wt',
+      started_at: new Date(),
+      metadata: {
+        wait: {
+          owner: 'node',
+          nodeId: 'implement',
+          kind: 'quota',
+          pauseId: 'limit-1',
+          waitingSince: '2026-08-24T10:00:00.000Z',
+          resumeAt: '2026-08-25T12:00:00.000Z',
+        },
+      },
+    });
+    const host = createTestWorkflowHost();
+    const credential = { vendor: 'anthropic', source: 'archon', name: 'work' };
+    host.deps.store.listEventsForRuns = async (runIds, types) =>
+      new Map(
+        runIds.map(id => [
+          id,
+          types.includes('node_failed')
+            ? [
+                {
+                  id: 'failed-1',
+                  workflow_run_id: id,
+                  event_type: 'node_failed',
+                  step_index: null,
+                  step_name: 'implement',
+                  data: { provider: 'claude', binding: { provider: 'claude', credential } },
+                  created_at: new Date().toISOString(),
+                },
+              ]
+            : [],
+        ])
+      );
+
+    await workflowGetCommand(host, 'run-limit-credential');
+
+    const printed = consoleSpy.mock.calls.flat().join('\n');
+    expect(printed).toContain(
+      "  Waiting out the claude usage or rate limit on anthropic credential 'work' at 'implement'"
+    );
+    expect(printed).toContain(
+      '  credentialUse (on the CLI: `archon credential use --vendor anthropic'
+    );
+    expect(printed).toContain('archon workflow resume --run run-limit-credential');
+  });
+
   it('names a wait recorded without a pause identity, and offers only abandon', async (): Promise<void> => {
     await queueRun({
       id: 'run-action-human',
@@ -2363,7 +2450,8 @@ describe('workflowGetCommand', () => {
     expect(parsed.transcript_path).toBeNull();
   });
 
-  it('fails explicitly when a raw verbose JSON event query fails', async () => {
+  it('a failed event query in JSON carries its cause, such as a lost table and its repair', async () => {
+    const lost = new EngineTablesLostError(['remote_agent_workflow_events']).message;
     const eventsDb = await import('@archon/core/db/workflow-events');
     await queueRun({
       id: 'run-v',
@@ -2374,23 +2462,17 @@ describe('workflowGetCommand', () => {
       metadata: {},
     });
     (eventsDb.listWorkflowEvents as ReturnType<typeof mock>).mockRejectedValueOnce(
-      new Error('events unavailable')
+      new Error(`Failed to list workflow events: ${lost}`)
     );
 
-    const code = await workflowGetCommand(
-      createTestWorkflowHost(),
-      'run-v',
-      true,
-      true,
-      undefined,
-      true
-    );
+    const code = await workflowGetCommand(createTestWorkflowHost(), 'run-v', true);
 
     expect(code).toBe(1);
     expect(JSON.parse(firstJsonPayload(stdoutSpy))).toEqual({
       ok: false,
       runId: 'run-v',
       error: 'workflow_events_unavailable',
+      message: `Failed to list workflow events: ${lost}`,
     });
   });
 });

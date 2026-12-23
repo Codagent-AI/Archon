@@ -32,7 +32,10 @@ import {
 } from './item-asks.conformance';
 import { starts } from './start-limits.conformance';
 
-const projectKey = projectKeyForCodebase({ name: 'conformance', default_cwd: '/conformance' }, '');
+const projectKey = projectKeyForCodebase(
+  { name: 'conformance', default_cwd: '/conformance', storage_key: null },
+  ''
+);
 const end = { projectKey, key: 'pr-7', reason: 'Done by hand in another repository.' };
 
 /** An operator's end of `pr-7`, written through the store as the `itemEnd` operation writes it. */
@@ -45,6 +48,7 @@ async function endItem(store: Harness['store']): Promise<ItemEnd> {
     reason: end.reason,
     via: 'cli',
     by: { declared: 'maintainer' },
+    byProof: 'declared',
     fromRun: null,
   });
 }
@@ -287,6 +291,7 @@ export function describeSqlItemEndConformance(makeHarness: () => Promise<Harness
         kind: 'ended',
         reason: end.reason,
         by: { declared: 'maintainer' },
+        byProof: 'declared',
         via: 'cli',
       });
       expect(Date.parse(recorded.at)).toBeGreaterThanOrEqual(before);
@@ -325,6 +330,7 @@ export function describeSqlItemEndConformance(makeHarness: () => Promise<Harness
         reason,
         via: 'engine',
         by: null,
+        byProof: null,
         fromRun: { runId: ending, nodePath: 'decide' },
       });
       expect(await stoppedRefs(harness)).toEqual([]);
@@ -714,6 +720,7 @@ export function describeSqlItemEndConformance(makeHarness: () => Promise<Harness
           reason: 'x',
           via: 'cli',
           by: { declared: 'maintainer' },
+          byProof: 'declared',
           fromRun: null,
         })
       ).rejects.toBeInstanceOf(ItemEndRefusedError);

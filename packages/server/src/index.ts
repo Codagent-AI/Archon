@@ -15,6 +15,7 @@ import { BUNDLED_IS_BINARY } from '@archon/paths';
 // Workflow scripts started by this server call back into the CLI through the
 // same host command the CLI publishes for its own runs.
 import { publishArchonCliCommand } from '@archon/paths/cli-command';
+import { publicUrl } from '@archon/paths/public-url';
 import type { ServerLaunchOptions } from '@archon/paths/server-launch';
 if (!BUNDLED_IS_BINARY) publishArchonCliCommand();
 
@@ -48,20 +49,30 @@ import { hostItemTrackerForge, ItemTracker } from '@archon/adapters/item-tracker
 import { WebPushDestination } from './services/web-push';
 import {
   createItemWaitObserver,
-  loadWebhookSourcePlugins,
+  createWebhookSourceHost,
+  type ItemWaitObserver,
+  type WebhookSourcePluginHost,
 } from '@archon/core/workflows/source-plugins';
+import { createEventSet } from '@archon/core/workflows/event-set';
+import {
+  eventWatcherRecorder,
+  type EventWatcherRecorder,
+} from '@archon/core/workflows/event-watchers';
+import { oldSourcesNotices, oldSourcesPath } from '@archon/core/workflows/old-event-sources';
+import type { TriggerFileReport } from '@archon/workflows/schemas/run-metadata';
+import { sourceBells } from '@archon/core/db/source-bells';
 import { hostSourceForgeReader } from '@archon/adapters/forge/source-forge-reader';
 import { bundledSourcePlugins } from '@archon/adapters/sources/bundled';
 import { createServerResourceStartHost } from './services/resource-start-hosting';
 import type { QueuedStartDrain } from '@archon/core/operations/queued-start-drain';
 import { createSqlWorkflowHost } from '@archon/core/workflows/sql-host';
-import { defaultTriggerHost, type TriggerHost } from '@archon/core/workflows/trigger-host';
+import { installTriggerHost, type InstallTriggerHost } from '@archon/core/workflows/trigger-host';
 import { createWorkflowStore } from '@archon/core/workflows/store-adapter';
 import {
   startWorkflowContinuationScheduler,
   stopWorkflowContinuationScheduler,
-  workflowResumeTargetForRun,
 } from './services/workflow-resume-service';
+import { runDeliveryTarget, type RunDeliveryPlatforms } from './services/run-delivery';
 import {
   pool,
   ConversationLockManager,
@@ -88,9 +99,9 @@ import {
 } from '@archon/paths';
 import { selectGitHubAuthMode } from '@archon/core/utils/github-auth-mode';
 import { closeAuth, isWebAuthEnabled, installHasDistinctUsers, assertWebAuthAtBoot } from './auth';
+import { resolveBindHost, type BindHost } from './bind-host';
 // From the pure config module: tests mock './auth', and the header name must stay real.
-import { isApiGateEnabled, webAuthHeaderName } from './auth/config';
-import { resolveBindHost, type BindHostSource } from '@archon/core/utils/port-allocation';
+import { webAuthHeaderName } from './auth/config';
 import {
   NO_PLATFORM_ADAPTERS,
   startPlatformAdapters,
@@ -202,15 +213,28 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
   };
   // Under `--no-wake` this server continues no due run.
   const wakes = !opts.noWake;
-  const resourceStarts = await createResourceStarts();
+  // A drained start streams on the platform of the conversation it names (`startDelivery`).
+  const resourceStarts = await createResourceStarts(registry.workflowPlatforms);
+  // App credentials are a server credential, not part of the webhook adapter: they feed
+  // the git credential source and project registration clones with or without WEBHOOK_SECRET. Incomplete
+  // App settings, or App credentials beside GH_TOKEN or GITHUB_TOKEN, fail boot here.
+  const githubAppAuthProvider = initializeWorkflowGitHubAppAuth();
+  if (githubAppAuthProvider && !isPerUserGitHubEnabled()) {
+    getLog().warn(
+      'github_app.per_user_disabled — set TOKEN_ENCRYPTION_KEY (and GITHUB_APP_CLIENT_ID) to enable per-user GitHub identity'
+    );
+  }
+
   // One set of operator deps for the HTTP API and every chat surface this server hosts. A run
   // resumes on whichever platform it came from, read from the registry when it resumes.
   const operatorDeps = serverOperatorDeps({
     platforms: registry.workflowPlatforms,
     webAdapter: web.adapter,
     drainQueuedStarts: resourceStarts.drain,
+    triggerHostId: resourceStarts.triggerHost.hostId,
     wakes,
     appVersion,
+    githubAppAuth: githubAppAuthProvider ?? undefined,
   });
   const adapterContext: PlatformAdapterContext = {
     lockManager,
@@ -227,16 +251,6 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
   // Each project's plugin check and activation baseline complete before its first scan.
   await tracker?.activate();
 
-  // App credentials are a server credential, not part of the webhook adapter: they feed
-  // the git credential source and API clones with or without WEBHOOK_SECRET. Incomplete
-  // App settings, or App credentials beside GH_TOKEN or GITHUB_TOKEN, fail boot here.
-  const githubAppAuthProvider = initializeWorkflowGitHubAppAuth();
-  if (githubAppAuthProvider && !isPerUserGitHubEnabled()) {
-    getLog().warn(
-      'github_app.per_user_disabled — set TOKEN_ENCRYPTION_KEY (and GITHUB_APP_CLIENT_ID) to enable per-user GitHub identity'
-    );
-  }
-
   // Platform adapters (skipped in CLI serve mode or when not configured)
   let adapters = NO_PLATFORM_ADAPTERS;
   if (opts.skipPlatformAdapters) getLog().info('platform_adapters_skipped');
@@ -246,14 +260,14 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
   // web auth is enabled, BETTER_AUTH_SECRET must be long enough to be a real
   // signing key. No-op when web auth is disabled.
   assertWebAuthAtBoot();
+  assertPublicUrlAtBoot();
   // In App mode, runs and the server's own git get their tokens from a loopback-only
   // source, never from the public listener below.
   if (githubAppAuthProvider) startGitCredentialSource(githubAppAuthProvider, createWorkflowStore());
 
   const app = new OpenAPIHono({ defaultHook: validationErrorHook });
   const bind = resolveBindHost();
-  const hostname = bind.hostname;
-  const port = opts.port ?? (await getPort());
+  const port = opts.port ?? (await getPort(bind.hostname));
   const api = registerServerRoutes(app, {
     webAdapter: web.adapter,
     lockManager,
@@ -268,41 +282,52 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     commit: await readArchonCommit(),
   });
 
-  warnWebAuthHeaderTrust(hostname);
+  warnWebAuthHeaderTrust(bind);
 
   const server = Bun.serve({
     fetch: app.fetch,
-    hostname,
+    hostname: bind.hostname,
     port,
     idleTimeout: 255, // Max value (seconds) - prevents SSE connections from being killed
   });
   // Bun reports no port only for a unix socket, which this server never binds.
   if (server.port === undefined) throw new Error('Server is listening without a TCP port');
-  getLog().info({ port: server.port, hostname, bindSource: bind.source }, 'server_listening');
-  logBindReachability(hostname, bind.source, server.port);
+  // The operator's statement of where the server listens and who can reach it.
+  getLog().info(
+    {
+      port: server.port,
+      hostname: bind.hostname,
+      reachableFrom: bind.loopbackOnly ? 'this-machine' : 'other-machines',
+      reason: bind.reason,
+    },
+    'server_listening'
+  );
 
   // Web background runs execute against a hidden worker conversation but deliver
   // to their visible parent; other runs use their owning conversation directly.
+  const wakeHost = createSqlWorkflowHost();
   startWorkflowContinuationScheduler({
     wake: wakes
       ? {
-          host: createSqlWorkflowHost(),
-          resolveDestination: run => workflowResumeTargetForRun(run, registry.workflowPlatforms),
+          host: wakeHost,
+          resolveDestination: run =>
+            runDeliveryTarget(wakeHost.records.conversations, run, registry.workflowPlatforms),
         }
       : undefined,
     onTick: () => {
       resourceStarts.requestDrain();
-      resourceStarts.observeWaits?.();
+      resourceStarts.observeWaits();
     },
   });
   if (!wakes) getLog().info('workflow_continuation_wake_disabled');
   getLog().info(resourceStarts.triggerHost, 'resource_start_host_enabled');
 
-  const shutdown = createShutdown({ web, dashboard, chat, tracker });
+  const { eventWatcher } = resourceStarts;
+  const shutdown = createShutdown({ web, dashboard, chat, tracker, eventWatcher });
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
   // Published only once shutdown is wired, so a clean stop always removes it.
-  recordListeningServer({ port: server.port, host: hostname, storeId });
+  recordListeningServer({ port: server.port, host: bind.hostname, storeId });
   chat.host.start();
   chat.router.start();
   tracker?.start();
@@ -435,8 +460,8 @@ interface DashboardFeed {
 }
 
 /**
- * Stream workflow runs started in ANY process (this server, the `archon` CLI,
- * `--detach`) to the console dashboard. The poller follows the store's event feed
+ * Stream workflow runs started in ANY process (this server, the `archon` CLI, a detached
+ * executor) to the console dashboard. The poller follows the store's event feed
  * and is the dashboard's only source. This server's own workflow events wake it at
  * once; on Postgres, LISTEN/NOTIFY wakes it for other processes' runs too (poll
  * becomes a slow backstop); on SQLite other processes' runs wait for the fast poll.
@@ -509,88 +534,112 @@ async function startChatHosting(
   return { host, webPush, router };
 }
 
-async function createResourceStarts(): Promise<{
-  webhookSources: Awaited<ReturnType<typeof loadWebhookSourcePlugins>> | undefined;
-  triggerHost: TriggerHost;
-  requestDrain: () => void;
-  /** Drain this server's host and say how it went: what a capacity change waits on. */
-  drain: () => Promise<QueuedStartDrain>;
-  observeWaits: (() => void) | undefined;
-}> {
-  const workflowHost = createSqlWorkflowHost();
-  const webhookSourcesConfigPath = process.env.ARCHON_WEBHOOK_SOURCES;
-  const webhookSources = webhookSourcesConfigPath
-    ? await loadWebhookSourcePlugins(
-        webhookSourcesConfigPath,
-        {
-          acceptReceipt: input => workflowHost.deps.store.acceptStartReceipt(input),
-          isKnownUser: async id => (await workflowHost.records.users.getUserById(id)) !== null,
-          hasDeliveryReceipt: (sourceInstanceId, deliveryId) =>
-            workflowHost.deps.store.hasStartReceiptForDelivery(sourceInstanceId, deliveryId),
-          getReceipt: id => workflowHost.deps.store.getStartReceipt(id),
-        },
-        { bundled: bundledSourcePlugins }
-      )
-    : undefined;
-  // The host `pack bindings` writes for by default, so a default setup's starts run here.
-  const triggerHost = defaultTriggerHost();
-  const host = createServerResourceStartHost(triggerHost.hostId, workflowHost);
-  const requestDrain = (): void => void host.requestDrain();
-  const observer =
-    webhookSources &&
-    createItemWaitObserver({
-      sources: webhookSources,
-      store: workflowHost.deps.store,
-      forge: hostSourceForgeReader(),
-    });
-  for (const source of observer?.observing ?? []) getLog().info(source, 'webhook_source_observing');
-  // Runs on the continuation tick; the observer keeps each source's interval itself.
-  const observeWaits = observer
-    ? (): void =>
-        void observer
-          .pass(new Date())
-          .then(reports => {
-            if (reports.some(report => report.receipts.length > 0)) requestDrain();
-          })
-          .catch((error: unknown) => {
-            getLog().error({ err: error }, 'source_observe_failed');
-          })
-    : undefined;
-  return { webhookSources, triggerHost, requestDrain, drain: host.drain, observeWaits };
+/**
+ * Between continuation ticks, ask each second whether a delivery rang or a wait opened, and
+ * run the pass when one did. The delivery may have been taken here or by another server.
+ */
+function observeWhenRung(observer: ItemWaitObserver, observe: () => void): void {
+  let asking = false;
+  setInterval(() => {
+    if (asking) return;
+    asking = true;
+    observer
+      .rung(new Date())
+      .then(rung => {
+        if (rung) observe();
+      })
+      .catch((error: unknown) => {
+        getLog().error({ err: error }, 'source_observe_failed');
+      })
+      .finally(() => {
+        asking = false;
+      });
+  }, 1_000).unref();
 }
 
-const isLoopbackHost = (hostname: string): boolean =>
-  hostname === '127.0.0.1' || hostname === 'localhost';
+async function createResourceStarts(platforms: RunDeliveryPlatforms): Promise<{
+  webhookSources: WebhookSourcePluginHost;
+  triggerHost: InstallTriggerHost;
+  requestDrain: () => void;
+  /** Drain this server's hosts and say how it went: what a capacity change waits on. */
+  drain: () => Promise<QueuedStartDrain>;
+  observeWaits: () => void;
+  eventWatcher: EventWatcherRecorder;
+}> {
+  const workflowHost = createSqlWorkflowHost();
+  const webhookSources = createWebhookSourceHost(
+    createEventSet({ host: 'server', bundled: bundledSourcePlugins }),
+    {
+      acceptReceipt: input => workflowHost.deps.store.acceptStartReceipt(input),
+      isKnownUser: async id => (await workflowHost.records.users.getUserById(id)) !== null,
+      hasDeliveryReceipt: (sourceInstanceId, deliveryId) =>
+        workflowHost.deps.store.hasStartReceiptForDelivery(sourceInstanceId, deliveryId),
+      getReceipt: id => workflowHost.deps.store.getStartReceipt(id),
+      bells: sourceBells,
+    }
+  );
+  // Loaded before the first delivery can arrive; a source that does not load stops nothing.
+  await webhookSources.events.refresh();
+  // The install's trigger host, which `pack bindings` writes for by default and this
+  // server's own starts record on, and the former ids it adopted, whose queued starts drain
+  // here too.
+  const triggerHost = await installTriggerHost(workflowHost.deps.store);
+  const host = createServerResourceStartHost(
+    [triggerHost.hostId, ...triggerHost.adoptedHostIds],
+    workflowHost,
+    platforms
+  );
+  const requestDrain = (): void => void host.requestDrain();
+  const eventWatcher = eventWatcherRecorder('server', warnOldSources());
+  const observer = createItemWaitObserver({
+    sources: webhookSources,
+    store: workflowHost.deps.store,
+    forge: hostSourceForgeReader(),
+    record: eventWatcher,
+  });
+  for (const { sourceInstanceId, everySeconds } of observer.observing)
+    getLog().info({ sourceInstanceId, everySeconds }, 'webhook_source_observing');
+  // Runs on the continuation tick and when a bell rings; the observer keeps each source's interval itself.
+  const observeWaits = (): void =>
+    void observer
+      .pass(new Date())
+      .then(reports => {
+        if (reports.some(report => report.receipts.length > 0)) requestDrain();
+      })
+      .catch((error: unknown) => {
+        getLog().error({ err: error }, 'source_observe_failed');
+      });
+  observeWhenRung(observer, observeWaits);
+  return {
+    webhookSources,
+    triggerHost,
+    requestDrain,
+    drain: host.drain,
+    observeWaits,
+    eventWatcher,
+  };
+}
+
+/** What this server says when its environment still names the old sources file, which it does not read. */
+function warnOldSources(): TriggerFileReport[] {
+  const path = oldSourcesPath();
+  const notices = oldSourcesNotices(path === undefined ? [] : [{ by: 'variable', path }]);
+  for (const notice of notices) getLog().warn(notice, 'old_event_sources_ignored');
+  return notices;
+}
 
 /**
- * Say, in one line, who can reach the server and why. The usual question is
- * "why can't I open it from my phone": the answer is the bind address and what
- * chose it.
+ * Refuses a bad `ARCHON_PUBLIC_URL` before binding, rather than at the first run that links to
+ * it or login that reads it. Also refuses the removed `BETTER_AUTH_URL`: Better Auth still
+ * reads it from the environment on its own, so a leftover value would keep overriding the
+ * login origin with no visible cause.
  */
-function logBindReachability(hostname: string, source: BindHostSource, port: number): void {
-  const reason =
-    source === 'HOST'
-      ? 'HOST is set'
-      : source === 'api_gated'
-        ? 'the login gates the API and HOST is not set'
-        : 'HOST is not set and the login does not gate the API';
-  if (isLoopbackHost(hostname)) {
-    getLog().info(
-      { hostname, port, bindSource: source },
-      `server_bind: ${hostname}:${String(port)} is reachable from this machine only (${reason}). ` +
-        'To reach it from other devices, set HOST=0.0.0.0. Without a login, anyone on that network can drive your runs; the login needs Postgres (DATABASE_URL and BETTER_AUTH_SECRET).'
+function assertPublicUrlAtBoot(): void {
+  publicUrl();
+  if (process.env.BETTER_AUTH_URL?.trim())
+    throw new Error(
+      'BETTER_AUTH_URL was removed: set ARCHON_PUBLIC_URL to the public URL instead, and unset BETTER_AUTH_URL'
     );
-  } else if (!isApiGateEnabled()) {
-    getLog().warn(
-      { hostname, port, bindSource: source },
-      `server_bind: ${hostname}:${String(port)} is reachable from the network (${reason}) and the login does not gate the API, so anyone who can reach it can answer or approve runs.`
-    );
-  } else {
-    getLog().info(
-      { hostname, port, bindSource: source },
-      `server_bind: ${hostname}:${String(port)} is reachable from the network (${reason}); the login gates the API.`
-    );
-  }
 }
 
 /**
@@ -609,12 +658,12 @@ function logBindReachability(hostname: string, source: BindHostSource, port: num
  * deploys / auth-service sidecar), so an enabled install on a public bind
  * gets the same advisory.
  */
-function warnWebAuthHeaderTrust(hostname: string): void {
+function warnWebAuthHeaderTrust(bind: BindHost): void {
   const webAuthHeaderTrustActive =
     Boolean(process.env.ARCHON_WEB_AUTH_HEADER) || isPerUserGitHubEnabled() || isWebAuthEnabled();
-  if (webAuthHeaderTrustActive && !isLoopbackHost(hostname)) {
+  if (webAuthHeaderTrustActive && !bind.loopbackOnly) {
     getLog().warn(
-      { hostname, headerName: webAuthHeaderName() },
+      { hostname: bind.hostname, headerName: webAuthHeaderName() },
       'web_auth.header_trust_on_public_bind'
     );
   }
@@ -625,6 +674,7 @@ interface ServerServices {
   dashboard: DashboardFeed;
   chat: ChatHosting;
   tracker: ItemTracker | undefined;
+  eventWatcher: EventWatcherRecorder;
 }
 
 /** Graceful shutdown: flush buffered messages, stop services, then close the pool and exit. */
@@ -658,7 +708,14 @@ function createShutdown(services: ServerServices): () => void {
   };
 }
 
-async function stopServices({ web, dashboard, chat, tracker }: ServerServices): Promise<void> {
+async function stopServices({
+  web,
+  dashboard,
+  chat,
+  tracker,
+  eventWatcher,
+}: ServerServices): Promise<void> {
+  await eventWatcher.stop();
   try {
     await tracker?.stop();
   } catch (error) {

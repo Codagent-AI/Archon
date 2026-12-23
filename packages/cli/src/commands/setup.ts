@@ -39,9 +39,9 @@ import { join } from 'path';
 import { type Document, isScalar, parseDocument, Scalar, YAMLMap } from 'yaml';
 import { parseConfigMapping } from '@archon/core/config/config-file';
 import { yamlTextReadsAs } from '@archon/core/config';
-import { updateGlobalConfig } from '@archon/core/config/config-loader';
+import { cliWriters } from '../utils/cli-writers';
 import { getArchonConfigPath } from '@archon/paths';
-import { repoScopeRefusal } from '@archon/paths/env-loader';
+import { archonEnvFiles, repoScopeRefusal } from '@archon/paths/env-loader';
 import { parse as parseDotenv } from 'dotenv';
 import { copyArchonSkill } from './skill';
 import {
@@ -55,6 +55,8 @@ import {
 import { reconcilePiCredential } from './setup-pi-credential';
 import {
   checkExistingConfig,
+  type ExistingConfig,
+  formatExistingConfigSummary,
   generateEnvContent,
   resolveScopedEnvPath,
   writeScopedEnv,
@@ -246,8 +248,9 @@ function reportLegacyRepoEnv(repoPath: string): void {
  * for a project Archon then cannot start in.
  */
 function refuseUnloadableProjectEnv(repoPath: string): void {
-  const projectEnvPath = resolveScopedEnvPath('project', repoPath);
-  if (!existsSync(projectEnvPath)) return;
+  // The loader's repo-scope file: none when the project's .archon/.env is the install's own.
+  const projectEnvPath = archonEnvFiles(repoPath).repo;
+  if (projectEnvPath === undefined || !existsSync(projectEnvPath)) return;
   const refusal = repoScopeRefusal(
     projectEnvPath,
     parseDotenv(readFileSync(projectEnvPath, 'utf8'))
@@ -259,19 +262,13 @@ function refuseUnloadableProjectEnv(repoPath: string): void {
 }
 
 type SetupMode = 'fresh' | 'add' | 'update';
-type ExistingConfig = ReturnType<typeof checkExistingConfig>;
 
-async function selectSetupMode(existing: ExistingConfig, force: boolean): Promise<SetupMode> {
+async function selectSetupMode(
+  existing: ExistingConfig | null,
+  force: boolean
+): Promise<SetupMode> {
   if (!existing) return 'fresh';
-  const platforms = platformNames(existing.platforms);
-  const summary = [
-    `Claude: ${existing.hasClaude ? 'Configured' : 'Not configured'}`,
-    `Codex: ${existing.hasCodex ? 'Configured' : 'Not configured'}`,
-    `Pi: ${existing.hasPi ? 'Configured' : 'Not configured'}`,
-    `Platforms: ${platforms.length > 0 ? platforms.join(', ') : 'None'}`,
-  ].join('\n');
-
-  note(summary, 'Existing Configuration Found');
+  note(formatExistingConfigSummary(existing), 'Existing Configuration Found');
 
   const modeChoice = await select({
     message: 'What would you like to do?',
@@ -295,7 +292,7 @@ async function selectSetupMode(existing: ExistingConfig, force: boolean): Promis
 
 async function collectAdditionalConfig(
   ai: SetupConfig['ai'],
-  existing: ExistingConfig,
+  existing: ExistingConfig | null,
   scope: 'home' | 'project',
   force: boolean,
   s: ReturnType<typeof spinner>
@@ -404,7 +401,7 @@ async function writeConfiguration(
 async function writePiModelPreference(ai: SetupConfig['ai']): Promise<void> {
   if (!ai.pi || !ai.piModel || ai.defaultAssistant === 'pi') return;
   try {
-    await updateGlobalConfig({ assistants: { pi: { model: ai.piModel } } });
+    await cliWriters.updateGlobalConfig({ assistants: { pi: { model: ai.piModel } } });
     log.info(`Pi model ${ai.piModel} saved to ${getArchonConfigPath()}`);
   } catch (err) {
     // The error names the file and what to change. Surface it so it's not silent.
@@ -451,11 +448,7 @@ function showSetupSummary(
   config: SetupConfig,
   scope: NonNullable<SetupOptions['scope']>,
   targetPath: string,
-  {
-    skillInstalledPath,
-    projectPath,
-    projectConfigCreatedPath,
-  }: Awaited<ReturnType<typeof installProjectSkill>>
+  { skillDirs, projectConfigCreatedPath }: Awaited<ReturnType<typeof installProjectSkill>>
 ): void {
   const platforms = platformNames(config.platforms);
   const aiConfigured = configuredProviderNames(config.ai);
@@ -476,12 +469,10 @@ function showSetupSummary(
     );
   }
 
-  if (skillInstalledPath) {
-    const codexInstalledPath = join(projectPath, '.agents', 'skills', 'archon-cli');
+  if (skillDirs.length > 0) {
     summaryLines.push('');
     summaryLines.push('Archon skill installed:');
-    summaryLines.push(`  ${skillInstalledPath}  (Claude Code)`);
-    summaryLines.push(`  ${codexInstalledPath}  (Codex)`);
+    for (const dir of skillDirs) summaryLines.push(`  ${dir}`);
     if (projectConfigCreatedPath) {
       summaryLines.push('');
       summaryLines.push('Project config created:');
@@ -527,7 +518,7 @@ async function installProjectSkill(
   repoPath: string,
   s: ReturnType<typeof spinner>
 ): Promise<{
-  skillInstalledPath: string | null;
+  skillDirs: readonly string[];
   projectPath: string;
   projectConfigCreatedPath: string | null;
 }> {
@@ -538,7 +529,7 @@ async function installProjectSkill(
 
   if (isCancel(shouldCopySkill)) cancelSetup();
 
-  let skillInstalledPath: string | null = null;
+  let skillDirs: readonly string[] = [];
   let projectPath = repoPath;
   let projectConfigCreatedPath: string | null = null;
 
@@ -553,7 +544,7 @@ async function installProjectSkill(
 
     s.start('Installing Archon skill...');
     try {
-      await copyArchonSkill(skillTargetRaw);
+      skillDirs = await copyArchonSkill(skillTargetRaw);
     } catch (err) {
       s.stop('Archon skill installation failed');
       cancel(`Could not install skill: ${(err as NodeJS.ErrnoException).message}`);
@@ -561,7 +552,6 @@ async function installProjectSkill(
     }
     s.stop('Archon skill installed');
     projectPath = skillTargetRaw;
-    skillInstalledPath = join(skillTargetRaw, '.claude', 'skills', 'archon-cli');
 
     const bootstrapResult = bootstrapProjectConfig(skillTargetRaw);
     if (bootstrapResult.state === 'created') {
@@ -574,7 +564,7 @@ async function installProjectSkill(
     }
   }
 
-  return { skillInstalledPath, projectPath, projectConfigCreatedPath };
+  return { skillDirs, projectPath, projectConfigCreatedPath };
 }
 
 /**

@@ -20,6 +20,7 @@ const noHistory: UsageCoverage = {
 
 const read: ItemRead = {
   item: { id: 'item-row', projectKey: 'acme/web', key: 'issue-7' },
+  project: { id: 'cb-1', name: 'acme/renamed' },
   spend: { usd: 0.5, inputTokens: 100, outputTokens: 20, coverage: noHistory },
   standing: { runId: null, state: 'resting', pack: null },
   runs: [
@@ -74,7 +75,7 @@ const read: ItemRead = {
   waits: [],
   questions: [
     {
-      kind: 'attention',
+      kind: 'ask',
       project: null,
       priority: false,
       revision: 1,
@@ -115,6 +116,7 @@ const read: ItemRead = {
       via: 'cli',
       answer: { decision: 'accept', text: 'scope ok' },
       by: { declared: 'triage-agent' },
+      byProof: 'declared',
       fromRun: null,
     },
     {
@@ -134,8 +136,15 @@ const read: ItemRead = {
       at: '2026-11-01T09:45:00.000Z',
       via: 'cli',
       by: { declared: 'operator-agent' },
+      byProof: 'declared',
       fromRun: null,
-      withdrawn: { at: '2026-11-01T10:05:00.000Z', via: 'api', by: null, fromRun: null },
+      withdrawn: {
+        at: '2026-11-01T10:05:00.000Z',
+        via: 'api',
+        by: null,
+        byProof: null,
+        fromRun: null,
+      },
     },
   ],
   links: [
@@ -147,11 +156,13 @@ const read: ItemRead = {
       at: '2026-11-01T08:00:00.000Z',
       via: 'cli',
       by: null,
+      byProof: null,
       fromRun: null,
       ended: {
         at: '2026-11-01T08:30:00.000Z',
         via: 'cli',
         by: { declared: 'alice' },
+        byProof: 'declared',
         fromRun: null,
       },
     },
@@ -159,10 +170,11 @@ const read: ItemRead = {
       id: 'link-out',
       kind: 'depends_on',
       direction: 'outgoing',
-      other: { id: 'other-row', projectKey: 'acme/api', key: 'issue-3' },
+      other: { id: 'other-row', projectKey: 'acme/web', key: 'issue-3' },
       at: '2026-11-01T08:10:00.000Z',
       via: 'cli',
       by: null,
+      byProof: null,
       fromRun: null,
       ended: null,
     },
@@ -174,6 +186,7 @@ const read: ItemRead = {
       at: '2026-11-01T08:20:00.000Z',
       via: 'cli',
       by: null,
+      byProof: null,
       fromRun: null,
       ended: null,
     },
@@ -192,6 +205,7 @@ const read: ItemRead = {
     at: '2026-12-14T10:58:57.685Z',
     via: 'cli',
     by: { declared: 'factory operator' },
+    byProof: 'declared',
     fromRun: null,
   },
   priority: {
@@ -205,6 +219,7 @@ const read: ItemRead = {
     at: '2026-11-01T12:00:00.000Z',
     via: 'cli',
     by: { declared: 'alice' },
+    byProof: 'declared',
     fromRun: null,
   },
   workOrder: null,
@@ -220,7 +235,7 @@ const read: ItemRead = {
 };
 
 test('a work order prints its state and names the members that keep it open', () => {
-  const member = (key: string, projectKey = 'acme/web') => ({ id: `${key}-row`, projectKey, key });
+  const member = (key: string) => ({ id: `${key}-row`, projectKey: 'acme/web', key });
   const workOrderText = (workOrder: ItemRead['workOrder']) =>
     itemReadLines({ ...read, workOrder }, SERVED).find(line => line.startsWith('Work order'));
   expect(
@@ -228,11 +243,11 @@ test('a work order prints its state and names the members that keep it open', ()
       state: 'open',
       members: [
         { item: member('issue-a'), state: 'open' },
-        { item: member('issue-b', 'acme/api'), state: 'open' },
+        { item: member('issue-b'), state: 'open' },
         { item: member('issue-c'), state: 'merged' },
       ],
     })
-  ).toBe('Work order: open, 2 of 3 members open: issue-a, acme/api/issue-b');
+  ).toBe('Work order: open, 2 of 3 members open: issue-a, issue-b');
   expect(
     workOrderText({ state: 'done', members: [{ item: member('issue-a'), state: 'ended' }] })
   ).toStartWith('Work order: done');
@@ -246,18 +261,18 @@ test('a work order prints its state and names the members that keep it open', ()
 });
 
 test('an item names the items it depends on with their states', () => {
-  const item = (key: string, projectKey = 'acme/web') => ({ id: `${key}-row`, projectKey, key });
+  const item = (key: string) => ({ id: `${key}-row`, projectKey: 'acme/web', key });
   const lines = itemReadLines(
     {
       ...read,
       dependsOn: [
         { item: item('issue-a'), state: 'open' },
-        { item: item('issue-b', 'acme/api'), state: 'merged' },
+        { item: item('issue-b'), state: 'merged' },
       ],
     },
     SERVED
   );
-  expect(lines).toContain('Depends on: issue-a (open), acme/api/issue-b (merged)');
+  expect(lines).toContain('Depends on: issue-a (open), issue-b (merged)');
 });
 
 test('an unreadable member part prints under an open work order too, naming the member', () => {
@@ -299,7 +314,7 @@ test('an item read prints its runs, open questions and answers', () => {
   expect(text).toContain('Merged 2026-11-01T11:00Z: https://github.com/acme/web/pull/12');
   expect(text).toContain('Lands on: feat/order (part_of WO-12)');
   expect(text).toContain(
-    'Run config: models.yaml (aliases.reviewer), set 2026-12-14T10:58Z via cli by factory operator (self-declared)'
+    'Run config: models.yaml (aliases.reviewer), set 2026-12-14T10:58Z via cli by operator factory operator (declared)'
   );
   expect(text).toContain('Priority: part_of WO-12');
   const endLine = lines.find(line => line.includes('Done by hand elsewhere.'));
@@ -312,7 +327,7 @@ test('an item read prints its runs, open questions and answers', () => {
   expect(answerLine).toContain('2026-11-01T09:20Z');
   expect(answerLine).toContain('rejected');
   expect(answerLine).toContain('api');
-  expect(text).toContain('answered accept: scope ok by triage-agent (self-declared)');
+  expect(text).toContain('answered accept: scope ok by operator triage-agent (declared)');
   // Answers print oldest first.
   const rejected = lines.findIndex(line => line.includes('needs tests'));
   const answered = lines.findIndex(line => line.includes('scope ok'));
@@ -323,7 +338,7 @@ test('an item read prints its runs, open questions and answers', () => {
   const ruling = lines.findIndex(line => line.includes('leave the chat readers'));
   expect(ruling).toBeGreaterThan(approved);
   expect(lines[ruling]).toContain('ruling ruling-1');
-  expect(lines[ruling]).toContain('by operator-agent (self-declared)');
+  expect(lines[ruling]).toContain('by operator operator-agent (declared)');
   expect(lines[ruling]).toContain('(withdrawn 2026-11-01T10:05Z)');
   expect(text).toContain('1 ruling(s) on this item could not be read: ruling-lost');
 });
@@ -565,7 +580,7 @@ test('a queued start behind an unreadable request names it instead of what would
   const lines = itemReadLines({ ...read, queued: [{ ...queued, blockedBy: 'q-head' }] }, SERVED);
   const section = lines.slice(lines.indexOf('Waiting to start:') + 1, lines.indexOf('Links:'));
   expect(section.join('\n')).toContain('request q-head ahead of it cannot be read');
-  expect(section.join('\n')).toContain('archon trigger withdraw q-head');
+  expect(section.join('\n')).toContain('archon trigger withdraw --request q-head');
   expect(section.join('\n')).not.toContain('wake watcher');
 });
 
@@ -580,7 +595,7 @@ test('an item read prints a start waiting for capacity with the id that withdraw
   expect(section[1]).toContain('wake watcher');
   expect(section[1]).toContain('archon trigger drain --host host');
   const elsewhere = itemReadLines(read, new Set());
-  expect(elsewhere.join('\n')).toContain('no trigger file on this install names host host');
+  expect(elsewhere.join('\n')).toContain('this install does not drain host host');
   // The host that must drain the start shows when it is next, too.
   const next = itemReadLines(
     {
@@ -620,15 +635,20 @@ test('an unprepared start names what prepares it: the install hold, or its host'
   expect(waiting).toContain('archon trigger drain --host host');
   const hold = {
     id: 'hold-1',
-    target: { scope: 'project', projectKey: 'acme/web' },
+    target: {
+      scope: 'project',
+      projectKey: 'acme/web',
+      project: { id: 'cb-1', name: 'acme/renamed' },
+    },
     setBy: 'operator',
     setAt: '2026-11-01T09:30:00.000Z',
     reason: 'deploy',
+    setId: 'hold-1',
   } as const;
   const held = itemReadLines({ ...read, queued: [], held: [start], holds: [hold] }, SERVED).join(
     '\n'
   );
-  expect(held).toContain('Held: new starts wait for the hold on project acme/web');
+  expect(held).toContain('Held: new starts wait for the hold on project acme/renamed');
   expect(held).toContain('waits for the holds above');
   expect(held).not.toContain('archon trigger drain');
 });
@@ -645,7 +665,7 @@ test('a start being prepared names its owner and the recovery for when that proc
   const text = itemReadLines({ ...read, queued: [], preparing: [start] }, SERVED).join('\n');
   expect(text).toContain('preparing since 2026-11-01T09:40Z (owner owner-1)');
   expect(text).toContain(
-    'archon trigger recover-preparation receipt-1 build --owner owner-1 --yes'
+    'archon trigger recover-preparation --receipt receipt-1 --binding build --owner owner-1 --yes'
   );
   const lines = text.split('\n');
   const section = lines.slice(lines.indexOf('Waiting to start:') + 1);
@@ -667,13 +687,13 @@ test('an item read prints each link with the other item, kind and direction', ()
   const section = lines.slice(lines.indexOf('Links:') + 1, lines.indexOf('Open questions:'));
   const line = (id: string) => section.find(row => row.includes(id)) ?? '';
   expect(line('link-out')).toContain('depends_on');
-  expect(line('link-out')).toContain('acme/api/issue-3');
+  expect(line('link-out')).toContain('issue-3');
   expect(line('link-in')).toContain('duplicate_of');
   expect(line('link-in')).toContain('issue-9');
   // A link reads from its `from` to its `to`: the other item follows the kind on an
   // outgoing link and precedes it on an incoming one.
   const out = line('link-out');
-  expect(out.indexOf('acme/api/issue-3')).toBeGreaterThan(out.indexOf('depends_on'));
+  expect(out.indexOf('issue-3')).toBeGreaterThan(out.indexOf('depends_on'));
   const inc = line('link-in');
   expect(inc.indexOf('issue-9')).toBeLessThan(inc.indexOf('duplicate_of'));
   expect(line('link-ended')).toContain('part_of');
@@ -694,4 +714,40 @@ test('a result that holds at a commit prints it even when the result is not read
   ).join('\n');
   expect(text).toContain('result: holds at a1b2c3d4e5f6');
   expect(text).not.toContain('archon workflow get run-truncated');
+});
+
+test("a run's refused starts print under it as its record, at its start limit and before launch", () => {
+  const stopRecord = {
+    limit: {
+      name: 'reviews',
+      starts: 2,
+      granted: 0,
+      used: 2,
+      bindingId: 'review',
+      workflow: 'review',
+      receiptId: 'receipt-limit',
+    },
+    refused: [
+      {
+        receiptId: 'receipt-refused',
+        bindingId: 'land',
+        workflow: 'land',
+        reason: 'no_default_provider',
+        refusedAt: '2026-11-01T09:31:00.000Z',
+        retryable: true,
+      },
+    ],
+  };
+  const text = itemReadLines({ ...read, runs: [{ ...read.runs[0]!, stopRecord }] }, SERVED).join(
+    '\n'
+  );
+  expect(text).toContain('Its next stage was refused:');
+  expect(text).toContain("its start of review was refused at start limit 'reviews'");
+  expect(text).toContain('archon trigger inspect receipt-limit');
+  expect(text).toContain('archon trigger inspect receipt-refused');
+  // Each refusal reads as everywhere else: a refusal with its fix and the retry its refusal
+  // recorded, a limit with its grant, as attention prints them.
+  expect(text).toContain('set one: archon ai default <provider>');
+  expect(text).toContain('archon trigger retry --receipt receipt-refused --binding land');
+  expect(text).toContain('archon trigger retry --receipt receipt-limit --binding review --grant');
 });

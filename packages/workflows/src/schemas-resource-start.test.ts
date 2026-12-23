@@ -30,6 +30,7 @@ import {
 import { startCauseText, startOriginText } from './schemas/start-origin-text';
 import { START_PROVIDERS_METADATA_KEY, readStartProviders } from './schemas/prepared-launch';
 import { jsonValueSchema } from './output-ref';
+import { launchCheckout, pathCheckout } from './checkout-keys';
 
 describe('prepared checkout guard declaration', () => {
   const launch = {
@@ -95,48 +96,49 @@ describe('prepared checkout guard declaration', () => {
       expect(prepared.run.metadata).toEqual(launch.run.metadata);
     }
   });
-  test('the shipped strict v2 envelope accepts and preserves the additive metadata key', () => {
-    // Historical reader fixture: changing this would stop proving rollback compatibility.
-    const shippedV2 = z
-      .object({
-        version: z.literal(2),
-        run: z
-          .object({
-            id: z.string().uuid(),
-            workflow_name: z.string().min(1),
-            codebase_id: z.string().min(1),
-            user_message: z.string(),
-            metadata: z.record(z.string(), jsonValueSchema),
-            working_path: z.string().min(1).optional(),
-            origin: z
+  // Historical reader fixture: changing this would stop proving rollback compatibility.
+  const shippedV2 = z
+    .object({
+      version: z.literal(2),
+      run: z
+        .object({
+          id: z.string().uuid(),
+          workflow_name: z.string().min(1),
+          codebase_id: z.string().min(1),
+          user_message: z.string(),
+          metadata: z.record(z.string(), jsonValueSchema),
+          working_path: z.string().min(1).optional(),
+          origin: z
+            .object({
+              conversationId: z.string().optional(),
+              parentConversationId: z.string().optional(),
+              userId: z.string().optional(),
+            })
+            .strict()
+            .optional(),
+        })
+        .strict(),
+      execution: z
+        .object({
+          cwd: z.string().min(1),
+          conversationId: z.string().min(1),
+          isolation: z.discriminatedUnion('kind', [
+            z.object({ kind: z.literal('in-place') }).strict(),
+            z
               .object({
-                conversationId: z.string().optional(),
-                parentConversationId: z.string().optional(),
-                userId: z.string().optional(),
+                kind: z.literal('worktree'),
+                branch: z.string().min(1).optional(),
+                fromBranch: z.string().min(1).optional(),
+                baseOverride: z.string().min(1).optional(),
               })
-              .strict()
-              .optional(),
-          })
-          .strict(),
-        execution: z
-          .object({
-            cwd: z.string().min(1),
-            conversationId: z.string().min(1),
-            isolation: z.discriminatedUnion('kind', [
-              z.object({ kind: z.literal('in-place') }).strict(),
-              z
-                .object({
-                  kind: z.literal('worktree'),
-                  branch: z.string().min(1).optional(),
-                  fromBranch: z.string().min(1).optional(),
-                  baseOverride: z.string().min(1).optional(),
-                })
-                .strict(),
-            ]),
-          })
-          .strict(),
-      })
-      .strict();
+              .strict(),
+          ]),
+        })
+        .strict(),
+    })
+    .strict();
+
+  test('the shipped strict v2 envelope accepts and preserves the additive metadata key', () => {
     const current = preparedWorkflowLaunchSchema.parse({
       ...launch,
       run: {
@@ -144,7 +146,23 @@ describe('prepared checkout guard declaration', () => {
         metadata: { ...launch.run.metadata, [ADMISSION_CHECKOUT_GUARD_METADATA_KEY]: false },
       },
     });
-    expect(shippedV2.parse(current)).toEqual(current);
+    expect(current).toEqual(shippedV2.parse(current));
+  });
+  test('a container lane is its own kind, which the shipped reader refuses rather than running it in place', () => {
+    const container = {
+      ...launch,
+      execution: { ...launch.execution, isolation: { kind: 'container' } },
+    };
+    const prepared = preparedWorkflowLaunchSchema.parse(container);
+    expect(prepared.execution.isolation).toEqual({ kind: 'container' });
+    expect(launchCheckout(prepared)).toBe(pathCheckout('/project'));
+    expect(shippedV2.safeParse(container).success).toBe(false);
+    expect(
+      preparedWorkflowLaunchSchema.safeParse({
+        ...container,
+        execution: { ...container.execution, isolation: { kind: 'container', branch: 'b' } },
+      }).success
+    ).toBe(false);
   });
 });
 
@@ -390,6 +408,37 @@ describe('item mapping', () => {
     expect(timer.error?.issues.map(issue => issue.message)).toEqual([
       'A timer binding maps no item: a tick is about no item',
     ]);
+    // `order` needs `item`, so the file it is on is fire-only too.
+    const order = { kind: 'issue', item: { field: 'subject.number' } };
+    expect(triggerConfigSchema.safeParse({ ...fireOnly, order }).success).toBe(true);
+    const { item: _item, ...unmapped } = fireOnly;
+    for (const start of [
+      { ...fireOnly, schedule: { intervalSeconds: 60, runAtLoad: false } },
+      { ...unmapped, schedule: { intervalSeconds: 60, runAtLoad: false } },
+      { ...unmapped, on: { runEnded: { workflowName: 'w', outcome: 'done' } } },
+    ])
+      expect(triggerConfigSchema.safeParse({ ...start, order }).success).toBe(false);
+  });
+
+  test('an order fills the inputs a fire by hand gives, all as text', async () => {
+    const { orderEntrySchema, orderInputs } = await import('./schemas/order-entry');
+    const order = orderEntrySchema.parse({
+      kind: 'pr',
+      item: { field: 'subject.number', prefix: 'change-' },
+      inputs: { link: { event: 'subject.url' }, number: { event: 'subject.number' } },
+      accepts: ['note'],
+    });
+    const binding = { order, item: { field: 'ref' } };
+    const subject = { kind: 'pr' as const, number: 12, url: 'https://git.example.com/a/b/pull/12' };
+    expect(orderInputs(binding, subject, { note: 'n' })).toEqual({
+      ok: true,
+      inputs: { note: 'n', ref: 'change-12', link: subject.url, number: '12' },
+    });
+    // What the subject fills is not the operator's to give.
+    expect(orderInputs(binding, subject, { ref: 'mine', note: 'n' })).toEqual({
+      ok: false,
+      undeclared: ['ref'],
+    });
   });
 });
 

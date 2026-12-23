@@ -1,6 +1,10 @@
 import { createFileAdmissionStore } from './admission';
 import { FileStoreUnsupportedError } from './errors';
-import { createAdmissionTransaction, type AdmissionTransaction } from './admission-transaction';
+import {
+  createAdmissionTransaction,
+  readHeldRuns,
+  type AdmissionTransaction,
+} from './admission-transaction';
 import { claimCheckout, listCheckoutPaths, type CheckoutClaim } from './checkout-claim';
 import { decideStart } from '../start-admission';
 import {
@@ -51,7 +55,6 @@ import { foldDagResumeSnapshot } from '../dag-resume-snapshot';
 import { reportRunTerminalTelemetry } from '../run-terminal-telemetry';
 import { getWorkflowEventEmitter } from '../event-emitter';
 import { observeTerminalArtifacts, type TerminalArtifacts } from '../terminal-record';
-import { isConversationResetTarget } from './transaction-reads';
 import {
   createTransactionView,
   TERMINAL_RUN_EVENT_TYPES,
@@ -74,6 +77,7 @@ const log = createLogger('file-store');
 export interface FileWorkflowStoreOptions {
   root: string;
   getCodebase?: IWorkflowStore['getCodebase'];
+  getProjectByKey?: IWorkflowStore['getProjectByKey'];
   getCodebaseEnvVars?: IWorkflowStore['getCodebaseEnvVars'];
   /** Called under the commit lock; must not enter store recovery or call this store. */
   listReusableCheckouts?: () => Promise<readonly ReusableCheckout[]>;
@@ -121,7 +125,8 @@ export async function createFileWorkflowStore(
         runs,
         events ? await eventsFor([...runs.keys()]) : [],
         getCodebase,
-        new Map()
+        new Map(),
+        () => readHeldRuns(root)
       )
     );
   }
@@ -164,7 +169,7 @@ export async function createFileWorkflowStore(
         options.resourceCapacity
       );
       const result = await call(
-        createTransactionView(runs, events, getCodebase, artifacts),
+        createTransactionView(runs, events, getCodebase, artifacts, admission.heldRuns),
         admission
       );
       const next = byRun(events);
@@ -256,6 +261,7 @@ export async function createFileWorkflowStore(
   const store: IWorkflowStore = {
     ...createFileEventFeed(root),
     getCodebase,
+    getProjectByKey: options.getProjectByKey ?? (async () => null),
     getCodebaseEnvVars,
     listCheckoutPaths: () =>
       listCheckoutPaths(
@@ -307,6 +313,8 @@ export async function createFileWorkflowStore(
       write([id], view => view.updateWorkflowRunMetadataIfRunning(id, metadata)),
     updateWorkflowRunMetadataIfPending: (id, metadata) =>
       write([id], view => view.updateWorkflowRunMetadataIfPending(id, metadata)),
+    recordPendingRunConversation: (id, conversations) =>
+      write([id], view => view.recordPendingRunConversation(id, conversations)),
     updateWorkflowActivity: id => write([id], view => view.updateWorkflowActivity(id)),
     recordWorkflowRunCheckoutBaseline: (id, baseline) =>
       write([id], view => view.recordWorkflowRunCheckoutBaseline(id, baseline)),
@@ -367,6 +375,7 @@ export async function createFileWorkflowStore(
       write([id], view => view.releaseRunForUnreadableSource(id, release, beforePublish)),
     requestOperatorPause: (id, requested) =>
       write([id], view => view.requestOperatorPause(id, requested)),
+    requestRunStop: (id, requested) => write([id], view => view.requestRunStop(id, requested)),
     pauseWorkflowRunForOperator: (id, claimId) =>
       write([id], view => view.pauseWorkflowRunForOperator(id, claimId)),
     clearWorkflowWaitContext: (id, wait, completion) =>
@@ -383,11 +392,13 @@ export async function createFileWorkflowStore(
       write([id], view => view.cancelWorkflowRun(id, event, options), await observedRun(id)),
     cancelFanOutRun: async (id, reason) =>
       write([id], view => view.cancelFanOutRun(id, reason), await observedRun(id)),
+    listResumableRunsForConversation: id =>
+      query('all', view => view.listResumableRunsForConversation(id)),
     cancelResumableRunsForConversation: async (id, assertMayCancel) =>
       write(
         'all',
         view => view.cancelResumableRunsForConversation(id, assertMayCancel),
-        await observed((await listRuns(root)).filter(run => isConversationResetTarget(run, id)))
+        await observed(await store.listResumableRunsForConversation(id))
       ),
     claimWriteback: id => write([id], view => view.claimWriteback(id)),
     releaseWritebackClaim: async id => {
@@ -522,6 +533,15 @@ export async function createFileWorkflowStore(
     withdrawItemAsk: async () => {
       throw new FileStoreUnsupportedError('items');
     },
+    // This store keeps no claims: a claim write is refused, so none is ever held and every
+    // answer passes as it does for a lone operator.
+    listAttentionClaims: async () => new Map(),
+    claimAttentionItem: async () => {
+      throw new FileStoreUnsupportedError('attention claims');
+    },
+    releaseAttentionClaim: async () => {
+      throw new FileStoreUnsupportedError('attention claims');
+    },
     // A wait belongs to an item too: none are open, and none can be withdrawn.
     listOpenItemWaits: async () => [],
     withdrawItemWaits: async () => ({ kind: 'not_found' }),
@@ -576,6 +596,7 @@ export async function createFileWorkflowStore(
     // Cleanup archives logs without hydrating current-state events.
     deleteOldWorkflowRuns: days =>
       write('all', view => view.deleteOldWorkflowRuns(days), { events: false }),
+    listOldWorkflowRuns: days => query('all', view => view.listOldWorkflowRuns(days)),
     listRunFilesRetention: days => query('all', view => view.listRunFilesRetention(days)),
     retireRunFiles: (ids, days) =>
       write('all', view => view.retireRunFiles(ids, days), { events: false }),

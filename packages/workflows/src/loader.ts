@@ -1,8 +1,7 @@
 /**
  * Workflow loader - parses and validates a workflow YAML file
  */
-import type { ProviderRegistry } from '@archon/provider-contract';
-import type { WorkflowDefinition, WorkflowLoadError, DagNode, IncludeDirective } from './schemas';
+import type { AuthoredNode, WorkflowDefinition, WorkflowLoadError } from './schemas';
 import type { WorkflowPack } from './schemas/pack-settings';
 import { sandboxSettingsSchema } from './schemas/dag-node';
 import { webSearchModeSchema } from './schemas/workflow';
@@ -44,9 +43,9 @@ import { withoutDisplayProblems } from './loader/display-contract';
 import { validateDagStructure } from './loader/dag-structure';
 import { locateYamlError, parseYaml } from './loader/yaml';
 import { resolveNamedSchemas, type PackParseContext } from './pack-schemas';
+import { isValidWorkflowName, WORKFLOW_NAME_RULE } from './command-validation';
 import { sessionInputNames } from './workflow-inputs';
 import { sessionValueError, unusedSessionInputWarnings } from './loader/session-inputs';
-import { isValidWorkflowName, WORKFLOW_NAME_RULE } from './command-validation';
 
 export { parseYaml } from './loader/yaml';
 
@@ -111,7 +110,7 @@ function parseWorkflowHeader(
 
 /** The first graph-level error in the parsed nodes: structure, output formats, prose completion. */
 function nodeGraphError(
-  dagNodes: readonly (DagNode | IncludeDirective)[],
+  dagNodes: readonly AuthoredNode[],
   filename: string,
   sessionInputs: ReadonlySet<string>
 ): string | null {
@@ -130,18 +129,15 @@ function nodeGraphError(
 }
 
 /**
- * Parse and validate a workflow YAML file.
+ * Parse and validate a workflow YAML file. Whether a node's provider is installed is not a
+ * load concern: `archon validate` warns about it and a run start refuses it.
  *
- * @param _providers unused: whether a provider is installed is decided when the workflow is
- *   validated and when a run starts, never at load. Removing the parameter from every
- *   caller is a separate change.
  * @param pack the pack the file was loaded from, set by discovery for a packaged workflow.
  *   Its settings count as declared inputs for the checks that need every input name.
  */
 export function parseWorkflow(
   content: string,
   filename: string,
-  _providers: ProviderRegistry,
   configuredEnvNames?: ReadonlySet<string>,
   pack?: PackParseContext
 ): ParseResult {
@@ -180,7 +176,8 @@ function parseWorkflowDocument(
   if (typeof header === 'string') return reject(header);
 
   // The HTTP routes address a workflow by this rule, so a name they would refuse does not
-  // load. The error carries the name so `workflow run <name>` finds it instead of "not found".
+  // load. The error carries the name so `workflow run --workflow <name>` finds it instead of
+  // "not found".
   // An installed pack's workflow is addressed as `owner/pack:<manifest key>`, which the
   // manifest schema keeps valid; its `name:` only names it inside the pack.
   if (pack?.pack.source !== 'installed' && !isValidWorkflowName(header.name)) {
@@ -277,7 +274,7 @@ interface WorkflowFields {
 function parseWorkflowFields(
   raw: Record<string, unknown>,
   workflowName: string,
-  dagNodes: readonly (DagNode | IncludeDirective)[],
+  dagNodes: readonly AuthoredNode[],
   filename: string,
   parseWarnings: string[],
   inputs: WorkflowDefinition['inputs']
@@ -349,7 +346,7 @@ function parseWorkflowFields(
 /** Unset optional fields are left out of the definition, except `provider` and `webSearchMode`. */
 function buildWorkflowDefinition(
   header: WorkflowHeader,
-  dagNodes: (DagNode | IncludeDirective)[],
+  dagNodes: AuthoredNode[],
   fields: WorkflowFields,
   pack: WorkflowPack | undefined
 ): WorkflowDefinition {
@@ -444,7 +441,7 @@ function yamlParseFailure(filename: string, content: string, err: Error): ParseR
  * the block and resolved in the block's pack at run time, so it would silently name the
  * wrong pack; refusing it keeps "text resolves in the pack of the file that wrote it".
  */
-function includePassingPackDir(nodes: WorkflowDefinition['nodes']): string | undefined {
+function includePassingPackDir(nodes: readonly AuthoredNode[]): string | undefined {
   for (const node of nodes) {
     if (isIncludeDirective(node)) {
       // Stringified so a reference nested in an array or object value is caught too.

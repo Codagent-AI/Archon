@@ -3,9 +3,10 @@
  * (`./run-target`). Each is the implementation of its declaration in
  * `./operator-declarations`, and maps the outcome of the one engine operation that carries
  * its lifecycle rules; none restates them. Resume also continues the run it admitted through
- * the surface's `continueRun`, and restart (`./run-restart-operation`) writes a start the
- * surface starts. The operator table (`./operator-operations`) holds them, and
- * every surface reaches them through it.
+ * the surface's `continueRun`, restart (`./run-restart-operation`) and start
+ * (`./run-start-operation`) write a start the surface starts, and end-turn (`./end-turn`)
+ * records a request the run's owner reads. The operator table (`./operator-operations`) holds
+ * them, and every surface reaches them through it.
  */
 import type { RecordSurface } from '@archon/workflows/schemas/record-surface';
 import {
@@ -15,7 +16,10 @@ import {
 import { isLiveRunStatus, type WorkflowRun } from '@archon/workflows/schemas/workflow-run';
 import { z } from 'zod';
 import { inputInvalidRefusalSchema, operationOver, refusalSet } from './operation';
+import { runEndTurnEntries } from './end-turn';
+import { runReleaseContainerEntries } from './run-release-container-operation';
 import { runRestartEntries } from './run-restart-operation';
+import { runStartEntries } from './run-start-operation';
 import { operatorDeclarations } from './operator-declarations';
 import {
   notPermittedRefusal,
@@ -158,9 +162,9 @@ type RunCancelRunRefusal = z.infer<typeof runCancelRunRefusalSchema>;
 
 /**
  * A run cancel stopped. `stop` is how: `pending`, recorded `cancelled` before its workflow
- * started, so no process was stopped; `cooperative`, its executor stops at its next status
- * check; `stopped`, its live owner process `pid` was stopped before the run was recorded
- * `cancelled`.
+ * started, so no process was stopped; `stopping`, its executor stops at its next status check
+ * and records `cancelled` itself, the run keeping its status with its stop request until then;
+ * `stopped`, its live owner process `pid` was stopped before the run was recorded `cancelled`.
  */
 const runCancelledFields = {
   runId: z.string(),
@@ -169,7 +173,12 @@ const runCancelledFields = {
 };
 export const runCancelledSchema = z.discriminatedUnion('stop', [
   z.object({ ...runCancelledFields, stop: z.literal('pending') }),
-  z.object({ ...runCancelledFields, stop: z.literal('cooperative') }),
+  z.object({
+    ...runCancelledFields,
+    stop: z.literal('stopping'),
+    /** Sub-runs the cancel could not stop or cancel; they may keep running. */
+    cascadeFailures: z.number().optional(),
+  }),
   z.object({
     ...runCancelledFields,
     stop: z.literal('stopped'),
@@ -225,14 +234,17 @@ function cancelled(run: WorkflowRun, result: CancelWorkflowResult): RunCancelled
   const base = {
     runId: run.id,
     workflowName: run.workflow_name,
-    cleanupWarnings: result.cleanupWarnings ?? [],
+    cleanupWarnings: result.kind === 'stopping' ? [] : (result.cleanupWarnings ?? []),
   };
-  if (result.kind !== 'stopped') return { ...base, stop: result.kind };
+  if (result.kind === 'pending') return { ...base, stop: 'pending' };
+  const cascadeFailures =
+    result.cascadeFailures > 0 ? { cascadeFailures: result.cascadeFailures } : {};
+  if (result.kind === 'stopping') return { ...base, stop: 'stopping', ...cascadeFailures };
   return {
     ...base,
     stop: 'stopped',
     pid: result.pid,
-    ...(result.cascadeFailures > 0 ? { cascadeFailures: result.cascadeFailures } : {}),
+    ...cascadeFailures,
     ...(result.blockedParentRunId ? { blockedParentRunId: result.blockedParentRunId } : {}),
   };
 }
@@ -245,14 +257,6 @@ async function cancelOne(
 ): Promise<RunOutcome<RunCancelled, RunCancelRunRefusal>> {
   try {
     const result = await deps.operations.cancelWorkflow(run.id, actor);
-    if (result.kind === 'cooperative' && !result.cancelled)
-      return {
-        ok: false,
-        refusal: {
-          code: 'not_running',
-          message: `Run ${run.id} finished before cancel; nothing to cancel.`,
-        },
-      };
     return { ok: true, run: cancelled(run, result) };
   } catch (error) {
     if (error instanceof RunActionForbiddenError)
@@ -271,7 +275,7 @@ export const runCancelResultSchema = z.object({
 });
 
 /**
- * Cancel a pending or running run, or an item's: its one pending or running run, or with
+ * Cancel a run that has not ended, or an item's: its one pending or running run, or with
  * `all` each of them, in start order. With `all`, every run is attempted, and any refusal
  * refuses the operation as `some_refused`, so a result always means everything asked was done.
  */
@@ -428,7 +432,7 @@ export const runAbandonResultSchema = z.object({
 /**
  * Abandon a run: stop its live owner, record it `cancelled`, and release its worktrees. By
  * id it takes a pending, running, paused or failed run, or retries the worktree release of a
- * cancelled one; by item, the item's one pending, running or paused run, or with `all` each of
+ * cancelled one whose worktree is not yet released; by item, the item's one pending, running or paused run, or with `all` each of
  * them, in start order. A failed run or a cleanup retry is abandoned by id: counting them
  * would make almost every item with history ambiguous. With `all`, every run is attempted,
  * and any refusal refuses the operation as `some_refused`.
@@ -659,6 +663,7 @@ export const runResumeRefusals = refusalSet({
     checkout_released: 'conflict',
     checkout_missing: 'conflict',
     outcome_unknown: 'conflict',
+    source_unavailable: 'conflict',
     not_continuable_here: 'conflict',
     some_refused: 'conflict',
     input_invalid: 'invalid',
@@ -687,7 +692,7 @@ async function resumeOne(
     const continued = await deps.continueRun(
       checked,
       actor,
-      rerun.length > 0 ? { rerun } : undefined
+      ...(rerun.length > 0 ? [{ rerun }] : [])
     );
     if (!continued.ok) return continued;
     return {
@@ -760,6 +765,7 @@ const runResume = operation(operatorDeclarations.runResume, {
       'checkout_released',
       'checkout_missing',
       'outcome_unknown',
+      'source_unavailable',
       'not_continuable_here',
       'some_refused',
     ],
@@ -793,4 +799,7 @@ export const runOperationEntries = {
   runPause,
   runResume,
   ...runRestartEntries,
+  ...runStartEntries,
+  ...runEndTurnEntries,
+  ...runReleaseContainerEntries,
 } as const;

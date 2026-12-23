@@ -15,13 +15,16 @@
  * be unit-tested without constructing a database-backed auth instance.
  */
 
-import { isApiGateEnabled, isWebAuthEnabled } from '@archon/core/utils/web-auth-gate';
-
-// Owned by core so the bind-address rule can share them; re-exported for server callers.
-export { isApiGateEnabled, isWebAuthEnabled };
-
 /** Minimum length for BETTER_AUTH_SECRET (matches `openssl rand -base64 32`). */
 export const MIN_BETTER_AUTH_SECRET_LENGTH = 32;
+
+/**
+ * Web auth is active only when a Postgres connection AND a signing secret are
+ * configured. SQLite installs (no DATABASE_URL) are always opted out.
+ */
+export function isWebAuthEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(env.DATABASE_URL && env.BETTER_AUTH_SECRET);
+}
 
 /**
  * Fail fast at server boot: when web auth is enabled, the signing secret must be
@@ -81,6 +84,17 @@ export function getSignupMode(
   return env.ARCHON_AUTH_OPEN_SIGNUP === 'true' ? 'open' : 'disabled';
 }
 
+/**
+ * Whether enabling web auth also gates the API server-side: every `/api/*`
+ * request must resolve to an identity (except the public allowlist) or get 401.
+ * On by default when web auth is enabled; `ARCHON_WEB_AUTH_REQUIRED=false` keeps
+ * the login-UI-only posture (e.g. when a reverse proxy already gates access).
+ * Always false when web auth is disabled (solo/local installs unaffected).
+ */
+export function isApiGateEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return isWebAuthEnabled(env) && env.ARCHON_WEB_AUTH_REQUIRED !== 'false';
+}
+
 /** The trusted reverse-proxy identity header when `ARCHON_WEB_AUTH_HEADER` is unset. */
 export const DEFAULT_WEB_AUTH_HEADER = 'X-Archon-User';
 
@@ -115,7 +129,7 @@ export function installHasDistinctUsers(env: NodeJS.ProcessEnv = process.env): b
  * Keep this in lockstep with the Archon-owned `/api/auth/*` routes:
  *   - `/api/auth/status`            (web-auth status)
  *   - `/api/auth/github` + sub      (per-user GitHub device flow)
- *   - `/api/auth/providers` + sub   (per-user AI-provider keys; sub = OAuth)
+ *   - `/api/auth/providers` + sub   (the install's named AI credentials; sub = OAuth)
  *   - `/api/auth/me/ai-prefs` + sub  (per-user AI prefs: tiers/aliases/default)
  *
  * NOTE: only GET/POST go through the catch-all, so PUT/DELETE on these paths are

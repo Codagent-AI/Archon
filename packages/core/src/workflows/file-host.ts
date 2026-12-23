@@ -8,7 +8,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { z } from 'zod';
-import { captureCodebaseRegistered, isPathInside } from '@archon/paths';
+import { captureCodebaseRegistered, storageKeyToRecord, isPathInside } from '@archon/paths';
 import {
   createFileWorkflowStore,
   commit,
@@ -44,6 +44,7 @@ import {
   findRemoteOwner,
   assertProjectRegistrationAvailable,
 } from '../services/registration-remote';
+import { projectsByKey } from '../db/codebase-project-key';
 import { assertAbsoluteDefaultCwd, defaultCwdKey, isSameDefaultCwd } from '../db/codebase-path';
 import type { IWorkflowHostStore, WorkflowHost } from './host-store';
 import { assertFileStoreConfiguration } from '../config/store-selection';
@@ -60,6 +61,8 @@ import { createEndedOffBranch } from './ended-checkout';
 const worktreeReferenceSchema = ownedWorktreeSchema.pick({ envId: true }).loose();
 const codebasesSchema = z.array(
   codebaseRowSchema.extend({
+    // Absent in a store an older version wrote.
+    storage_key: codebaseRowSchema.shape.storage_key.default(null),
     created_at: z.coerce.date(),
     updated_at: z.coerce.date(),
     envVars: z.record(z.string(), z.string()).default({}),
@@ -168,7 +171,7 @@ export async function createFileWorkflowHost(
             return { result: undefined, changes: {} };
           })
         ),
-      createCodebase: async input => {
+      createCodebase: async (input, options) => {
         assertAbsoluteDefaultCwd(input.default_cwd, input.name);
         const row = {
           id: randomUUID(),
@@ -177,6 +180,7 @@ export async function createFileWorkflowHost(
           default_branch: input.default_branch ?? null,
           ai_assistant_type: input.ai_assistant_type ?? null,
           kind: input.kind ?? 'repo',
+          storage_key: storageKeyToRecord({ ...input, storage_key: null }),
           commands: {},
           envVars: {},
           created_at: new Date(),
@@ -185,6 +189,7 @@ export async function createFileWorkflowHost(
         await commit(root, [], async () => {
           const registered = await codebases();
           await assertProjectRegistrationAvailable(row, registered);
+          await options?.place?.();
           return {
             result: undefined,
             changes: { documents: { 'host/codebases.json': [...registered, row] } },
@@ -243,6 +248,7 @@ export async function createFileWorkflowHost(
     conversations: {
       getConversationById: unsupported('conversations'),
       updateConversation: unsupported('conversations'),
+      bindConversationCheckout: unsupported('conversations'),
     },
     messages: { addMessage: unsupported('messages') },
     isolation: {
@@ -348,6 +354,9 @@ export async function createFileWorkflowHost(
         (await readEnvironments())
           .filter(row => row.codebase_id === id && row.status === 'active')
           .sort((a, b) => b.created_at.getTime() - a.created_at.getTime()),
+      findActiveByBranchName: async (id, branch) =>
+        (await records.isolation.listByCodebase(id)).find(row => row.branch_name === branch) ??
+        null,
       findLatestByCodebaseAndWorkingPath: async (id, path, before) =>
         (await readEnvironments())
           .filter(
@@ -360,6 +369,8 @@ export async function createFileWorkflowHost(
     await createFileWorkflowStore({
       root,
       getCodebase: id => records.codebases.getCodebase(id),
+      getProjectByKey: async key =>
+        projectsByKey(await records.codebases.listCodebases()).get(key) ?? null,
       resourceCapacity: async resource => (await loadResourceCapacities()).get(resource),
       listReusableCheckouts: async () =>
         reusableCheckouts((await environments()).filter(row => row.status === 'active')),
@@ -378,6 +389,8 @@ export async function createFileWorkflowHost(
   );
   const worktreeReaders: WorktreeOwnershipReaders = {
     getCodebase: id => records.codebases.getCodebase(id),
+    // A file home has no conversations, so none keeps a checkout.
+    isConversationCheckout: async () => false,
   };
   const deps: ReturnType<typeof createWorkflowDeps> = {
     ...createWorkflowDeps(store, 'files'),

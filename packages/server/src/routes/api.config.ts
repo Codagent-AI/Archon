@@ -1,13 +1,14 @@
 import { type OpenAPIHono, createRoute } from '@hono/zod-openapi';
 import type { Context } from 'hono';
 import type { GlobalConfig, TiersPatch } from '@archon/core';
-import { getDatabaseType, loadConfig, toSafeConfig, updateGlobalConfig } from '@archon/core';
+import { getDatabaseType, loadConfig, toSafeConfig } from '@archon/core';
 import type { AliasesPatch } from '@archon/core';
 import { ConfigParseError, InvalidConfigError, toSafeProjectConfig } from '@archon/core/config';
 import * as codebaseDb from '@archon/core/db/codebases';
 import { missingProviderMessage } from '@archon/provider-contract';
 import { isRegisteredProvider, providerRegistry } from '@archon/providers';
 import { TIER_NAMES, aliasNameError } from '@archon/workflows/model-validation';
+import { routeWriters } from '../services/route-writers';
 import { toCleanEntry, validatePresetEntry } from './api-preset-entry';
 import {
   apiError,
@@ -176,9 +177,7 @@ export function registerConfigRoutes(app: OpenAPIHono): void {
     try {
       const codebase = await codebaseDb.getCodebase(id);
       if (!codebase) return apiError(c, 404, 'Codebase not found');
-      return c.json(
-        toSafeProjectConfig(await loadConfig(codebase.default_cwd, { readOnly: true }))
-      );
+      return c.json(toSafeProjectConfig(await loadConfig(codebase.default_cwd)));
     } catch (error) {
       // `summary` names what is wrong without the server-side file path.
       if (error instanceof InvalidConfigError || error instanceof ConfigParseError) {
@@ -215,7 +214,7 @@ export function registerConfigRoutes(app: OpenAPIHono): void {
         updates.assistants = body.assistants;
       }
 
-      await updateGlobalConfig(updates);
+      await routeWriters.updateGlobalConfig(updates);
 
       const config = await loadConfig();
       return c.json({
@@ -251,7 +250,7 @@ export function registerConfigRoutes(app: OpenAPIHono): void {
         tiers[tier] = toCleanEntry(entry);
       }
 
-      await updateGlobalConfig({ tiers });
+      await routeWriters.updateGlobalConfig({ tiers });
 
       const config = await loadConfig();
       return c.json({
@@ -286,7 +285,7 @@ export function registerConfigRoutes(app: OpenAPIHono): void {
         aliases[name] = toCleanEntry(entry);
       }
 
-      await updateGlobalConfig({ aliases });
+      await routeWriters.updateGlobalConfig({ aliases });
 
       const config = await loadConfig();
       return c.json({

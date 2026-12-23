@@ -1,9 +1,14 @@
 // @archon-test-isolated
 import { GIT_CREDENTIAL_PORT_ENV } from '@archon/paths/github-token-env';
+import type { UserCredential } from '@archon/provider-contract';
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
 import { delimiter } from 'path';
-import { githubAppProject, resolveWorkflowGithubEnvironment } from './run-credential-env';
-const mockLogFn = mock(() => {});
+import {
+  deliverRunProviderCredentials,
+  githubAppProject,
+  resolveWorkflowGithubEnvironment,
+} from './run-credential-env';
+const mockLogFn = mock((..._args: unknown[]) => {});
 const actualPaths = await import('@archon/paths');
 mock.module('@archon/paths', () => ({
   ...actualPaths,
@@ -38,6 +43,7 @@ describe('gh shim activation', () => {
           name: 'demo',
           repository_url: repositoryUrl,
           default_cwd: '/tmp',
+          storage_key: null,
           kind: 'repo' as const,
         })),
       },
@@ -217,6 +223,7 @@ describe('gh shim activation', () => {
             name: 'services',
             repository_url: null,
             default_cwd: '/tmp/services',
+            storage_key: null,
             kind: 'folder' as const,
           })),
         },
@@ -246,9 +253,19 @@ describe('gh shim activation', () => {
 
 describe('githubAppProject', () => {
   it('names a folder project by its storage slug and a repository project by owner/repo', () => {
-    const base = { default_cwd: '/w' };
+    const base = { default_cwd: '/w', storage_key: null };
     expect(
       githubAppProject({ ...base, kind: 'folder', name: 'My Services', repository_url: null })
+    ).toEqual({ kind: 'folder', slug: 'my-services' });
+    // A rename changes the name, not the slug `githubApp.tokenRepositories` is keyed by.
+    expect(
+      githubAppProject({
+        ...base,
+        kind: 'folder',
+        name: 'Renamed',
+        repository_url: null,
+        storage_key: '_folder/my-services',
+      })
     ).toEqual({ kind: 'folder', slug: 'my-services' });
     expect(
       githubAppProject({
@@ -258,5 +275,79 @@ describe('githubAppProject', () => {
         repository_url: 'https://github.com/acme/api.git',
       })
     ).toEqual({ kind: 'repository', owner: 'acme', repo: 'api' });
+  });
+});
+
+describe('deliverRunProviderCredentials', () => {
+  const requirements = [{ provider: 'claude', vendor: 'anthropic' }];
+
+  it('delivers nothing when every provider uses its own login', async () => {
+    const delivery = await deliverRunProviderCredentials(
+      {},
+      {
+        requirements,
+        credentialSources: [{ provider: 'claude', vendor: 'anthropic', source: 'native' }],
+      }
+    );
+    expect(delivery).toEqual({ providers: {}, protectedValues: [] });
+  });
+
+  it('refuses a stored selection the host cannot deliver, rather than run on the host login', async () => {
+    await expect(
+      deliverRunProviderCredentials(
+        {},
+        {
+          requirements,
+          credentialSources: [
+            {
+              provider: 'claude',
+              vendor: 'anthropic',
+              source: 'archon',
+              name: 'work',
+              scope: 'install',
+            },
+          ],
+        }
+      )
+    ).rejects.toThrow('cannot deliver');
+  });
+
+  it('logs the delivered env keys and vendors, never a credential value', async () => {
+    const SENTINEL = 'sentinel-delivered-key-3b9f';
+    const credential: UserCredential = { vendor: 'anthropic', kind: 'api_key', key: SENTINEL };
+    mockLogFn.mockClear();
+    await deliverRunProviderCredentials(
+      {
+        deliverRunCredentials: async () => ({
+          providers: {
+            claude: {
+              env: { ANTHROPIC_API_KEY: SENTINEL },
+              userCredentials: [credential],
+              current: async () => credential,
+            },
+          },
+          protectedValues: [SENTINEL],
+        }),
+      },
+      {
+        requirements,
+        credentialSources: [
+          {
+            provider: 'claude',
+            vendor: 'anthropic',
+            source: 'archon',
+            name: 'work',
+            scope: 'install',
+          },
+        ],
+      }
+    );
+    const logged = mockLogFn.mock.calls.find(
+      call => call[1] === 'workflow.provider_credentials_delivered'
+    );
+    expect(logged?.[0]).toEqual({
+      delivered: [{ provider: 'claude', keys: ['ANTHROPIC_API_KEY'], vendors: ['anthropic'] }],
+    });
+    expect(JSON.stringify(mockLogFn.mock.calls)).not.toContain(SENTINEL);
   });
 });

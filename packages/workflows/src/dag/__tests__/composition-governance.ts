@@ -25,7 +25,7 @@ import { executeDagWorkflow } from '../../dag-executor';
 import type { ResolvedWorkflow, WorkflowDefinition } from '../../schemas';
 import { dagNodeSchema } from '../../schemas';
 import { discoverWorkflows } from '../../workflow-discovery';
-import { expandTestWorkflowIncludes as expandWorkflowIncludes } from '../../test-utils';
+import { expandWorkflowIncludes } from '../../include-expander';
 import type { WorkflowDeps } from '../../deps';
 import type { PersistedNodeOutput } from '../../store';
 
@@ -365,7 +365,6 @@ nodes:
     /** The flattened parent, exactly as discovery hands it to the executor. */
     async function expandedParent(): Promise<ResolvedWorkflow> {
       const discovered = await discoverWorkflows(testDir, {
-        providers: providerRegistry,
         loadDefaults: false,
       });
       expect(discovered.errors).toEqual([]);
@@ -494,7 +493,6 @@ nodes:
       );
 
       const discovered = await discoverWorkflows(testDir, {
-        providers: providerRegistry,
         loadDefaults: false,
       });
       // The error names the include alias the author wrote, not the flattened sink id.
