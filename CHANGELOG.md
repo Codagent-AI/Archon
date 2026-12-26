@@ -15,13 +15,13 @@ Updating from `0.19.0+codagent.1`?
 
 1. Rewrite the workflow and config fields that upstream's 0.20 page lists as removed: Archon now refuses to load them.
 2. Finish or abandon on the old version every run paused at an old-style gate, as that page describes. Then stop Archon and back up its home folder, because the first start of this version changes the database.
-3. Follow both of upstream's upgrade pages, [0.20](https://github.com/Codagent-AI/Archon/blob/v0.20.2%2Bcodagent.1/packages/docs-web/src/content/docs/upgrading/0-20.md) and [0.21](https://github.com/Codagent-AI/Archon/blob/v0.20.2%2Bcodagent.1/packages/docs-web/src/content/docs/upgrading/0-21.md). The second applies because this release includes upstream changes made after 0.20.2.
+3. Follow both of upstream's upgrade pages, [0.20](https://github.com/Codagent-AI/Archon/blob/v0.20.2%2Bcodagent.1/packages/docs-web/src/content/docs/upgrading/0-20.md) and [0.21](https://github.com/Codagent-AI/Archon/blob/v0.20.2%2Bcodagent.1/packages/docs-web/src/content/docs/upgrading/0-21.md). The second applies because this release includes upstream changes made after 0.20.2. Where they point to "Updating Archon", read [the fork's copy](https://github.com/Codagent-AI/Archon/blob/v0.20.2%2Bcodagent.1/packages/docs-web/src/content/docs/getting-started/updating.md).
 4. Where those pages name upstream's installer or Homebrew, use the fork's `install.sh`. The fork publishes no Docker image, so a Docker deployment rebuilds its image from the fork's source and recreates the container.
 
 ### Breaking
 
-- The run commands follow upstream's new forms. `archon workflow run` takes `--workflow <name>` and `--project <id>` instead of a bare workflow name. A workflow in a folder of your own runs with `archon workflow try --source <folder>`. `--no-follow` replaces `--detach`, and `--no-queue` replaces `--no-wait`. (Codagent-AI/Archon#31)
-- A release binary needs provider plugins built for this version. `archon update` reinstalls them on an install made with `install.sh`; otherwise reinstall each with `archon provider add <name>`. (Codagent-AI/Archon#31)
+- The run commands follow upstream's new forms. `archon workflow run` takes `--workflow <name>` and `--project <id>` instead of a bare workflow name. A workflow in a folder of your own runs with `archon workflow try --workflow <name> --project <id> --source <folder>`. `--no-follow` replaces `--detach`, and `--no-queue` replaces `--no-wait`. (Codagent-AI/Archon#31)
+- A release binary needs provider plugins built for this version. `archon update` reinstalls them on an install made with `install.sh`; otherwise reinstall each with `archon provider add <name>`. Update a third-party provider with `archon plugin update <id>` once its author has a compatible version. (Codagent-AI/Archon#31)
 
 ### Changed
 
