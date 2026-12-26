@@ -224,6 +224,13 @@ export async function assertInheritedWorkflowCodebase(
   }
 }
 
+/** The chat project `--chat-project-id` limits run ids to, or undefined without the flag. */
+export function chatProjectScope(): string | undefined {
+  const scope = readChatProjectScope();
+  if (scope === '') throw new Error(`--chat-project-id must name a registered project.`);
+  return scope;
+}
+
 /** The refusal for a short run id prefix that has no project to resolve in. */
 export function shortRunIdNeedsProject(runId: string): string {
   return (
@@ -272,7 +279,7 @@ export async function resolveRunIdArg(
   codebaseId?: string
 ): Promise<string> {
   const requirePrefixMatch = onPrefixMiss === 'require-match';
-  const scope = readChatProjectScope();
+  const scope = chatProjectScope();
   if (scope !== undefined) return resolveProjectScopedRunId(host, runId, scope);
   if (isFullRunId(runId)) return runId;
   if (cwd === undefined && codebaseId === undefined) {
@@ -298,7 +305,6 @@ async function resolveProjectScopedRunId(
   runId: string,
   codebaseId: string
 ): Promise<string> {
-  if (!codebaseId) throw new Error(`--chat-project-id must name a registered project.`);
   const resolution = await resolveProjectRun(host.deps.store, runId, codebaseId);
   if (resolution.kind !== 'found') throw new Error(resolution.message);
   return resolution.run.id;

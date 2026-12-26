@@ -1,7 +1,7 @@
 import { isBinaryReceipt, pluginExecutableFile, type PluginReceipt } from '@archon/plugin-manifest';
 import { scanReceipts, type BrokenReceipt } from '@archon/plugin-manifest/store';
 import { parsePluginRef, resolveSource, type PluginRef } from './plugin-source';
-import { brokenReceiptNote, type PluginEnvironment } from './plugin-common';
+import { assertSameKind, brokenReceiptNote, type PluginEnvironment } from './plugin-common';
 import {
   downloadBinary,
   installBinaryPlugin,
@@ -44,12 +44,18 @@ function assertInstallAllowed(
   }
 }
 
+interface InstallResult {
+  kind: PluginReceipt['manifest']['kind'];
+  /** False when it replaced a copy already installed, also one whose receipt is broken. */
+  added: boolean;
+}
+
 export async function installPlugin(
   ref: PluginRef,
   mode: InstallMode,
   env: PluginEnvironment,
   expectedCommit?: string
-): Promise<PluginReceipt['manifest']['kind']> {
+): Promise<InstallResult> {
   const { receipts, broken } = await scanReceipts(env.pluginsDir);
   const previous = receipts.find(receipt => receipt.id === ref.id);
   const brokenSelf = broken.find(entry => entry.id === ref.id);
@@ -58,11 +64,7 @@ export async function installPlugin(
   assertInstallAllowed(ref, mode, previous, brokenSelf, broken, oldStock);
 
   const source = await resolveSource(ref, previous?.manifest.kind, env, expectedCommit);
-  if (previous && previous.manifest.kind !== source.kind) {
-    throw new Error(
-      `${ref.id} is now a ${source.kind} plugin, not ${previous.manifest.kind}. Remove it, then install it again.`
-    );
-  }
+  if (previous) assertSameKind(ref.id, previous.manifest.kind, source.kind);
   const upgrade =
     source.kind === 'provider'
       ? olderProviderUpgrade(ref.id, pluginExecutableFile(source.manifest, platform), broken)
@@ -72,7 +74,6 @@ export async function installPlugin(
       `${ref.id} does not replace the executable owned by ${oldStock.id}. Nothing was installed.`
     );
   }
-
   if (source.kind !== 'workflow-pack') {
     await installBinaryPlugin(ref, source, receipts, broken, previous, env, () =>
       downloadBinary(ref, source, env)
@@ -83,7 +84,7 @@ export async function installPlugin(
     await installPack(ref, source, receipts, packReceipt, env);
   }
   reportReceiptRepair(upgrade, brokenSelf, env.pluginsDir);
-  return source.kind;
+  return { kind: source.kind, added: !previous && !brokenSelf && !upgrade };
 }
 
 function reportReceiptRepair(
@@ -114,8 +115,8 @@ export async function installPinnedPlugin(
   );
 }
 
-export async function replacePlugin(ref: string, env: PluginEnvironment): Promise<void> {
-  await withPluginMutationLock(env.pluginsDir, () =>
+export async function replacePlugin(ref: string, env: PluginEnvironment): Promise<InstallResult> {
+  return await withPluginMutationLock(env.pluginsDir, () =>
     installPlugin(parsePluginRef(ref), 'replace', env)
   );
 }

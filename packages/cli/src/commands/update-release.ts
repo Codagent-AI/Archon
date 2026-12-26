@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join } from 'node:path';
 import { FORK_INSTALL_URL } from '@archon/paths/distribution';
 import { bunTarget, releaseAsset } from '@archon/paths/release-asset';
-import { powershellString } from '@archon/workflows/shell-word';
+import { powershellString } from '@archon/paths/shell-word';
 import { downloadVerifiedAsset } from '../utils/github-release';
 import type { UpdateDeps, UpdateFlags } from './update';
 import {

@@ -1,5 +1,6 @@
 import { splitAttentionRead } from '@archon/workflows/schemas/attention-degraded';
 import { type OpenAPIHono, createRoute, z } from '@hono/zod-openapi';
+import type { Context } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import type { RunActor } from '@archon/core';
 import * as codebaseDb from '@archon/core/db/codebases';
@@ -340,6 +341,15 @@ function staleAnswer(
     : `The answer names occurrence '${occurrence}', but the run is paused at '${current}'.`;
 }
 
+function runAttentionListError(c: Context, error: unknown): Response {
+  // Computing answer refusals needs the caller; an unavailable lookup is a 503.
+  const lookupFailed = error instanceof UserLookupFailedError;
+  getLog().error({ err: lookupFailed ? error.cause : error }, 'list_runs_needing_attention_failed');
+  return lookupFailed
+    ? apiError(c, 503, error.message)
+    : apiError(c, 500, 'Failed to list runs needing attention');
+}
+
 /**
  * The attention queue's list route. `attention` is the queue and answer rule the attention
  * operations use, so a listed item's `answerRefusals` say what an answer through them would.
@@ -467,10 +477,7 @@ export function registerRunAttentionRoutes(
         ...reports,
       });
     } catch (error) {
-      // `answerRefusals` needs the caller; one who cannot be looked up is a 503, not a 500.
-      if (error instanceof UserLookupFailedError) return apiError(c, 503, error.message);
-      getLog().error({ err: error }, 'list_runs_needing_attention_failed');
-      return apiError(c, 500, 'Failed to list runs needing attention');
+      return runAttentionListError(c, error);
     }
   });
 }

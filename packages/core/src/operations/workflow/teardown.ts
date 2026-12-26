@@ -1,7 +1,6 @@
 import { ISOLATION_ENV_ID_METADATA_KEY } from '@archon/workflows/schemas/run-metadata';
 import { hostname } from 'node:os';
-import { CLI_WORKFLOW_SURFACE, spellRunCommand } from '@archon/workflows/deps';
-import { releaseRunScratch } from '@archon/workflows/run-scratch';
+import { releaseEndedRun } from '@archon/workflows/run-scratch';
 import {
   CANCELLATION_NOOP_WORKFLOW_STATUSES,
   isContainerRun,
@@ -21,7 +20,7 @@ import { holdUnconfirmed } from '@archon/workflows/run-hold';
 import { describeHold, type Hold } from '@archon/workflows/schemas/hold';
 import type { RunStopRequest } from '@archon/workflows/schemas/run-stop-request';
 import type { RunActor } from '../run-authorization';
-import { getLog, releaseRunResources, type OperationContext } from './context';
+import { getLog, type OperationContext } from './context';
 import { executorRefusal, probeRunExecutor } from './run-executor-probe';
 
 /**
@@ -199,21 +198,22 @@ function ownerNotStopped(
 }
 
 /**
- * Record one stopped sub-run `cancelled`. A lost cancel whose re-read shows the child already
- * settled (completed or cancelled meanwhile) is not a failure.
+ * Record one stopped sub-run `cancelled` and release what it used; `warnings` says what could not
+ * be released. A lost cancel whose re-read shows the child already settled (completed or
+ * cancelled meanwhile) is not a failure, and releases nothing: whoever recorded the end does.
  */
 async function recordSubrunCancelled(
   ctx: OperationContext,
   child: WorkflowRun
 ): Promise<
-  { kind: 'cancelled'; run: WorkflowRun; won: boolean } | { kind: 'completed' | 'failed' }
+  { kind: 'cancelled'; run: WorkflowRun; warnings: string[] } | { kind: 'completed' | 'failed' }
 > {
   const childId = child.id;
   try {
     if ((await cancelByOperator(ctx, childId)).cancelled)
-      return { kind: 'cancelled', run: child, won: true };
+      return { kind: 'cancelled', run: child, warnings: await releaseEndedRun(ctx, childId) };
     const current = await ctx.store.getWorkflowRun(childId);
-    if (current?.status === 'cancelled') return { kind: 'cancelled', run: current, won: false };
+    if (current?.status === 'cancelled') return { kind: 'cancelled', run: current, warnings: [] };
     if (current && CANCELLATION_NOOP_WORKFLOW_STATUSES.includes(current.status))
       return { kind: 'completed' };
     getLog().warn({ childId }, 'operations.workflow_abandon_cascade_cancel_failed');
@@ -326,7 +326,7 @@ export async function cancelRunAndCleanup(
   };
 }
 
-/** Record the stopped sub-runs of `root` cancelled, and release what each of them used. */
+/** Record the stopped sub-runs of `root` cancelled (`recordSubrunCancelled`). */
 async function recordSubrunsCancelled(
   ctx: OperationContext,
   root: WorkflowRun,
@@ -340,9 +340,7 @@ async function recordSubrunsCancelled(
     if (outcome.kind === 'failed') failures++;
     if (outcome.kind !== 'cancelled') continue;
     cancelledDescendants.push(outcome.run);
-    if (!outcome.won) continue;
-    await releaseRunScratch(ctx.store, child);
-    warnings.push(...(await releaseRunResources(ctx, child.id)));
+    warnings.push(...outcome.warnings);
   }
   return { failures, cancelledDescendants, warnings };
 }
@@ -464,10 +462,19 @@ interface TreeMember {
   process: TreeProcess;
 }
 
-/** Every live executor of the tree was asked to stop; `failures` counts sub-runs that were not. */
+/** A run whose process stays, and why. */
+interface KeptRun {
+  run: WorkflowRun;
+  refusal: OwnerNotStopped;
+}
+
+/** Every live executor of the tree was asked to stop. */
 interface AskedRunTree {
   kind: 'asked';
+  /** How many sub-runs could be neither asked nor recorded cancelled. */
   failures: number;
+  /** What the sub-runs recorded cancelled here could not release. */
+  warnings: string[];
 }
 
 /**
@@ -486,8 +493,9 @@ interface AskedRunTree {
  *   (abandon) the call is refused, naming the run and the command that ends it.
  *
  * Every process has answered before anything is stopped or asked, so a refusal changes nothing.
- * With `ask`, `root` comes back as `no_owner_answered` when no process executes it, and as
- * `ended` when it ended before the request.
+ * With `ask`, `root` comes back as `no_owner_answered` when no process executes it and none under
+ * it has to stay, and as `ended` when it ended before the request. A sub-run's process that has to
+ * stay refuses the call when no process executes `root`: nothing there could honour the request.
  */
 export async function stopRunTree(
   ctx: OperationContext,
@@ -503,25 +511,77 @@ export async function stopRunTree(
   root: WorkflowRun,
   ask?: RunStopRequest
 ): Promise<StoppedRunTree | OwnerNotStopped | OwnerlessRun | AskedRunTree | { kind: 'ended' }> {
+  const judged = await judgeRunTree(ctx, root);
+  if (judged.kind === 'not_stopped') return judged;
+  const { runs, members, kept, release } = judged;
+  const [{ lease, process: rootProcess }] = members;
+  if (kept === undefined) {
+    if (!ask || rootProcess.kind !== 'gone' || lease.kind !== 'no_owner_answered')
+      return stopMembers(ctx, root, runs, members);
+    release();
+    return lease;
+  }
+  try {
+    // Only an executor of `root` can honour a request on it.
+    if (!ask || rootProcess.kind === 'gone' || rootProcess.kind === 'unproven')
+      return keptRefusal(root, kept);
+    return await askMembers(ctx, members, ask);
+  } finally {
+    release();
+  }
+}
+
+/**
+ * Why abandon would refuse `root` now, with what ends the process in the way; undefined when
+ * abandon would take it. Stops nothing. Another refusal that would send the operator to abandon
+ * asks this first.
+ */
+export async function abandonObstacle(
+  ctx: OperationContext,
+  root: WorkflowRun
+): Promise<string | undefined> {
+  const judged = await judgeRunTree(ctx, root);
+  if (judged.kind === 'not_stopped') return judged.message;
+  judged.release();
+  return judged.kept?.refusal.message;
+}
+
+/** The runs of a tree a stop would end, each with its process. Nothing is stopped yet. */
+interface JudgedRunTree {
+  kind: 'judged';
+  /** Every run of the tree, the root first. */
+  runs: readonly WorkflowRun[];
+  /** The root, then each unfinished sub-run. */
+  members: TreeMember[];
+  /** The first member whose process must stay, or could not be asked. */
+  kept: KeptRun | undefined;
+  /** Give up every leased owner. Owed by a caller that does not stop `members`. */
+  release: () => void;
+}
+
+/** Find the process of `root` and of each unfinished sub-run, and whether each may be stopped. */
+async function judgeRunTree(
+  ctx: OperationContext,
+  root: WorkflowRun
+): Promise<JudgedRunTree | OwnerNotStopped> {
   const { runs, unread } = await collectRunTree(ctx, root);
   if (unread[0] !== undefined) return unreadSubruns(root, unread[0]);
   const leases: OwnerLeases = new Map();
-  let members: TreeMember[] | undefined;
+  const release = (): void => {
+    for (const { lease } of leases.values()) if (lease.kind === 'leased') lease.target.release();
+  };
   try {
     for (const run of [root, ...unfinishedSubruns(root, runs)])
       leases.set(run.id, { run, lease: await leaseOwner(ctx, run) });
-    const found = await findProcesses(ctx, leases);
-    const [{ lease, process: rootProcess }] = found;
-    if (ask && rootProcess.kind === 'gone' && lease.kind === 'no_owner_answered') return lease;
-    const kept = found.find(({ process }) => 'refusal' in process);
-    if (kept === undefined) members = found;
-    else if (!ask || rootProcess.kind === 'unproven') return keptRefusal(root, kept);
-    else return await askMembers(ctx, found, ask);
-  } finally {
-    if (members === undefined)
-      for (const { lease } of leases.values()) if (lease.kind === 'leased') lease.target.release();
+    const members = await findProcesses(ctx, leases);
+    const [kept] = members.flatMap(({ run, process }) =>
+      'refusal' in process ? [{ run, refusal: process.refusal }] : []
+    );
+    return { kind: 'judged', runs, members, kept, release };
+  } catch (error) {
+    release();
+    throw error;
   }
-  return stopMembers(ctx, root, runs, members);
 }
 
 /** What each run of a tree answered to a stop, by run id, the root first. */
@@ -566,8 +626,8 @@ async function findProcesses(ctx: OperationContext, leases: OwnerLeases): Promis
 
 /**
  * Leave `ask` on every live run of the tree, the root first: its executor stops the sub-runs a
- * request has not reached yet. A sub-run nobody executes is recorded cancelled here, except one
- * whose row reads running: only abandon calls that dead.
+ * request has not reached yet. A sub-run nobody executes is recorded cancelled here, which
+ * releases what it used, except one whose row reads running: only abandon calls that dead.
  */
 async function askMembers(
   ctx: OperationContext,
@@ -576,6 +636,7 @@ async function askMembers(
 ): Promise<AskedRunTree | { kind: 'ended' }> {
   if ((await ctx.store.requestRunStop(root.run.id, ask)) === undefined) return { kind: 'ended' };
   let failures = 0;
+  const warnings: string[] = [];
   for (const { run, process } of subruns) {
     try {
       if (run.status === 'pending' && (await cancelPending(ctx, run.id))) continue;
@@ -586,9 +647,11 @@ async function askMembers(
       failures++;
       continue;
     }
-    if ((await recordSubrunCancelled(ctx, run)).kind === 'failed') failures++;
+    const outcome = await recordSubrunCancelled(ctx, run);
+    if (outcome.kind === 'failed') failures++;
+    if (outcome.kind === 'cancelled') warnings.push(...outcome.warnings);
   }
-  return { kind: 'asked', failures };
+  return { kind: 'asked', failures, warnings };
 }
 
 /** Withdraw a run that has not started; false once an executor claimed it. */
@@ -618,8 +681,7 @@ async function stopMembers(
   const outcomes = new Map<string, AbandonOwnerOutcome>();
   let refusal: OwnerNotStopped | undefined;
   for (const { run, outcome } of stopped.reverse()) {
-    if (outcome.kind === 'not_stopped')
-      refusal = keptRefusal(root, { run, process: { refusal: outcome } });
+    if (outcome.kind === 'not_stopped') refusal = keptRefusal(root, { run, refusal: outcome });
     else if (outcome.kind !== 'answers') outcomes.set(run.id, await withHold(ctx, run, outcome));
   }
   if (refusal) return refusal;
@@ -636,27 +698,32 @@ function unfinishedSubruns(root: WorkflowRun, runs: readonly WorkflowRun[]): Wor
 }
 
 /** The refusal to stop `root` for the run whose process stays, with what ends that one. */
-function keptRefusal(
-  root: WorkflowRun,
-  { run, process }: { run: WorkflowRun; process: TreeProcess | { refusal: OwnerNotStopped } }
-): OwnerNotStopped {
-  if (!('refusal' in process)) throw new Error(`Run ${run.id} has a process that may be stopped`);
-  if (run.id === root.id) return process.refusal;
+function keptRefusal(root: WorkflowRun, { run, refusal }: KeptRun): OwnerNotStopped {
+  if (run.id === root.id) return refusal;
   return {
     kind: 'not_stopped',
     message:
       `Run ${root.id} was not changed, because its sub-run ${run.id} (${run.status}) could not be ` +
-      `stopped from here. ${process.refusal.message} Then try run ${root.id} again.`,
+      `stopped from here. ${refusal.message} Then try run ${root.id} again.`,
   };
 }
 
-function unreadSubruns(root: WorkflowRun, unread: string): OwnerNotStopped {
+/** A run whose sub-runs could not be read, and the read's error. */
+interface UnreadRun {
+  runId: string;
+  detail: string;
+}
+
+/**
+ * The refusal to act on `root` when a run of its tree has sub-runs nobody could read. Every
+ * operation on that run reads them the same way, so it names no other command.
+ */
+export function unreadSubruns(root: WorkflowRun, { runId, detail }: UnreadRun): OwnerNotStopped {
   return {
     kind: 'not_stopped',
     message:
-      `Run ${root.id} was not changed, because the sub-runs of run ${unread} could not be read, ` +
-      `so they could not be stopped. Try again. If that fails again, abandon run ${unread} first with ` +
-      `runAbandon (on the CLI: \`${spellRunCommand(CLI_WORKFLOW_SURFACE, 'abandon', unread)}\`).`,
+      `Run ${root.id} was not changed, because the sub-runs of run ${runId} could not be read ` +
+      `(${detail}), so a process may still execute one. Try again once the run store can read them.`,
   };
 }
 
@@ -667,10 +734,10 @@ function unreadSubruns(root: WorkflowRun, unread: string): OwnerNotStopped {
 export async function collectRunTree(
   ctx: OperationContext,
   root: WorkflowRun
-): Promise<{ runs: WorkflowRun[]; unread: string[] }> {
+): Promise<{ runs: WorkflowRun[]; unread: UnreadRun[] }> {
   const runs = [root];
   const seen = new Set([root.id]);
-  const unread: string[] = [];
+  const unread: UnreadRun[] = [];
   // Grows while it is walked.
   for (const run of runs) {
     try {
@@ -681,7 +748,7 @@ export async function collectRunTree(
       }
     } catch (err) {
       getLog().warn({ err, runId: run.id }, 'operations.workflow_run_tree_lookup_failed');
-      unread.push(run.id);
+      unread.push({ runId: run.id, detail: (err as Error).message });
     }
   }
   return { runs, unread };

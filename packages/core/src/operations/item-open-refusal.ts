@@ -13,13 +13,13 @@ import { endItemCommand } from '@archon/workflows/item-end-command';
 import type { WindowItem } from '@archon/workflows/item-read';
 import { waitAboutText } from '@archon/workflows/schemas/item-wait';
 import { LIVE_WORKFLOW_STATUSES } from '@archon/workflows/schemas/workflow-run';
-import { shellWord } from '@archon/workflows/shell-word';
+import { shellWord } from '@archon/paths/shell-word';
 import { withdrawCommand } from '@archon/workflows/trigger-commands';
 import { operatorDeclarations } from './operator-declarations';
 
 /** An item in work, as an order is refused for it. */
 export interface OpenItem {
-  /** Null while no start has made the item yet. */
+  /** Null when the waiting start's item has no record yet. */
   read: Pick<
     WindowItem,
     'standing' | 'runs' | 'queued' | 'questions' | 'waits' | 'workOrder'
@@ -75,8 +75,7 @@ function holdOn({ read, waiting }: OpenItem, { item, project, cwd }: OrderedItem
         `the start of receipt ${waiting} waits to be prepared`,
         `archon trigger inspect ${waiting}`
       ),
-      first:
-        'let that start be prepared and its run finish; once prepared, it can be withdrawn while it is queued, or its run cancelled',
+      first: `let that start be prepared and its run finish, or withdraw it with ${onCli(operatorDeclarations.triggerWithdraw.name, withdrawCommand(waiting))}`,
     };
   const { state, runId } = read?.standing ?? { state: 'open', runId: null };
   const live = read?.runs.find(

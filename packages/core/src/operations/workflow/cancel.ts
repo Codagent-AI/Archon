@@ -1,5 +1,5 @@
 import { ISOLATION_ENV_ID_METADATA_KEY } from '@archon/workflows/schemas/run-metadata';
-import { releaseRunScratch } from '@archon/workflows/run-scratch';
+import { releaseEndedRun } from '@archon/workflows/run-scratch';
 import { isTerminalRunStatus } from '@archon/workflows/schemas/run-status';
 import { isContainerRun } from '@archon/workflows/schemas/workflow-run';
 import { readStartWait } from '@archon/workflows/schemas/start-wait';
@@ -10,9 +10,10 @@ import {
   startRunLiveOwner,
   type RunLiveOwner,
 } from '../../services/run-live-owner';
-import { releaseRunResources, type OperationContext } from './context';
+import type { OperationContext } from './context';
 import { probeRunExecutor } from './run-executor-probe';
 import {
+  abandonObstacle,
   abandonOwnerFacts,
   cancelRunAndCleanup,
   describeAbandonOwner,
@@ -28,11 +29,13 @@ import {
  * `not_running`: the run has ended.
  * `starting`: the run has not started, but a live process is starting it, or it started
  *   while cancel was recording. Cancel does not guess which process owns it.
- * `no_owner_answered`: nothing answered for the run's executor on this host.
+ * `no_owner_answered`: nothing answered for the run's executor on this host, and no process
+ *   under the run has to stay.
  *   Cancel never records `cancelled` for a run it cannot prove stopped; abandon is the
  *   operator's explicit call that the run is dead, so surfaces point there.
  * `not_stopped`: an owner answered but could not be stopped, its executor's endpoint could
- *   not be asked, or its container could not be confirmed.
+ *   not be asked, its container could not be confirmed, or no process executes the run while one
+ *   that executes a sub-run has to stay.
  *
  * Whether abandon is the operator's next step is decided where the refusal is thrown, as
  * {@link CancelRefusedError.next}; no surface derives it from the reason.
@@ -73,6 +76,8 @@ export type CancelWorkflowResult =
       run: WorkflowRun;
       /** Unfinished sub-runs the cascade could not stop or cancel; they may keep running. */
       cascadeFailures: number;
+      /** What the sub-runs this call recorded cancelled could not release. */
+      cleanupWarnings: string[];
     }
   | { kind: 'pending'; run: WorkflowRun; cleanupWarnings?: string[] }
   | ({ kind: 'stopped'; pid: number } & Omit<AbandonWorkflowResult, 'cancelled'>);
@@ -130,7 +135,7 @@ export async function cancelWorkflow(
     throw new CancelRefusedError(
       'not_running',
       `Cannot cancel run ${run.id}: it is ${run.status}.` +
-        (run.status === 'failed' ? ' Abandon it to discard it.' : '')
+        (run.status === 'failed' ? ` ${await discardAdvice(ctx, run)}` : '')
     );
   }
   if (run.status === 'pending') return cancelPendingRun(ctx, run);
@@ -153,7 +158,12 @@ export async function cancelWorkflow(
       );
     }
     case 'asked':
-      return { kind: 'stopping', run, cascadeFailures: tree.failures };
+      return {
+        kind: 'stopping',
+        run,
+        cascadeFailures: tree.failures,
+        cleanupWarnings: tree.warnings,
+      };
     case 'tree_stopped':
       break;
   }
@@ -186,10 +196,9 @@ export async function cancelWorkflow(
         `The run status is ${latest?.status ?? 'unknown'}; it was not reported as cancelled.`
     );
   }
-  await releaseRunScratch(ctx.store, run);
   const cleanupWarnings = [
     ...(recorded.cleanupWarnings ?? []),
-    ...(await releaseRunResources(ctx, run.id)),
+    ...(await releaseEndedRun(ctx, run.id)),
   ];
   return {
     kind: 'stopped',
@@ -197,6 +206,14 @@ export async function cancelWorkflow(
     ...recorded,
     ...(cleanupWarnings.length ? { cleanupWarnings } : {}),
   };
+}
+
+/** How to discard a failed run: only abandon takes one, and not while a process must stay. */
+async function discardAdvice(ctx: OperationContext, run: WorkflowRun): Promise<string> {
+  const obstacle = await abandonObstacle(ctx, run);
+  return obstacle === undefined
+    ? 'Abandon it to discard it.'
+    : `Abandon cannot discard it yet. ${obstacle}`;
 }
 
 /** The pending run's live-owner lock, or `refused()` when a live process holds it. */
@@ -272,20 +289,22 @@ async function cancelPendingRun(
       `Run ${run.id} is now ${latest?.status ?? 'gone'}; nothing to cancel.`
     );
   }
-  await releaseRunScratch(ctx.store, run);
-  const cleanupWarnings = await releaseRunResources(ctx, run.id);
+  const cleanupWarnings = await releaseEndedRun(ctx, run.id);
   return { kind: 'pending', run, ...(cleanupWarnings.length ? { cleanupWarnings } : {}) };
 }
 
-/** Nothing executes the run: cancel has no process to ask, and records no end on a guess. */
+/**
+ * Nothing executes the run, and nothing under it has to stay: cancel has no process to ask for
+ * the run's end, and records none on a guess. Abandon takes the run in this state.
+ */
 function ownerlessRefusal(run: WorkflowRun, owner: OwnerlessRun): CancelRefusedError {
   return new CancelRefusedError(
     'no_owner_answered',
     [
       ...describeAbandonOwner(abandonOwnerFacts(owner)),
       'No live owner answered at any run of its tree that records the same process either.',
-      `Cancel has nothing to stop, so run ${run.id} was not changed. ` +
-        'If its process is gone, abandon the run to release it.',
+      `Cancel found no process that executes it, so run ${run.id} was not changed. ` +
+        'If its process is gone, abandon the run to release it and end its unfinished sub-runs.',
     ].join('\n'),
     'abandon'
   );

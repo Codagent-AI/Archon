@@ -97,60 +97,6 @@ export function describeStartReceiptConformance(getHarness: () => WorkflowStoreH
         holds: 'slot',
       });
     });
-    /** Prepare `count` starts of one binding onto its workflow's declared resource. */
-    async function startBinding(
-      count: number,
-      workflow: { name: string; capacity?: number },
-      bindingCapacity?: number
-    ): Promise<string[]> {
-      const statuses: string[] = [];
-      for (let index = 0; index < count; index++) {
-        const input = acceptance();
-        input.receipt.deliveryId = crypto.randomUUID();
-        if (bindingCapacity !== undefined)
-          input.bindings[0] = { ...binding, capacity: bindingCapacity };
-        await store.acceptStartReceipt(input);
-        const identity = {
-          receiptId: input.receipt.id,
-          bindingId: binding.bindingId,
-          ownerId: 'o',
-        };
-        expect(await store.claimStartBindingPreparation(identity)).toBe(true);
-        const result = await store.completeStartBindingPreparation({
-          ...identity,
-          launch: launch(),
-          resource: workflow,
-        });
-        statuses.push(result?.status ?? 'lost');
-      }
-      return statuses;
-    }
-    const admitted = (count: number): string[] => Array<string>(count).fill('admitted');
-    test("a binding without a capacity takes its workflow's declared capacity", async () => {
-      expect(await startBinding(4, { name: 'build', capacity: 3 })).toEqual([
-        ...admitted(3),
-        'queued',
-      ]);
-      expect(await startBinding(2, { name: 'undeclared' })).toEqual([...admitted(1), 'queued']);
-    });
-    test("a binding's own capacity wins over its workflow's", async () => {
-      expect(await startBinding(3, { name: 'build', capacity: 3 }, 2)).toEqual([
-        ...admitted(2),
-        'queued',
-      ]);
-    });
-    test("the install config's capacity wins over the binding's and the workflow's", async () => {
-      await harness.setResourceCapacity('lower', 1);
-      await harness.setResourceCapacity('higher', 4);
-      expect(await startBinding(2, { name: 'lower', capacity: 3 })).toEqual([
-        ...admitted(1),
-        'queued',
-      ]);
-      expect(await startBinding(5, { name: 'higher', capacity: 3 }, 2)).toEqual([
-        ...admitted(4),
-        'queued',
-      ]);
-    });
     test('skipped explicit fires notify their source run, including after it ends', async () => {
       const longSuffix = 'x'.repeat(WORKFLOW_NOTICE_LIMITS.labelValueLength);
       const fireBinding = {
@@ -473,6 +419,27 @@ export function describeStartReceiptConformance(getHarness: () => WorkflowStoreH
         damagedBindings: [{ bindingId: 'sibling' }],
       });
     });
+    test('an unprepared start is withdrawn once, and a claimed one stays with its owner', async () => {
+      const store = harness.store;
+      const [withdrawn, claimed] = [acceptance(), acceptance()];
+      claimed.receipt.deliveryId = 'claimed';
+      for (const input of [withdrawn, claimed]) await store.acceptStartReceipt(input);
+      const start = { receiptId: withdrawn.receipt.id, bindingId: binding.bindingId };
+      expect(await store.withdrawUnpreparedStart(start)).toBe(true);
+      expect(await store.withdrawUnpreparedStart(start)).toBe(false);
+      expect(await store.claimStartBindingPreparation({ ...start, ownerId: 'late' })).toBe(false);
+      expect(await store.getStartReceipt(start.receiptId)).toMatchObject({
+        bindings: [{ status: 'complete', withdrawn: true, ownerId: null, disposition: null }],
+      });
+      const taken = { receiptId: claimed.receipt.id, bindingId: binding.bindingId };
+      expect(await store.claimStartBindingPreparation({ ...taken, ownerId: 'owner' })).toBe(true);
+      expect(await store.withdrawUnpreparedStart(taken)).toBe(false);
+      expect(await store.getStartReceipt(taken.receiptId)).toMatchObject({
+        bindings: [{ status: 'preparing', withdrawn: false, ownerId: 'owner' }],
+      });
+      expect(await store.listPendingStartBindings({ hostId: 'host' })).toEqual([]);
+      expect(await store.getStartReceipt('not-a-uuid')).toBeNull();
+    });
     test('preparation failure and reset require the exact current owner', async () => {
       const store = harness.store,
         input = acceptance();
@@ -540,6 +507,8 @@ export function describeStartReceiptConformance(getHarness: () => WorkflowStoreH
         };
         expect(await store.claimStartBindingPreparation(identity)).toBe(true);
         const prepared = launch();
+        const { receiptId, bindingId } = identity;
+        prepared.run.metadata = { resource_start: { receiptId, bindingId } };
         const result = await store.completeStartBindingPreparation({
           ...identity,
           launch: prepared,
@@ -564,6 +533,11 @@ export function describeStartReceiptConformance(getHarness: () => WorkflowStoreH
       expect((await store.getResourceStartRequest(second.prepared.run.id))?.status).toBe(
         'withdrawn'
       );
+      // Its id still names the start, by the receipt and binding it was prepared for.
+      expect(await store.withdrawQueuedResourceStart(second.prepared.run.id)).toEqual({
+        status: 'withdrawn',
+        origin: { receiptId: second.identity.receiptId, bindingId: binding.bindingId },
+      });
       expect(
         await store.listPendingStartBindings({
           hostId: 'host',

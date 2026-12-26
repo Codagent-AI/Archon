@@ -6,6 +6,7 @@ import type {
 import type { AttentionQueueItem } from '@archon/workflows/attention-queue';
 import type { OperationTextStore } from './operator-operations';
 import { ATTENTION_OPERATION_TEXT, settlementText, startsText } from './attention-operation-text';
+import { operationTextStore } from '../test-support/operation-text-store';
 
 const ITEM = {
   kind: 'ask',
@@ -13,11 +14,7 @@ const ITEM = {
   item: { id: 'item-1', projectKey: 'acme/widgets', key: 'issue-7' },
 } as AttentionQueueItem;
 
-const store = {
-  getWorkflowRun: async () => null,
-  listQueuedStartsOffHosts: async () => [],
-  getProjectByKey: async () => null,
-};
+const store = operationTextStore();
 const served = async (): Promise<ReadonlySet<string>> => new Set(['factory-host']);
 
 const start = (fields: Partial<AttentionStart>): AttentionStart => ({
@@ -50,6 +47,7 @@ describe('the starts a settling close reports', () => {
           retryable: false,
           refusal: null,
           disposition: null,
+          withdrawn: false,
         },
       ],
     });
@@ -66,6 +64,7 @@ describe('the starts a settling close reports', () => {
       error: 'Checkout: x',
       refusal: null,
       disposition: null,
+      withdrawn: false,
     };
     const refused = start({
       outcome: 'unmatched',
@@ -95,6 +94,7 @@ describe('the starts a settling close reports', () => {
       error: 'no provider',
       refusal: null,
       disposition: null,
+      withdrawn: false,
     };
     const refused = start({ bindings: [{ ...binding, status: 'rejected', retryable: true }] });
     const text = await startsText({ item: ITEM, starts: [refused] }, store, served);
@@ -131,13 +131,11 @@ describe('the starts a settling close reports', () => {
 
 describe('a start text that cannot be read', () => {
   test('is reported beside the recorded answer, naming the receipt, and does not throw', async () => {
-    const failing = {
+    const failing = operationTextStore({
       getWorkflowRun: async () => {
         throw new Error('database locked');
       },
-      listQueuedStartsOffHosts: async () => [],
-      getProjectByKey: async () => null,
-    };
+    });
     const refused = start({ outcome: 'unmatched', reason: 'no binding names drop' });
     const asked = {
       ...ITEM,

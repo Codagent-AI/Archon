@@ -42,6 +42,7 @@ export const RESUME_FORBIDDEN_OPTIONS = [
   'item',
   'continuationMode',
   'cutFromCommit',
+  'creationWarnings',
 ] as const satisfies readonly (keyof ExecuteWorkflowOptions)[];
 
 type WithoutOptions<Key extends keyof ExecuteWorkflowOptions> = Omit<ExecuteWorkflowOptions, Key> &

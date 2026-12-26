@@ -66,8 +66,7 @@ import {
   WorktreeUncommittedChangesError,
 } from '../errors';
 
-// The provider logs a full setup failure and its rollback. Both are expected here,
-// and a child logger takes the level set before it is created.
+// The provider logs a full setup failure and its rollback. Both are expected here.
 setLogLevel('silent');
 
 // Each successful create waits for the clock to leave the current second before it
@@ -460,6 +459,28 @@ describe('WorktreeProvider against real git', () => {
     expect((await run(show)).stdout).toContain('hook-work');
     await run(remove);
     expect(await branchCommit('new-task')).toBeNull();
+  });
+
+  test('a worktree left locked says so with a command that unlocks it as printed', async () => {
+    // A space and a `$`: the printed path has to be quoted, or a shell changes it.
+    process.env.ARCHON_HOME = join(root, 'archon $HOME dir');
+    const unlock = spyOn(gitModule, 'unlockWorktree').mockRejectedValueOnce(
+      new Error('fatal: unable to write lock file')
+    );
+    try {
+      const env = await provider.create(newTaskAttempt());
+      expect(await lockReasonOf(env.workingPath)).toMatch(/^archon: worktree setup in progress/);
+      expect((await typedFailure(provider.create(newTaskAttempt()))).kind).toBe('setup_unfinished');
+
+      expect(env.warnings).toHaveLength(1);
+      const [, command = ''] = /`([^`]+)`/.exec(env.warnings?.[0] ?? '') ?? [];
+      await execFileAsync(resolveBashPath(), ['-c', command], { cwd: root });
+
+      expect(await lockReasonOf(env.workingPath)).toBeNull();
+      expect((await provider.create(newTaskAttempt())).metadata.adopted).toBe(true);
+    } finally {
+      unlock.mockRestore();
+    }
   });
 
   test('a failed add keeps changes git cannot see and the lock that claims them', async () => {
@@ -979,10 +1000,10 @@ describe('WorktreeProvider against real git', () => {
     });
   });
 
-  test('a landing cut reads a token-gated remote only through its remoteEnv', async () => {
+  test('a cut reads a token-gated remote only through its remoteEnv', async () => {
     // The remote answers only a non-empty GH_TOKEN; this process has none, so every remote
     // read of the cut (the base fetch, the branch lookup, the catch-up fetch) must use
-    // the landing's env.
+    // the request's env, whether or not the base is an item's landing branch.
     const remote = join(root, 'remote');
     await cp(templateRepo, remote, { recursive: true });
     await git(remote, 'checkout', '-q', '-b', 'landing');
@@ -1002,7 +1023,8 @@ describe('WorktreeProvider against real git', () => {
     const previousToken = process.env.GH_TOKEN;
     delete process.env.GH_TOKEN;
     try {
-      const cut = (identifier: string, token: string, branch?: string) =>
+      const landing = toBranchName('landing');
+      const cut = (identifier: string, token: string, base: object, branch?: string) =>
         provider.create({
           codebaseId: request.codebaseId,
           project: { name: CODEBASE_NAME, storage_key: null },
@@ -1010,17 +1032,20 @@ describe('WorktreeProvider against real git', () => {
           workflowType: 'task',
           identifier,
           taskBranch: { kind: 'new', ...(branch ? { branch: toBranchName(branch) } : {}) },
-          landing: {
-            branch: toBranchName('landing'),
-            remoteEnv: { ...process.env, GH_TOKEN: token },
-          },
+          ...base,
+          remoteEnv: { ...process.env, GH_TOKEN: token },
         });
 
-      await expect(cut('no-token', '')).rejects.toThrow();
-      const fresh = await cut('fresh', 'synthetic-token');
-      expect(existsSync(join(fresh.workingPath, 'on-landing'))).toBe(true);
+      await expect(cut('no-token', '', { landing })).rejects.toThrow();
+      for (const [name, base] of Object.entries({
+        landing: { landing },
+        base: { baseBranch: landing },
+      })) {
+        const fresh = await cut(`fresh-${name}`, 'synthetic-token', base);
+        expect(existsSync(join(fresh.workingPath, 'on-landing'))).toBe(true);
+      }
       // A branch the remote already has is caught up from it, with the same env.
-      const existing = await cut('existing', 'synthetic-token', 'on-remote');
+      const existing = await cut('existing', 'synthetic-token', { landing }, 'on-remote');
       expect(existsSync(join(existing.workingPath, 'on-landing'))).toBe(true);
     } finally {
       if (previousToken === undefined) delete process.env.GH_TOKEN;
@@ -1030,7 +1055,7 @@ describe('WorktreeProvider against real git', () => {
 
   test('--base still resets a managed clone onto the base it cuts from', async () => {
     // A managed clone's checkout is where workflow discovery reads, so a `--base` cut moves
-    // it as before. Only an item's landing cut leaves it alone (`WorktreeLanding`).
+    // it as before. Only an item's landing cut leaves it alone (`landing` on the request).
     const remote = join(root, 'remote');
     await cp(templateRepo, remote, { recursive: true });
     await git(remote, 'checkout', '-q', '-b', 'release');

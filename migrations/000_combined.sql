@@ -1034,6 +1034,9 @@ ALTER TABLE remote_agent_start_receipt_bindings ADD COLUMN IF NOT EXISTS start_o
 -- The pull request a `checkout: pr-head` binding starts on, kept beside `intent` for the
 -- same reason.
 ALTER TABLE remote_agent_start_receipt_bindings ADD COLUMN IF NOT EXISTS checkout_pr TEXT;
+-- When an operator withdrew a start nobody had prepared (`trigger withdraw`). Its
+-- preparation_status is 'complete' then, the one status no binary claims, refuses or retries.
+ALTER TABLE remote_agent_start_receipt_bindings ADD COLUMN IF NOT EXISTS withdrawn_at TIMESTAMP WITH TIME ZONE;
 ALTER TABLE remote_agent_resource_start_requests ADD COLUMN IF NOT EXISTS start_limit TEXT;
 ALTER TABLE remote_agent_resource_start_requests ADD COLUMN IF NOT EXISTS grants_limit TEXT;
 
@@ -1780,6 +1783,9 @@ CREATE INDEX IF NOT EXISTS idx_resource_start_item
   ON remote_agent_resource_start_requests(item_id, status);
 CREATE INDEX IF NOT EXISTS idx_resource_start_receipt
   ON remote_agent_resource_start_requests(receipt_id, binding_id);
+-- Look up retries of a receipt without indexing unrelated deliveries.
+CREATE INDEX IF NOT EXISTS idx_start_receipts_retries_receipt_id
+  ON remote_agent_start_receipts(retries_receipt_id) WHERE retries_receipt_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_start_binding_preparation
   ON remote_agent_start_receipt_bindings(host_id, preparation_status, created_at);
 -- The start ledger's three reads — preparing bindings, held starts and refusals, run by the hold
@@ -1793,6 +1799,10 @@ CREATE INDEX IF NOT EXISTS idx_start_binding_status_updated
 CREATE INDEX IF NOT EXISTS idx_start_binding_checkout_from
   ON remote_agent_start_receipt_bindings(((checkout_from::jsonb)->>'runId'))
   WHERE (checkout_from::jsonb)->>'runId' IS NOT NULL;
+-- The starts withdrawn before they were prepared (an item's withdrawn starts): few, so the
+-- rows are the index.
+CREATE INDEX IF NOT EXISTS idx_start_binding_withdrawn
+  ON remote_agent_start_receipt_bindings(withdrawn_at) WHERE withdrawn_at IS NOT NULL;
 
 -- Workflow events
 CREATE INDEX IF NOT EXISTS idx_workflow_events_run_id
