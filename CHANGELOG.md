@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.2+codagent.1] - 2026-12-26
+
+This is upstream Archon's `dev` at `4b8f34978`, after 0.20.2, with the fork's own changes. This section lists only what changed in the fork; upstream's changes up to 0.20.2 are in upstream's sections, and its later breaking changes are on its 0.21 upgrade page. [The fork's change list](https://github.com/Codagent-AI/agent-workflows/blob/main/docs/archon-fork.md) says where each fork change stands upstream.
+
+Updating from `0.19.0+codagent.1`?
+
+1. Rewrite the workflow and config fields that upstream's 0.20 page lists as removed: Archon now refuses to load them.
+2. Finish or abandon on the old version every run paused at an old-style gate, as that page describes. Then stop Archon and back up its home folder, because the first start of this version changes the database.
+3. Follow both of upstream's upgrade pages, [0.20](https://github.com/Codagent-AI/Archon/blob/v0.20.2%2Bcodagent.1/packages/docs-web/src/content/docs/upgrading/0-20.md) and [0.21](https://github.com/Codagent-AI/Archon/blob/v0.20.2%2Bcodagent.1/packages/docs-web/src/content/docs/upgrading/0-21.md). The second applies because this release includes upstream changes made after 0.20.2.
+4. Where those pages name upstream's installer or Homebrew, use the fork's `install.sh`. The fork publishes no Docker image, so a Docker deployment rebuilds its image from the fork's source and recreates the container.
+
+### Breaking
+
+- The run commands follow upstream's new forms. `archon workflow run` takes `--workflow <name>` and `--project <id>` instead of a bare workflow name. A workflow in a folder of your own runs with `archon workflow try --source <folder>`. `--no-follow` replaces `--detach`, and `--no-queue` replaces `--no-wait`. (Codagent-AI/Archon#31)
+- A release binary needs provider plugins built for this version. `archon update` reinstalls them on an install made with `install.sh`; otherwise reinstall each with `archon provider add <name>`. (Codagent-AI/Archon#31)
+
+### Changed
+
+- Upstream's own versions replace five fork changes: finding Codex on `PATH`, block session inputs, keeping the worktrees of recently finished runs, listening only on this machine by default, and running Bun script steps on a release binary's own Bun. (Codagent-AI/Archon#31, Codagent-AI/Archon#32)
+- A Codex step that continues a named session in place keeps its place when a failed run is resumed. (Codagent-AI/Archon#31)
+
 ## [0.20.2] - 2026-12-19
 
 A patch for 0.20: commands work from the home directory again, scheduled runs work on Windows, and a reply cut off at the output limit can no longer pass as a node's structured output.
